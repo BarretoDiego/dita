@@ -1,0 +1,29 @@
+{
+  "name": "voice-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Relay de transcrição que usa assinaturas (ChatGPT/Codex, Claude Code, Gemini AI Studio, modelo local).",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "exports": {
+    ".": "./src/core/index.ts",
+    "./http": "./src/core/http.ts"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "smoke": "node scripts/smoke.ts"
+  },
+  "dependencies": {
+    "ws": "8.18.3"
+  },
+  "optionalDependencies": {
+    "transcribe-cpp": "0.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.3.0",
+    "@types/ws": "8.18.1",
+    "typescript": "5.9.2"
+  }
+}

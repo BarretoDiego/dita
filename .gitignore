@@ -1,0 +1,14 @@
+node_modules/
+*.keystore
+*.jks
+keystore.properties
+local.properties
+.gradle/
+build/
+.idea/
+*.iml
+.env
+env
+*.local
+dist/*.apk
+!dist/.gitkeep

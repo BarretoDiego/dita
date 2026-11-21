@@ -84,6 +84,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }.also { composeView = it }
     }
 
+    /** Teclado de voz aparece mesmo com teclado físico (Bluetooth, DeX). */
+    override fun onEvaluateInputViewShown(): Boolean {
+        super.onEvaluateInputViewShown()
+        return true
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         settings = prefs.load()

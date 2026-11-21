@@ -54,7 +54,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -175,7 +178,16 @@ private fun RowScope.ProviderButton(ime: VoiceImeService, provider: ProviderId, 
             .clip(RoundedCornerShape(18.dp))
             .background(bg)
             .alpha(if (busy && !(phase is Phase.Transcribing && phase.provider == provider)) 0.5f else if (recordingThis) pulseAlpha else 1f)
-            .semantics { contentDescription = "Ditar com ${provider.title}" }
+            .semantics {
+                contentDescription = "Ditar com ${provider.title}"
+                role = Role.Button
+                // Toque acessível = toque rápido: inicia a gravação ou envia.
+                onClick(label = if (recordingThis) "Enviar" else "Gravar") {
+                    ime.onProviderPress(provider)
+                    ime.onProviderRelease(provider)
+                    true
+                }
+            }
             .pointerInput(provider) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)

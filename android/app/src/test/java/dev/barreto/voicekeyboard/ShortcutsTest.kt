@@ -45,6 +45,18 @@ class ShortcutsTest {
         assertEquals(listOf(ShortcutId.CAMERA, ShortcutId.PASTE, ShortcutId.UNDO), Shortcuts.panel(p, ShortcutContext()))
     }
 
+    @Test fun movingWithinFilteredGridPreservesHiddenSlotsAndPins() {
+        val p = ShortcutPrefs(listOf("paste", "camera", "undo", "futureThing", "redo"), listOf("paste", "camera", "redo"), listOf("search"))
+        val ctx = ShortcutContext(secret = true)
+        val moved = Shortcuts.moveInPanel(p, ctx, ShortcutId.REDO, ShortcutId.PASTE)
+        assertEquals(listOf("redo", "camera", "paste", "futureThing", "undo"), moved.enabled)
+        assertEquals(listOf("redo", "camera", "paste"), moved.pinned)
+        assertEquals(p.off, moved.off)
+        assertEquals(p, Shortcuts.moveInPanel(moved, ctx, ShortcutId.REDO, ShortcutId.UNDO))
+        assertEquals(p, Shortcuts.moveInPanel(p, ctx, ShortcutId.CAMERA, ShortcutId.UNDO))
+        assertEquals(p, Shortcuts.moveInPanel(p, ctx, ShortcutId.UNDO, ShortcutId.SEARCH))
+    }
+
     @Test fun normalizeDropsInvalidDuplicatesAndPinsOutsideEnabled() {
         val n = Shortcuts.normalize(
             listOf("paste", "paste", "camera", "com espaço", "x".repeat(33), "futureThing", "undo", "copy", "cut"),

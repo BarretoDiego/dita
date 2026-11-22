@@ -3,6 +3,9 @@
 package dev.barreto.voicekeyboard
 
 import android.Manifest
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -110,50 +113,136 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 
 class SettingsActivity : ComponentActivity() {
-    /** Link de tema com o app já aberto: aplica e recria a tela para mostrar o tema novo. */
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.data?.scheme == "dita") {
-            consumeThemeLink(intent, Prefs(this))
-            // Depois de recriar, a tela abre na Aparência para mostrar o tema novo.
-            this.intent.putExtra(EXTRA_OPEN_APPEARANCE, true)
-            recreate()
-        }
-    }
-
-    override fun onStart() { super.onStart(); IconSwitcher.visibleScreens++ }
-    override fun onStop() { super.onStop(); IconSwitcher.visibleScreens-- }
-
+    private val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    private var unlocked by mutableStateOf(false)
+    private var lockMessage by mutableStateOf("")
+    private var needsEnrollment by mutableStateOf(false)
+    private var prompt: CancellationSignal? = null
+    private var promptOnResume = true
+    private var pendingTheme: android.net.Uri? = null
+    private var pageKey = 0
+    private var openAppearance = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         enableEdgeToEdge()
+        pendingTheme = if (savedInstanceState != null) {
+            savedInstanceState.getString("pendingTheme")?.let(android.net.Uri::parse)
+        } else if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            intent.data?.takeIf { it.scheme == "dita" && it.host == "tema" }
+        } else null
+        pageKey = savedInstanceState?.getInt("settingsPageKey") ?: 0
         val prefs = Prefs(this)
-        // Só na primeira criação: depois de recreate() (ou de girar a tela) o link já foi aplicado.
-        // Aberto pelos recentes, o Android repete o intent original: também não reaplica.
-        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        val linked = savedInstanceState == null && !fromHistory && intent.data?.scheme == "dita"
-        if (savedInstanceState == null && !fromHistory) consumeThemeLink(intent, prefs)
-        // Link de tema (agora ou antes do recreate): abre direto na Aparência, uma vez só.
-        val openAppearance = linked || intent.getBooleanExtra(EXTRA_OPEN_APPEARANCE, false)
-        intent.removeExtra(EXTRA_OPEN_APPEARANCE)
-        prefetchCutout(this)
         setContent {
-            // O app inteiro acompanha o tema escolhido, ao vivo.
-            var look by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.load().appearance) }
-            VoiceTheme(look.mode, look, forApp = true) { SettingsScreen(prefs, openAppearance) { look = it } }
+            val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            if (unlocked) {
+                pages.SaveableStateProvider(pageKey) {
+                    var look by remember { mutableStateOf(prefs.load().appearance) }
+                    VoiceTheme(look.mode, look, forApp = true) { SettingsScreen(prefs, openAppearance) { look = it } }
+                }
+            } else {
+                MaterialTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(
+                            Modifier.safeDrawingPadding().padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                        ) {
+                            Text("Configurações bloqueadas", style = MaterialTheme.typography.headlineSmall)
+                            Text(lockMessage.ifBlank { "Confirme sua identidade no Android para abrir os ajustes do Dita." })
+                            Button(onClick = ::authenticate) { Text("Desbloquear") }
+                            if (needsEnrollment) {
+                                TextButton(onClick = { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }) {
+                                    Text("Configurar bloqueio de tela")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-}
 
-private const val EXTRA_OPEN_APPEARANCE = "dev.barreto.voicekeyboard.OPEN_APPEARANCE"
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingTheme", pendingTheme?.toString())
+        outState.putInt("settingsPageKey", pageKey)
+    }
 
-/** Aplica o link de tema uma única vez: o intent fica sem o endereço para não voltar a aplicar. */
-private fun android.app.Activity.consumeThemeLink(intent: Intent?, prefs: Prefs) {
-    val data = intent?.data ?: return
-    if (data.scheme != "dita") return
-    setIntent(Intent(intent).setData(null))
-    applyThemeLink(data, prefs)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val link = intent.data?.takeIf { it.scheme == "dita" && it.host == "tema" } ?: return
+        pendingTheme = link
+        unlocked = false
+        promptOnResume = true
+    }
+
+    override fun onStart() { super.onStart(); IconSwitcher.visibleScreens++ }
+
+    override fun onResume() {
+        super.onResume()
+        if (promptOnResume && !unlocked) {
+            promptOnResume = false
+            authenticate()
+        }
+    }
+
+    override fun onStop() {
+        unlocked = false
+        openAppearance = false
+        promptOnResume = true
+        IconSwitcher.visibleScreens--
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        val previous = prompt
+        prompt = null
+        previous?.cancel()
+        super.onDestroy()
+    }
+
+    private fun authenticate() {
+        if (prompt != null || unlocked || isFinishing) return
+        val status = getSystemService(BiometricManager::class.java).canAuthenticate(authenticators)
+        needsEnrollment = status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
+        if (status != BiometricManager.BIOMETRIC_SUCCESS) {
+            lockMessage = if (needsEnrollment) "Cadastre um PIN, padrão ou senha no bloqueio de tela do Android."
+                else "O Android não conseguiu iniciar a autenticação. Tente novamente."
+            return
+        }
+        val signal = CancellationSignal()
+        prompt = signal
+        val dialog = BiometricPrompt.Builder(this)
+            .setTitle("Desbloquear configurações do Dita")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        dialog.authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                if (prompt !== signal) return
+                prompt = null
+                lockMessage = errString.toString()
+            }
+
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                if (prompt !== signal) return
+                prompt = null
+                if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+                val link = pendingTheme
+                pendingTheme = null
+                if (link != null) {
+                    applyThemeLink(link, Prefs(this@SettingsActivity))
+                    setIntent(Intent(intent).setData(null))
+                    pageKey++
+                    openAppearance = true
+                }
+                unlocked = true
+                prefetchCutout(this@SettingsActivity)
+            }
+        })
+    }
 }
 
 /** Aplica um tema vindo de link (dita://tema?c=código ou ?preset=id). */
@@ -318,6 +407,7 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppe
     // Ao voltar para a tela: relê permissões, teclado e contadores (palavras aprendidas, figurinhas).
     var resumeTick by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
+        s = s.copy(shortcuts = prefs.load().shortcuts)
         mic = ctx.hasMic(); enabled = ctx.isImeEnabled(); selected = ctx.isImeSelected()
         resumeTick++
         onPauseOrDispose { }

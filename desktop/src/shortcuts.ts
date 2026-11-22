@@ -35,7 +35,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'dictation', label: 'Ditar', title: 'Ditar', detail: 'Abre o ditado já ouvindo' },
   { id: 'emoji', label: 'Emojis', title: 'Emojis', detail: 'Abre os emojis' },
   { id: 'stickers', label: 'Figurinhas', title: 'Figurinhas', detail: 'Abre suas figurinhas' },
-  { id: 'bitwarden', label: 'Bitwarden', title: 'Bitwarden', detail: 'Abre o cofre de senhas' },
+  { id: 'bitwarden', label: 'Abrir cofre', title: 'Abrir cofre', detail: 'Abre o aplicativo Bitwarden' },
   { id: 'switchKeyboard', label: 'Trocar teclado', title: 'Trocar de teclado', detail: 'Volta ao teclado anterior' },
   { id: 'settings', label: 'Ajustes', title: 'Configurações do Dita', detail: 'Abre as configurações' },
 ];

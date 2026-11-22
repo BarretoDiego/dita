@@ -156,6 +156,7 @@ fun KeyboardScreen(ime: VoiceImeService) {
 @Composable
 private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope) {
     val right = ime.settings.toggleRight
+    var moving by remember(ime.panel, ime.shortcutContext) { androidx.compose.runtime.mutableStateOf<ShortcutId?>(null) }
     Column(Modifier.fillMaxWidth()) {
         // Busca de links: a faixa de resultados cresce de baixo para cima ao abrir e some ao fechar.
         androidx.compose.animation.AnimatedVisibility(
@@ -210,7 +211,7 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 androidx.compose.animation.Crossfade(center, Modifier.weight(1f), tween(160), label = "stripCenter") { which ->
                     when (which) {
                         3 -> StripNotice(ime.notice ?: "", Modifier.fillMaxWidth())
-                        2 -> PanelTitle(ime, Modifier.fillMaxWidth())
+                        2 -> PanelTitle(ime, moving, Modifier.fillMaxWidth())
                         1 -> EmojiTabs(ime, Modifier.fillMaxWidth())
                         else -> StripCenter(ime, Modifier.fillMaxWidth())
                     }
@@ -256,7 +257,7 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 ),
             ) { which: String ->
                 when (which) {
-                    "SHORTCUTS" -> ShortcutsGrid(ime)
+                    "SHORTCUTS", "ORDER" -> ShortcutsGrid(ime, which == "ORDER", moving) { moving = it }
                     "CLIPBOARD" -> ClipboardPanel(ime)
                     "CURSOR" -> CursorPanel(ime)
                     "EMOJI" -> EmojiPanel(ime)

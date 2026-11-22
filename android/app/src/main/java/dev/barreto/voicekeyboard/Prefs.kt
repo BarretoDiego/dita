@@ -201,6 +201,21 @@ class Prefs(context: Context) {
         sp.edit { putLong("learnedResetAt", System.currentTimeMillis()) }
     }
 
+    private fun android.content.SharedPreferences.Editor.putShortcuts(shortcuts: ShortcutPrefs) {
+        val sc = Shortcuts.normalize(shortcuts.enabled, shortcuts.pinned, shortcuts.off)
+        putString("shortcutsEnabled", Shortcuts.encode(sc.enabled))
+        putString("shortcutsPinned", Shortcuts.encode(sc.pinned))
+        putString("shortcutsOff", Shortcuts.encode(sc.off))
+    }
+
+    val shortcutOrderPending: Boolean get() = sp.getBoolean("shortcutOrderPending", false)
+
+    fun savePanelOrder(shortcuts: ShortcutPrefs) {
+        sp.edit { putShortcuts(shortcuts); putBoolean("shortcutOrderPending", true) }
+    }
+
+    fun markPanelOrderSynced() = sp.edit { remove("shortcutOrderPending") }
+
     fun save(s: AppSettings) {
         sp.edit {
             putString("url", s.relayUrl.trim().trimEnd('/'))
@@ -230,10 +245,7 @@ class Prefs(context: Context) {
             putBoolean("lightMotion", s.lightMotion)
             putInt("lightAngle", s.lightAngle)
             putString("keyFont", s.keyFont.ifBlank { "system" })
-            val sc = Shortcuts.normalize(s.shortcuts.enabled, s.shortcuts.pinned, s.shortcuts.off)
-            putString("shortcutsEnabled", Shortcuts.encode(sc.enabled))
-            putString("shortcutsPinned", Shortcuts.encode(sc.pinned))
-            putString("shortcutsOff", Shortcuts.encode(sc.off))
+            putShortcuts(s.shortcuts)
             putBoolean("clipReceive", s.clipReceive)
         }
     }

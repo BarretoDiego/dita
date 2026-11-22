@@ -134,6 +134,18 @@ object Shortcuts {
     /** Quadradinhos do painel, na ordem escolhida. */
     fun panel(p: ShortcutPrefs, c: ShortcutContext): List<ShortcutId> = p.enabledIds.filter { available(it, c) }
 
+    /** Reordena só as posições visíveis neste campo, inclusive quando há ids de versões mais novas. */
+    fun moveInPanel(p: ShortcutPrefs, c: ShortcutContext, from: ShortcutId, to: ShortcutId): ShortcutPrefs {
+        val visible = panel(p, c).map { it.wire }.toMutableList()
+        val start = visible.indexOf(from.wire)
+        val end = visible.indexOf(to.wire)
+        if (start < 0 || end < 0 || start == end) return p
+        visible.add(end, visible.removeAt(start))
+        val slots = visible.toSet()
+        val order = visible.iterator()
+        return normalize(p.enabled.map { if (it in slots) order.next() else it }, p.pinned, p.off)
+    }
+
     /** Ícones fixos na barra (na ordem dos ligados). */
     fun strip(p: ShortcutPrefs, c: ShortcutContext): List<ShortcutId> =
         p.normalized().pinnedIds.filter { available(it, c) }.take(MAX_PINNED)

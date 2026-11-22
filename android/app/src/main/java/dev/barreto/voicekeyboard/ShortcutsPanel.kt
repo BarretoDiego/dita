@@ -10,6 +10,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -241,7 +245,7 @@ private fun PinnedIcon(ime: VoiceImeService, id: ShortcutId) {
 
 /** Meio da faixa com um painel aberto: o título (e voltar aos atalhos nos subpainéis) e a ação do painel. */
 @Composable
-fun PanelTitle(ime: VoiceImeService, modifier: Modifier) {
+fun PanelTitle(ime: VoiceImeService, moving: ShortcutId?, modifier: Modifier) {
     val kc = LocalKeyColors.current
     val panel = ime.panel
     Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
@@ -258,12 +262,19 @@ fun PanelTitle(ime: VoiceImeService, modifier: Modifier) {
             when (panel) {
                 KbPanel.CLIPBOARD -> "Copiados"
                 KbPanel.CURSOR -> "Cursor e seleção"
+                KbPanel.ORDER -> if (moving == null) "Escolha o atalho" else "Escolha a posição"
                 else -> "Atalhos"
             },
             fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = LocalKeyFont.current, color = kc.onBoard,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
+        if (panel == KbPanel.SHORTCUTS && Shortcuts.panel(ime.settings.shortcuts, ime.shortcutContext).size > 1) {
+            StripPill("Organizar", "Organizar atalhos") { ime.runPanel(KbPanel.ORDER) }
+        }
+        if (panel == KbPanel.ORDER) {
+            StripPill("Pronto", "Concluir organização") { ime.runPanel(KbPanel.SHORTCUTS) }
+        }
         if (panel == KbPanel.CLIPBOARD && ime.clips.any { !it.pinned }) {
             StripPill("Limpar", "Apagar os não fixados", onClick = ime::clearClips)
         }
@@ -283,7 +294,7 @@ private fun StripPill(text: String, label: String, onClick: () -> Unit) {
 // ---------------- Painéis (mesma altura das teclas) ----------------
 
 @Composable
-fun ShortcutsGrid(ime: VoiceImeService) {
+fun ShortcutsGrid(ime: VoiceImeService, organizing: Boolean, moving: ShortcutId?, select: (ShortcutId?) -> Unit) {
     val dims = LocalKbDims.current
     val list = Shortcuts.panel(ime.settings.shortcuts, ime.shortcutContext)
     val pad = 8.dp
@@ -294,21 +305,70 @@ fun ShortcutsGrid(ime: VoiceImeService) {
         EmptyPanel(Icons.Outlined.GridView, "Nenhum atalho ligado", "Escolha os seus em Configurações > Atalhos.")
         return
     }
+    val grid = rememberLazyGridState()
+    var over by remember { mutableStateOf<ShortcutId?>(null) }
+    val reorder = if (!organizing) Modifier else Modifier.pointerInput(grid, list) {
+        fun tileAt(point: Offset): ShortcutId? {
+            val item = grid.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                val x = point.x - item.offset.x
+                val y = point.y - item.offset.y
+                x >= 0 && x < item.size.width && y >= 0 && y < item.size.height
+            }
+            return item?.key?.let { ShortcutId.fromWire(it as String) }
+        }
+        var source: ShortcutId? = null
+        detectDragGesturesAfterLongPress(
+            onDragStart = { point ->
+                source = tileAt(point)
+                select(source)
+                over = source
+                if (source != null) ime.feel(Haptic.LONG)
+            },
+            onDrag = { change, _ ->
+                change.consume()
+                over = tileAt(change.position)
+            },
+            onDragEnd = {
+                val from = source
+                val to = over
+                if (from != null && to != null && from != to) {
+                    ime.moveShortcut(from, to)
+                    select(null)
+                }
+                over = null
+            },
+            onDragCancel = { select(null); over = null },
+        )
+    }
     LazyVerticalGrid(
+        state = grid,
         columns = GridCells.Adaptive(minSize = 80.dp),
-        modifier = Modifier.fillMaxWidth().height(dims.body),
-        contentPadding = PaddingValues(pad),
+        modifier = Modifier.fillMaxWidth().height(dims.body).padding(pad).then(reorder),
         horizontalArrangement = Arrangement.spacedBy(gap),
         verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         items(list, key = { it.wire }) { id ->
-            ShortcutTile(id, tileH, dimReason = ime.shortcutDimReason(id)) { ime.runShortcut(id) }
+            ShortcutTile(id, tileH, if (organizing) null else ime.shortcutDimReason(id),
+                highlighted = organizing && (moving == id || over == id),
+                action = when {
+                    !organizing -> id.title
+                    moving == null -> "Selecionar para mover"
+                    moving == id -> "Cancelar seleção"
+                    else -> "Mover ${moving.label} para esta posição"
+                },
+            ) {
+                when {
+                    !organizing -> ime.runShortcut(id)
+                    moving == null -> select(id)
+                    else -> { ime.moveShortcut(moving, id); select(null) }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ShortcutTile(id: ShortcutId, height: Dp, dimReason: String?, onClick: () -> Unit) {
+private fun ShortcutTile(id: ShortcutId, height: Dp, dimReason: String?, highlighted: Boolean, action: String, onClick: () -> Unit) {
     val kc = LocalKeyColors.current
     val dim = dimReason != null
     Column(
@@ -317,9 +377,11 @@ private fun ShortcutTile(id: ShortcutId, height: Dp, dimReason: String?, onClick
             .height(height)
             .clip(RoundedCornerShape(Radii.tile))
             .material(LocalAppearance.current.finish, kc.key, LocalDark.current, isKey = true, radius = Radii.tile)
-            .pressable(id.title, Motion.PILL, onClick = onClick)
+            .then(if (highlighted) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(Radii.tile)) else Modifier)
+            .pressable(action, Motion.PILL, onClick = onClick)
             .semantics {
                 contentDescription = id.title
+                if (highlighted) selected = true
                 if (dimReason != null) stateDescription = dimReason
             }
             .padding(horizontal = 4.dp, vertical = 6.dp),

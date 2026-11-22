@@ -31,6 +31,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,7 +50,7 @@ class InlineChip(val id: Long, val view: android.widget.inline.InlineContentView
 
 enum class Shift { OFF, ONCE, LOCK }
 /** Painel aberto no lugar das teclas (mesma altura): atalhos, copiados ou cursor. */
-enum class KbPanel { NONE, SHORTCUTS, CLIPBOARD, CURSOR }
+enum class KbPanel { NONE, SHORTCUTS, ORDER, CLIPBOARD, CURSOR }
 enum class EnterAction { RETURN, SEARCH, SEND, GO, NEXT, PREVIOUS, DONE }
 
 class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistryOwner {
@@ -135,6 +137,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     var stickerTick by mutableStateOf(0)
         private set
 
+    private val keyboardProfileLock = Mutex()
     private var lastProfilePull = 0L
 
     // ---- Atalhos, copiados e captura ----
@@ -403,13 +406,42 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val now = SystemClock.elapsedRealtime()
         if (now - lastProfilePull < 30_000) return
         lastProfilePull = now
+        syncKeyboardProfile()
+    }
+
+    private fun syncKeyboardProfile(onlyIfPending: Boolean = false) {
         scope.launch {
-            ProfileSync.pull(this@VoiceImeService, settings)?.let { fresh ->
-                prefs.save(fresh)
-                settings = prefs.load()
-                loadLexicon()
+            keyboardProfileLock.withLock {
+                if (onlyIfPending && !prefs.shortcutOrderPending) return@withLock
+                val before = prefs.load()
+                ProfileSync.pull(this@VoiceImeService, before)?.let { fresh ->
+                    val current = prefs.load()
+                    if (current.copy(shortcuts = before.shortcuts) == before) {
+                        prefs.save(if (prefs.shortcutOrderPending) fresh.copy(shortcuts = current.shortcuts) else fresh)
+                        settings = prefs.load()
+                        loadLexicon()
+                    }
+                }
+                if (prefs.shortcutOrderPending) {
+                    val local = prefs.load()
+                    val synced = ProfileSync.push(this@VoiceImeService, local)
+                    if (synced != null && prefs.load() == local) {
+                        if (synced != local) { prefs.save(synced); settings = prefs.load(); loadLexicon() }
+                        prefs.markPanelOrderSynced()
+                    }
+                }
             }
         }
+    }
+
+    fun moveShortcut(from: ShortcutId, to: ShortcutId) {
+        val current = prefs.load()
+        val order = Shortcuts.moveInPanel(current.shortcuts, shortcutContext, from, to)
+        if (order == current.shortcuts) return
+        prefs.savePanelOrder(order)
+        settings = current.copy(shortcuts = order)
+        feel(Haptic.CONFIRM)
+        syncKeyboardProfile(onlyIfPending = true)
     }
 
     private fun currentInputMethodSubtypeIsVoice(): Boolean =

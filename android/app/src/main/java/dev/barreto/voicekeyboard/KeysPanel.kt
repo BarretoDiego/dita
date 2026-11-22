@@ -94,7 +94,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val kc = LocalKeyColors.current
     val dims = LocalKbDims.current
     val keys = KeyLayout.keys(ime.page, ime.settings.numberRow, ime.field)
-    val numeric = ime.page == Page.NUMPAD || ime.page == Page.PHONE
+    val numeric = ime.page == Page.NUMPAD || ime.page == Page.PHONE || ime.page == Page.NUMBERS
     val shift = ime.shift
     val currentShift by rememberUpdatedState(ime.shift)
     val pressed = remember { mutableStateListOf<Key>() }
@@ -419,6 +419,7 @@ private fun keyDescription(key: Key, shift: Shift, enter: EnterAction): String =
     KeyKind.ENTER -> enterLabel(enter)
     KeyKind.TO_SYMBOLS -> "Números e símbolos"
     KeyKind.TO_SYMBOLS2 -> "Mais símbolos"
+    KeyKind.TO_NUMBERS -> "Teclado numérico"
     KeyKind.TO_LETTERS -> "Letras"
     KeyKind.EMOJI -> "Emojis e figurinhas"
     KeyKind.NONE -> ""
@@ -619,6 +620,11 @@ internal fun KeyView(
                 KeyKind.BACKSPACE -> Icon(Icons.AutoMirrored.Outlined.Backspace, null, tint = ink, modifier = Modifier.size(22.dp))
                 KeyKind.ENTER -> Icon(enterIcon(enter), null, tint = c.onPrimary, modifier = Modifier.size(24.dp))
                 KeyKind.EMOJI -> Icon(Icons.Outlined.EmojiEmotions, null, tint = ink, modifier = Modifier.size(22.dp))
+                // "1234" em duas linhas, como no Gboard: cabe na tecla de 1 unidade.
+                KeyKind.TO_NUMBERS -> Text(
+                    "12\n34", fontSize = 13.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, fontFamily = keyFont, color = ink,
+                    style = shadowed(ink), textAlign = androidx.compose.ui.text.style.TextAlign.Center, letterSpacing = 1.sp,
+                )
                 else -> Text(key.label, fontSize = 15.sp, fontWeight = FontWeight.Medium, fontFamily = keyFont, color = ink, style = shadowed(ink), maxLines = 1, softWrap = false)
             }
           }

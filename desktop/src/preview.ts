@@ -255,8 +255,9 @@ const layout = (numberRow: boolean, language: string): Key[] => {
   const r = o + 3;
   keys.push(
     { kind: 'sym', label: '?123', row: r, x: 0, w: 1.5 },
-    { kind: 'emoji', label: '', row: r, x: 1.5, w: 1 },
-    { kind: 'char', label: ',', row: r, x: 2.5, w: 1, hint: '@' },
+    // Mesma ordem do Android (e do Gboard): vírgula antes do emoji.
+    { kind: 'char', label: ',', row: r, x: 1.5, w: 1, hint: '@' },
+    { kind: 'emoji', label: '', row: r, x: 2.5, w: 1 },
     { kind: 'space', label: LANG_LABEL[language] ?? 'Português', row: r, x: 3.5, w: 4 },
     { kind: 'char', label: '.', row: r, x: 7.5, w: 1, hint: '?' },
     { kind: 'enter', label: '', row: r, x: 8.5, w: 1.5 },

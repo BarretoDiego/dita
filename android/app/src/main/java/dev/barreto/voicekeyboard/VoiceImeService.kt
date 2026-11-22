@@ -914,6 +914,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 KeyKind.ENTER, KeyKind.EMOJI -> closeEmojiSearch()
                 KeyKind.TO_SYMBOLS -> page = Page.SYMBOLS
                 KeyKind.TO_SYMBOLS2 -> page = Page.SYMBOLS2
+                KeyKind.TO_NUMBERS -> page = Page.NUMBERS
                 KeyKind.TO_LETTERS -> page = Page.LETTERS
                 KeyKind.SHIFT, KeyKind.NONE -> Unit
             }
@@ -928,6 +929,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             KeyKind.ENTER -> enter()
             KeyKind.TO_SYMBOLS -> page = Page.SYMBOLS
             KeyKind.TO_SYMBOLS2 -> page = Page.SYMBOLS2
+            KeyKind.TO_NUMBERS -> page = Page.NUMBERS
             KeyKind.TO_LETTERS -> { page = Page.LETTERS; autoShift() }
             KeyKind.NONE -> Unit
         }

@@ -53,16 +53,20 @@ class FieldSpecTest {
         assertTrue(KeyLayout.keys(url.page, true, url).any { it.label == "/" })
         val pass = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PASSWORD)
         assertFalse(pass.voice); assertFalse(pass.learn); assertFalse(pass.glide)
-        // Senha mostra os números mesmo com a linha desligada, também nos símbolos (mesma altura).
-        for (page in listOf(Page.LETTERS, Page.SYMBOLS, Page.SYMBOLS2)) {
-            assertEquals("$page", 4, KeyLayout.keys(page, false, pass).maxOf { it.row })
-        }
+        // Senha mostra os números mesmo com a linha desligada (letras com 5 linhas).
+        assertEquals(4, KeyLayout.keys(Page.LETTERS, false, pass).maxOf { it.row })
         assertTrue(KeyLayout.keys(pass.page, false, pass).any { it.label == "1" })
-        // Sem emoji nas páginas de símbolos em senha, e-mail, URL e terminal.
-        for (sp in listOf(pass, email, url, spec(TYPE_NULL))) for (page in listOf(Page.SYMBOLS, Page.SYMBOLS2)) {
-            assertFalse("$sp $page", KeyLayout.keys(page, true, sp).any { it.kind == KeyKind.EMOJI })
+        // Símbolos como no Gboard: sempre 4 linhas (mais altas), ?123 com os números em cima.
+        for (sp in listOf(FieldSpec.DEFAULT, pass, email, url)) for (nr in listOf(true, false)) for (page in listOf(Page.SYMBOLS, Page.SYMBOLS2)) {
+            assertEquals("$sp $page $nr", 3, KeyLayout.keys(page, nr, sp).maxOf { it.row })
         }
-        assertTrue(KeyLayout.keys(Page.SYMBOLS, true).any { it.kind == KeyKind.EMOJI })
+        assertTrue(KeyLayout.keys(Page.SYMBOLS, false).any { it.label == "1" })
+        // Sem emoji nas páginas de símbolos: no lugar dele fica a tecla 1234.
+        for (sp in listOf(FieldSpec.DEFAULT, pass, email, url, spec(TYPE_NULL))) for (page in listOf(Page.SYMBOLS, Page.SYMBOLS2)) {
+            val keys = KeyLayout.keys(page, true, sp)
+            assertFalse("$sp $page", keys.any { it.kind == KeyKind.EMOJI })
+            assertTrue("$sp $page", keys.any { it.kind == KeyKind.TO_NUMBERS })
+        }
         assertTrue(spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_VISIBLE_PASSWORD).isSecret)
         val name = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PERSON_NAME)
         assertTrue(name.capWords && name.suggestions)

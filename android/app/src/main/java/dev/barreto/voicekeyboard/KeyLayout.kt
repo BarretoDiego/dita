@@ -1,6 +1,6 @@
 package dev.barreto.voicekeyboard
 
-enum class KeyKind { CHAR, SHIFT, BACKSPACE, SPACE, ENTER, TO_SYMBOLS, TO_SYMBOLS2, TO_LETTERS, EMOJI, NONE }
+enum class KeyKind { CHAR, SHIFT, BACKSPACE, SPACE, ENTER, TO_SYMBOLS, TO_SYMBOLS2, TO_LETTERS, TO_NUMBERS, EMOJI, NONE }
 
 /** Tecla em unidades de "largura de tecla": a linha tem 10 de largura. */
 data class Key(
@@ -17,7 +17,8 @@ data class Key(
     val isLetter: Boolean get() = kind == KeyKind.CHAR && label.length == 1 && label[0] in 'a'..'z'
 }
 
-enum class Page { LETTERS, SYMBOLS, SYMBOLS2, NUMPAD, PHONE }
+/** NUMBERS: o teclado numérico da tecla "1234" (texto livre); NUMPAD: o de campos numéricos. */
+enum class Page { LETTERS, SYMBOLS, SYMBOLS2, NUMBERS, NUMPAD, PHONE }
 
 object KeyLayout {
     const val COLS = 10f
@@ -60,10 +61,14 @@ object KeyLayout {
 
     private fun numberRowAlt() = numberAlternates.mapIndexed { i, (d, v) -> Key(KeyKind.CHAR, d, 0, i.toFloat(), 1f, v) }
 
+    /**
+     * Linha de baixo das letras na ordem do Gboard (memória muscular): ?123, vírgula, emoji, espaço,
+     * ponto, enter.
+     */
     private fun bottomRow(toggle: Key) = listOf(
         toggle,
-        Key(KeyKind.EMOJI, "", 4, 1.5f, 1f),
-        Key(KeyKind.CHAR, ",", 4, 2.5f, 1f, listOf("@", "#", ";", ":")),
+        Key(KeyKind.CHAR, ",", 4, 1.5f, 1f, listOf("@", "#", ";", ":")),
+        Key(KeyKind.EMOJI, "", 4, 2.5f, 1f),
         Key(KeyKind.SPACE, "Português", 4, 3.5f, 4f),
         Key(KeyKind.CHAR, ".", 4, 7.5f, 1f, listOf("?", "!", ",", ":", ";", "…")),
         Key(KeyKind.ENTER, "", 4, 8.5f, 1.5f),
@@ -79,27 +84,66 @@ object KeyLayout {
         addAll(bottomRow(Key(KeyKind.TO_SYMBOLS, "?123", 4, 0f, 1.5f)))
     }
 
+    /** Linha de baixo dos símbolos (Gboard): ABC, [esq], 1234, espaço, [dir], enter. */
+    private fun symbolsBottom(row: Int, left: Key, right: Key) = listOf(
+        Key(KeyKind.TO_LETTERS, "ABC", row, 0f, 1.5f),
+        left.copy(row = row, x = 1.5f, w = 1f),
+        Key(KeyKind.TO_NUMBERS, "1234", row, 2.5f, 1f),
+        Key(KeyKind.SPACE, "Português", row, 3.5f, 4f),
+        right.copy(row = row, x = 7.5f, w = 1f),
+        Key(KeyKind.ENTER, "", row, 8.5f, 1.5f),
+    )
+
+    /** Caracteres que o Dita oferece além do Gboard ficam no "segurar" da tecla parecida. */
+    private val symbolExtras: Map<String, List<String>> = mapOf(
+        "$" to listOf("€", "£", "¥", "¢", "₿"),
+        "-" to listOf("—", "–", "·"),
+        "+" to listOf("±"),
+        "(" to listOf("[", "{", "<"),
+        ")" to listOf("]", "}", ">"),
+        "/" to listOf("\\", "|"),
+        "*" to listOf("★", "†"),
+        "\"" to listOf("«", "»", "“", "”"),
+        "'" to listOf("‘", "’"),
+        "!" to listOf("¡"),
+        "?" to listOf("¿"),
+        "%" to listOf("‰"),
+        "•" to listOf("·"),
+        "§" to listOf("¶"),
+        "=" to listOf("≠", "≈", "≤", "≥"),
+        "<" to listOf("«", "≤", "←"),
+        ">" to listOf("»", "≥", "→"),
+        "^" to listOf("ˆ"),
+        "°" to listOf("º", "ª"),
+        "~" to listOf("≈"),
+    )
+
+    private fun symRow(chars: List<String>, row: Int, startX: Float) = charRow(chars, row, startX) { _, s -> symbolExtras[s] ?: emptyList() }
+
+    /**
+     * Página ?123 igual à do Gboard (4 linhas mais altas, na mesma altura do teclado), com ou sem
+     * a linha de números nas letras.
+     */
     val symbols: List<Key> = buildList {
         addAll(numberRowAlt())
-        addAll(charRow(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"), 1, 0f))
-        addAll(charRow(listOf("%", "=", "*", "\"", "'", ":", ";", "!", "?", "~"), 2, 0f))
-        add(Key(KeyKind.TO_SYMBOLS2, "=\\<", 3, 0f, 1.5f))
-        addAll(charRow(listOf("[", "]", "{", "}", "<", ">", "|"), 3, 1.5f))
-        add(Key(KeyKind.BACKSPACE, "", 3, 8.5f, 1.5f))
-        addAll(bottomRow(Key(KeyKind.TO_LETTERS, "ABC", 4, 0f, 1.5f)))
+        addAll(symRow(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"), 1, 0f))
+        add(Key(KeyKind.TO_SYMBOLS2, "=\\<", 2, 0f, 1.5f))
+        addAll(symRow(listOf("*", "\"", "'", ":", ";", "!", "?"), 2, 1.5f))
+        add(Key(KeyKind.BACKSPACE, "", 2, 8.5f, 1.5f))
+        addAll(symbolsBottom(3, Key(KeyKind.CHAR, ",", 0, 0f, 1f, listOf("@", "#", ";", ":")), Key(KeyKind.CHAR, ".", 0, 0f, 1f, listOf("…", "?", "!"))))
     }
 
+    /** Página =\< igual à do Gboard. */
     val symbols2: List<Key> = buildList {
-        addAll(numberRowAlt())
-        addAll(charRow(listOf("`", "^", "€", "£", "¥", "°", "•", "§", "¶", "\\"), 1, 0f))
-        addAll(charRow(listOf("©", "®", "™", "«", "»", "…", "—", "¿", "¡", "·"), 2, 0f))
-        add(Key(KeyKind.TO_SYMBOLS, "?123", 3, 0f, 1.5f))
-        addAll(charRow(listOf("±", "×", "÷", "√", "π", "∆", "→"), 3, 1.5f))
-        add(Key(KeyKind.BACKSPACE, "", 3, 8.5f, 1.5f))
-        addAll(bottomRow(Key(KeyKind.TO_LETTERS, "ABC", 4, 0f, 1.5f)))
+        addAll(symRow(listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "∆"), 0, 0f))
+        addAll(symRow(listOf("£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\"), 1, 0f))
+        add(Key(KeyKind.TO_SYMBOLS, "?123", 2, 0f, 1.5f))
+        addAll(symRow(listOf("%", "©", "®", "™", "✓", "[", "]"), 2, 1.5f))
+        add(Key(KeyKind.BACKSPACE, "", 2, 8.5f, 1.5f))
+        addAll(symbolsBottom(3, Key(KeyKind.CHAR, "<", 0, 0f, 1f, symbolExtras["<"]!!), Key(KeyKind.CHAR, ">", 0, 0f, 1f, symbolExtras[">"]!!)))
     }
 
-    // ---- Sem a linha de números: 4 linhas em todas as páginas (a altura não muda ao trocar) ----
+    // ---- Sem a linha de números: 4 linhas nas letras (os símbolos já são de 4) ----
 
     private val lettersNoNumbers: List<Key> = letters.filter { it.row > 0 }.map {
         // Sem a linha de cima, os números vão para o "segurar" da primeira linha de letras.
@@ -107,22 +151,25 @@ object KeyLayout {
         else it.copy(row = it.row - 1)
     }
 
-    private val symbolsNoNumbers: List<Key> = buildList {
-        addAll(numberRowAlt())
-        addAll(charRow(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"), 1, 0f))
-        add(Key(KeyKind.TO_SYMBOLS2, "=\\<", 2, 0f, 1.5f))
-        addAll(charRow(listOf("*", "\"", "'", ":", ";", "!", "?"), 2, 1.5f))
-        add(Key(KeyKind.BACKSPACE, "", 2, 8.5f, 1.5f))
-        addAll(bottomRow(Key(KeyKind.TO_LETTERS, "ABC", 4, 0f, 1.5f)).map { it.copy(row = 3) })
-    }
-
-    private val symbols2NoNumbers: List<Key> = buildList {
-        addAll(charRow(listOf("~", "`", "|", "^", "%", "=", "{", "}", "[", "]"), 0, 0f))
-        addAll(charRow(listOf("<", ">", "€", "£", "°", "•", "\\", "§", "©", "™"), 1, 0f))
-        add(Key(KeyKind.TO_SYMBOLS, "?123", 2, 0f, 1.5f))
-        addAll(charRow(listOf("«", "»", "…", "—", "¿", "¡", "·"), 2, 1.5f))
-        add(Key(KeyKind.BACKSPACE, "", 2, 8.5f, 1.5f))
-        addAll(bottomRow(Key(KeyKind.TO_LETTERS, "ABC", 4, 0f, 1.5f)).map { it.copy(row = 3) })
+    /**
+     * Tecla "1234" (texto livre): números grandes como numa calculadora, com operadores ao lado e
+     * ABC para voltar. Separador decimal do idioma, o outro no "segurar".
+     */
+    fun numbers(decimalSep: Char = localeDecimalSeparator()): List<Key> {
+        val sep = decimalSep.toString()
+        val otherSep = if (decimalSep == ',') "." else ","
+        return buildList {
+            "123".forEachIndexed { i, d -> add(pad(0, i, d.toString())) }
+            add(pad(0, 3, "-", listOf("+", "×", "÷", "=", "%")))
+            "456".forEachIndexed { i, d -> add(pad(1, i, d.toString())) }
+            add(pad(1, 3, "", kind = KeyKind.SPACE))
+            "789".forEachIndexed { i, d -> add(pad(2, i, d.toString())) }
+            add(pad(2, 3, "", kind = KeyKind.BACKSPACE))
+            add(pad(3, 0, "ABC", kind = KeyKind.TO_LETTERS))
+            add(pad(3, 1, "0"))
+            add(pad(3, 2, sep, listOf(otherSep, "/", ":")))
+            add(pad(3, 3, "", kind = KeyKind.ENTER))
+        }
     }
 
     // ---- Teclados numéricos (4 colunas de 2,5 unidades, 4 linhas) ----
@@ -220,8 +267,9 @@ object KeyLayout {
         val nr = numberRow || spec.isSecret
         return when (page) {
             Page.LETTERS -> specialBottom(if (nr) letters else lettersNoNumbers, spec)
-            Page.SYMBOLS -> symbolsFor(if (nr) symbols else symbolsNoNumbers, spec)
-            Page.SYMBOLS2 -> symbolsFor(if (nr) symbols2 else symbols2NoNumbers, spec)
+            Page.SYMBOLS -> symbolsFor(symbols, spec)
+            Page.SYMBOLS2 -> symbolsFor(symbols2, spec)
+            Page.NUMBERS -> numbers(decimalSep)
             Page.NUMPAD -> numpad(spec, decimalSep)
             Page.PHONE -> phone
         }

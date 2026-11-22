@@ -120,30 +120,53 @@ object KeyLayout {
 
     private fun symRow(chars: List<String>, row: Int, startX: Float) = charRow(chars, row, startX) { _, s -> symbolExtras[s] ?: emptyList() }
 
+    /** Linhas do Gboard da página ?123 abaixo dos números (a de baixo é a [row] + 2). */
+    private fun symbolsGboardRows(row: Int): List<Key> = buildList {
+        addAll(symRow(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"), row, 0f))
+        add(Key(KeyKind.TO_SYMBOLS2, "=\\<", row + 1, 0f, 1.5f))
+        addAll(symRow(listOf("*", "\"", "'", ":", ";", "!", "?"), row + 1, 1.5f))
+        add(Key(KeyKind.BACKSPACE, "", row + 1, 8.5f, 1.5f))
+        addAll(symbolsBottom(row + 2, Key(KeyKind.CHAR, ",", 0, 0f, 1f, listOf("@", "#", ";", ":")), Key(KeyKind.CHAR, ".", 0, 0f, 1f, listOf("…", "?", "!"))))
+    }
+
+    /** As 4 linhas do Gboard da página =\< (a primeira é a [row]). */
+    private fun symbols2GboardRows(row: Int): List<Key> = buildList {
+        addAll(symRow(listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "∆"), row, 0f))
+        addAll(symRow(listOf("£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\"), row + 1, 0f))
+        add(Key(KeyKind.TO_SYMBOLS, "?123", row + 2, 0f, 1.5f))
+        addAll(symRow(listOf("%", "©", "®", "™", "✓", "[", "]"), row + 2, 1.5f))
+        add(Key(KeyKind.BACKSPACE, "", row + 2, 8.5f, 1.5f))
+        addAll(symbolsBottom(row + 3, Key(KeyKind.CHAR, "<", 0, 0f, 1f, symbolExtras["<"]!!), Key(KeyKind.CHAR, ">", 0, 0f, 1f, symbolExtras[">"]!!)))
+    }
+
     /**
-     * Página ?123 igual à do Gboard (4 linhas mais altas, na mesma altura do teclado), com ou sem
-     * a linha de números nas letras.
+     * Linha a mais da ?123 (o Dita tem uma linha além do Gboard): o que mais se usa da página =\<,
+     * sem trocar de página. Fica entre os números e as linhas do Gboard.
+     */
+    val symbolsExtraRow: List<String> = listOf("%", "~", "`", "|", "<", ">", "[", "]", "{", "}")
+
+    /**
+     * Página ?123 com a linha de números ligada: 5 linhas, a mesma altura de cada linha das letras
+     * (trocar de página não mexe em nada). De baixo para cima, as 3 linhas do Gboard ficam onde
+     * sempre estiveram; em cima, os números (no mesmo lugar das letras) e a linha a mais.
      */
     val symbols: List<Key> = buildList {
         addAll(numberRowAlt())
-        addAll(symRow(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"), 1, 0f))
-        add(Key(KeyKind.TO_SYMBOLS2, "=\\<", 2, 0f, 1.5f))
-        addAll(symRow(listOf("*", "\"", "'", ":", ";", "!", "?"), 2, 1.5f))
-        add(Key(KeyKind.BACKSPACE, "", 2, 8.5f, 1.5f))
-        addAll(symbolsBottom(3, Key(KeyKind.CHAR, ",", 0, 0f, 1f, listOf("@", "#", ";", ":")), Key(KeyKind.CHAR, ".", 0, 0f, 1f, listOf("…", "?", "!"))))
+        addAll(symRow(symbolsExtraRow, 1, 0f))
+        addAll(symbolsGboardRows(2))
     }
 
-    /** Página =\< igual à do Gboard. */
+    /** Página =\< com a linha de números: os números em cima e as 4 linhas do Gboard. */
     val symbols2: List<Key> = buildList {
-        addAll(symRow(listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "∆"), 0, 0f))
-        addAll(symRow(listOf("£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\"), 1, 0f))
-        add(Key(KeyKind.TO_SYMBOLS, "?123", 2, 0f, 1.5f))
-        addAll(symRow(listOf("%", "©", "®", "™", "✓", "[", "]"), 2, 1.5f))
-        add(Key(KeyKind.BACKSPACE, "", 2, 8.5f, 1.5f))
-        addAll(symbolsBottom(3, Key(KeyKind.CHAR, "<", 0, 0f, 1f, symbolExtras["<"]!!), Key(KeyKind.CHAR, ">", 0, 0f, 1f, symbolExtras[">"]!!)))
+        addAll(numberRowAlt())
+        addAll(symbols2GboardRows(1))
     }
 
-    // ---- Sem a linha de números: 4 linhas nas letras (os símbolos já são de 4) ----
+    /** Sem a linha de números: exatamente as páginas do Gboard, em 4 linhas. */
+    private val symbolsNoNumbers: List<Key> = numberRowAlt() + symbolsGboardRows(1)
+    private val symbols2NoNumbers: List<Key> = symbols2GboardRows(0)
+
+    // ---- Sem a linha de números: 4 linhas nas letras ----
 
     private val lettersNoNumbers: List<Key> = letters.filter { it.row > 0 }.map {
         // Sem a linha de cima, os números vão para o "segurar" da primeira linha de letras.
@@ -267,8 +290,8 @@ object KeyLayout {
         val nr = numberRow || spec.isSecret
         return when (page) {
             Page.LETTERS -> specialBottom(if (nr) letters else lettersNoNumbers, spec)
-            Page.SYMBOLS -> symbolsFor(symbols, spec)
-            Page.SYMBOLS2 -> symbolsFor(symbols2, spec)
+            Page.SYMBOLS -> symbolsFor(if (nr) symbols else symbolsNoNumbers, spec)
+            Page.SYMBOLS2 -> symbolsFor(if (nr) symbols2 else symbols2NoNumbers, spec)
             Page.NUMBERS -> numbers(decimalSep)
             Page.NUMPAD -> numpad(spec, decimalSep)
             Page.PHONE -> phone

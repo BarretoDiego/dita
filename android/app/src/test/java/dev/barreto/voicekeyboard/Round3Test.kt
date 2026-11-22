@@ -124,7 +124,7 @@ class PairingRound3Test {
 class HintMetricsTest {
     @Test fun numpadUnchanged() {
         for (stitched in listOf(false, true)) for (faceH in listOf(40f, 56f)) {
-            assertEquals(HintMetrics(12f, 5f, 6f, 16f, 16f), HintMetrics.of(big = true, digitRow = false, stitched = stitched, faceH = faceH, digitSize = 18f, digitDy = 4f))
+            assertEquals(HintMetrics(12f, 5f, 6f, 16f, 16f), HintMetrics.of(big = true, digitRow = false, stitched = stitched, faceH = faceH))
         }
         // O layout do numérico em si também segue igual: 4 linhas, 0-9 com as letras do discador só no telefone.
         val pad = KeyLayout.keys(Page.NUMPAD, spec = FieldSpec.DEFAULT, decimalSep = ',')
@@ -133,25 +133,24 @@ class HintMetricsTest {
     }
 
     @Test fun leatherHintsSitInsideTheSeam() {
-        val plain = HintMetrics.of(big = false, digitRow = false, stitched = false, faceH = 40f, digitSize = 18f, digitDy = 0f)
-        val leather = HintMetrics.of(big = false, digitRow = false, stitched = true, faceH = 40f, digitSize = 18f, digitDy = 0f)
+        val plain = HintMetrics.of(big = false, digitRow = false, stitched = false, faceH = 40f)
+        val leather = HintMetrics.of(big = false, digitRow = false, stitched = true, faceH = 40f)
         // Costura a 1,8 dp (± 0,6) da borda: a caixa da dica começa pelo menos 2 dp depois dela.
         assertTrue(leather.top >= 1.8f + 0.6f + 2f)
         assertTrue(leather.end >= 1.8f + 0.6f + 2f)
         assertTrue(leather.top > plain.top && leather.end > plain.end)
     }
 
-    @Test fun numberRowHintAlignsToDigitTop() {
-        val faceH = 33f
-        val digitSize = 18f
-        val dy = ((faceH - 22f) / 2).coerceIn(0f, 4f)
-        val m = HintMetrics.of(big = false, digitRow = true, stitched = false, faceH = faceH, digitSize = digitSize, digitDy = dy)
-        assertEquals(8f, m.size)
-        val digitTop = faceH / 2 - digitSize * 0.37f + dy
-        val hintTop = m.top + 0.65f
-        assertEquals(digitTop, hintTop, 0.01f)
-        // Deitado (face de ~18 dp): continua dentro da tecla e sem colar na borda.
-        val low = HintMetrics.of(big = false, digitRow = true, stitched = false, faceH = 18f, digitSize = 18f * 0.62f, digitDy = 0f)
-        assertTrue(low.top >= 2f && low.top + low.size <= 18f)
+    @Test fun numberRowHintSharesTheCorner() {
+        // Mesmo canto e mesma caixa das outras teclas: as dicas formam uma coluna reta (o glifo é um pouco menor).
+        for (stitched in listOf(false, true)) for (faceH in listOf(30f, 33f, 40f)) {
+            val other = HintMetrics.of(big = false, digitRow = false, stitched = stitched, faceH = faceH)
+            val digit = HintMetrics.of(big = false, digitRow = true, stitched = stitched, faceH = faceH)
+            assertEquals(other.copy(size = digit.size), digit)
+            assertTrue(digit.size <= other.size)
+        }
+        // Deitado (face de ~18 dp): encolhe, continua dentro da tecla e sem colar na borda.
+        val low = HintMetrics.of(big = false, digitRow = true, stitched = false, faceH = 18f)
+        assertTrue(low.size < 9f && low.top >= 1.5f && low.top + low.size <= 18f)
     }
 }

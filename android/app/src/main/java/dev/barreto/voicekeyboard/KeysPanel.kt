@@ -429,20 +429,21 @@ private fun keyDescription(key: Key, shift: Shift, enter: EnterAction): String =
  * Onde fica a dica do canto (o que sai segurando a tecla), em dp/sp. Lógica pura, testada:
  *  - teclado numérico ([big]): 12 sp a 5 dp do topo e 6 da direita, como sempre;
  *  - couro ([stitched]): 8 sp, por dentro da costura, que corre a 1,8 dp da borda (a letra desce 3 dp);
- *  - linha de números: 8 sp com o topo alinhado ao topo do algarismo. O topo do algarismo fica em
- *    meio da face − 0,37 × corpo + descida; o glifo de 8 sp começa ~0,65 dp abaixo da caixa.
+ *  - linha de números: o mesmo canto e a mesma caixa das outras teclas (as dicas formam uma coluna
+ *    reta de cima a baixo), com o glifo 1 sp menor (a tecla é mais baixa); deitado, encolhe mais.
  */
 internal data class HintMetrics(val size: Float, val top: Float, val end: Float, val minW: Float, val minH: Float) {
     companion object {
-        fun of(big: Boolean, digitRow: Boolean, stitched: Boolean, faceH: Float, digitSize: Float, digitDy: Float): HintMetrics = when {
+        private val PLAIN = HintMetrics(9f, 2f, 2.5f, 10f, 10f)
+        private val LEATHER = HintMetrics(8f, 4.5f, 5f, 10f, 10f)
+
+        fun of(big: Boolean, digitRow: Boolean, stitched: Boolean, faceH: Float): HintMetrics = when {
             big -> HintMetrics(12f, 5f, 6f, 16f, 16f)
-            digitRow -> HintMetrics(
-                8f,
-                (faceH / 2 - digitSize * 0.37f + digitDy - 0.65f).coerceAtLeast(if (stitched) 4.5f else 2f),
-                if (stitched) 4.5f else 2.5f, 10f, 8f,
-            )
-            stitched -> HintMetrics(8f, 4.5f, 5f, 10f, 10f)
-            else -> HintMetrics(9f, 2f, 2.5f, 10f, 10f)
+            digitRow && faceH < 26f -> (if (stitched) LEATHER else PLAIN).copy(size = 7f, top = if (stitched) 3f else 1.5f, minH = 8f)
+            // Tecla baixa e símbolos largos (@ % &): um ponto menor, na mesma caixa (a coluna continua reta).
+            digitRow -> (if (stitched) LEATHER else PLAIN).copy(size = 8f)
+            stitched -> LEATHER
+            else -> PLAIN
         }
     }
 }
@@ -549,11 +550,10 @@ internal fun KeyView(
                         else -> 1.5.dp
                     }
                     val digitRow = !big && key.row == 0 && label.firstOrNull()?.isDigit() == true
-                    // Linha de números: tecla mais baixa e símbolos largos (@ % &) no canto.
-                    // O número vai um pouco para baixo e para a esquerda, igual em todas, para a dica nunca encostar;
-                    // tecla baixa (deitado) encolhe o número e o deslocamento na mesma proporção.
-                    val digitDy = ((faceH - 22.dp) / 2).coerceIn(0.dp, 4.dp)
-                    val digitSize = minOf(if (compact) 16f else 18f, faceH.value * 0.62f)
+                    // Linha de números: tecla mais baixa e algarismo menor, mas centrado como as outras teclas
+                    // (mesma descida); a dica vai para o mesmo canto. Deitado, a descida some e o número encolhe.
+                    val digitDy = if (faceH < 26.dp) 0.dp else drop
+                    val digitSize = minOf(if (compact) 15f else 17f, faceH.value * 0.6f)
                     if (big) {
                         Column(Modifier.offset(y = drop), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(label, fontSize = if (label.length > 2) 18.sp else 26.sp, fontFamily = keyFont, color = kc.label, style = shadowed(kc.label))
@@ -574,22 +574,19 @@ internal fun KeyView(
                             color = kc.label,
                             maxLines = 1,
                             softWrap = false,
-                            // Algarismo à esquerda do meio e a dica colada na direita: os dois nunca se tocam (no couro, ainda mais à esquerda).
-                            modifier = if (digitRow) Modifier.offset(x = if (hint != null) (if (stitched) (-4).dp else (-3).dp) else 0.dp, y = digitDy) else Modifier.offset(y = drop),
+                            modifier = Modifier.offset(y = if (digitRow) digitDy else drop),
                         )
                     }
                     if (hint != null && key.sub == null) {
                         // Caixa no canto com o glifo centralizado: "!" e "@" ficam com o mesmo respiro da borda.
                         // Tamanho mínimo fixo (não corta glifos largos) e, no couro, por dentro da costura (a 1,8 dp da borda).
-                        // Linha de números: dica de 8 sp com o topo alinhado ao topo do algarismo
-                        // (topo do algarismo = meio da face − 0,37 do corpo + a descida; o "8 sp" começa ~0,65 dp abaixo da caixa).
-                        val hm = HintMetrics.of(big, digitRow, stitched, faceH.value, digitSize, digitDy.value)
+                        val hm = HintMetrics.of(big, digitRow, stitched, faceH.value)
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(top = hm.top.dp, end = hm.end.dp)
                                 .defaultMinSize(hm.minW.dp, hm.minH.dp),
-                            contentAlignment = if (digitRow) Alignment.TopEnd else Alignment.Center,
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 hint,

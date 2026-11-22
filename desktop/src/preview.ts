@@ -548,14 +548,15 @@ export const mountPreview = (host: HTMLElement, o: PreviewOpts, forceCss = false
     let inner = '';
     if (k.kind === 'char') {
       const digitRow = k.row === 0 && /\d/.test(k.label) && o.numberRow;
-      const size = digitRow ? Math.min(compact ? 16 : 18, h * 0.62) : compact ? Math.min(19, h * 0.72) : /[a-z]/.test(k.label) ? 22 : 21;
+      const size = digitRow ? Math.min(compact ? 15 : 17, h * 0.6) : compact ? Math.min(19, h * 0.72) : /[a-z]/.test(k.label) ? 22 : 21;
       // Pontuação baixa senta na linha de base (sem a descida de 1,5 dp das letras). No Android a caixa
       // do texto é ascendente + descendente; aqui (line-height 1) a vírgula cairia ~2 dp mais baixo.
-      const dy = digitRow ? Math.max(0, Math.min(4, (h - 22) / 2)) : k.label === ',' ? -2.5 : k.label === '.' ? -1 : 1.5;
-      const dx = digitRow ? -2 : 0;
+      // Linha de números: algarismo menor, centrado como as outras teclas; a dica fica no mesmo canto.
+      const dy = digitRow ? (h < 26 ? 0 : 1.5) : k.label === ',' ? -2.5 : k.label === '.' ? -1 : 1.5;
+      const dx = 0;
       inner = `<span class="kl" style="font-size:calc(var(--dp)*${size});color:${p.label};transform:translate(calc(var(--dp)*${dx}),calc(var(--dp)*${dy}));${shadow(p.label)}">${k.label}</span>`;
       if (k.hint) {
-        inner += `<span class="kh" style="top:calc(var(--dp)*${stitched ? 3 : 2});right:calc(var(--dp)*${stitched ? 3.5 : 2.5});min-width:calc(var(--dp)*10);height:calc(var(--dp)*10);font-size:calc(var(--dp)*9);color:${p.hint};${shadow(p.hint)}">${k.hint}</span>`;
+        inner += `<span class="kh" style="top:calc(var(--dp)*${stitched ? 3 : 2});right:calc(var(--dp)*${stitched ? 3.5 : 2.5});min-width:calc(var(--dp)*10);height:calc(var(--dp)*10);font-size:calc(var(--dp)*${digitRow ? 8 : 9});color:${p.hint};${shadow(p.hint)}">${k.hint}</span>`;
       }
     } else if (k.kind === 'space') {
       // "Português" na cor das letras com 72% (ou mais, até chegar a 4,5:1 no pior pixel do material).

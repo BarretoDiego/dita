@@ -56,9 +56,9 @@ class FieldSpecTest {
         // Senha mostra os números mesmo com a linha desligada (letras com 5 linhas).
         assertEquals(4, KeyLayout.keys(Page.LETTERS, false, pass).maxOf { it.row })
         assertTrue(KeyLayout.keys(pass.page, false, pass).any { it.label == "1" })
-        // Símbolos como no Gboard: sempre 4 linhas (mais altas), ?123 com os números em cima.
+        // Símbolos com o mesmo número de linhas das letras: trocar de página não muda a altura das teclas.
         for (sp in listOf(FieldSpec.DEFAULT, pass, email, url)) for (nr in listOf(true, false)) for (page in listOf(Page.SYMBOLS, Page.SYMBOLS2)) {
-            assertEquals("$sp $page $nr", 3, KeyLayout.keys(page, nr, sp).maxOf { it.row })
+            assertEquals("$sp $page $nr", KeyLayout.keys(Page.LETTERS, nr, sp).maxOf { it.row }, KeyLayout.keys(page, nr, sp).maxOf { it.row })
         }
         assertTrue(KeyLayout.keys(Page.SYMBOLS, false).any { it.label == "1" })
         // Sem emoji nas páginas de símbolos: no lugar dele fica a tecla 1234.

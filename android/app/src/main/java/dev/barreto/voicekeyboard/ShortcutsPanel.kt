@@ -160,8 +160,11 @@ fun ShortcutsButton(ime: VoiceImeService) {
 @Composable
 fun IdleStrip(ime: VoiceImeService, modifier: Modifier) {
     val ctx = ime.shortcutContext
-    val pinned = Shortcuts.strip(ime.settings.shortcuts, ctx)
     val clip = ime.recentClip?.takeIf { !ctx.secret }
+    // Com o chip de colar na faixa, o ícone "Colar" fixado seria repetido: o chip faz o mesmo.
+    val pinned = Shortcuts.strip(ime.settings.shortcuts, ctx).let { all ->
+        if (clip != null) all.filter { it != ShortcutId.PASTE } else all
+    }
     BoxWithConstraints(modifier.fillMaxHeight()) {
         val chipMin = 112.dp
         val room = maxWidth - (if (clip != null) chipMin + 4.dp else 0.dp)

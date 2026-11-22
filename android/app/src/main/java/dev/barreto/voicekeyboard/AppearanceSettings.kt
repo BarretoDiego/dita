@@ -96,16 +96,19 @@ fun KeyboardPreview(settings: AppSettings, modifier: Modifier = Modifier) {
                     if (i < 2) Box(Modifier.width(1.dp).height(18.dp).background(kc.onBoardHint.copy(alpha = 0.3f)))
                 }
             }
-            KeyGrid(
-                keys = keys,
-                rows = dims.rows,
-                body = dims.body,
-                shift = Shift.OFF,
-                enter = EnterAction.RETURN,
-                isPressed = { false },
-                compact = dims.rows.last() < 44.dp,
-                big = false,
-            )
+            // Respiro lateral igual nos dois lados: a tecla da ponta não encosta na borda do cartão.
+            Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                KeyGrid(
+                    keys = keys,
+                    rows = dims.rows,
+                    body = dims.body,
+                    shift = Shift.OFF,
+                    enter = EnterAction.RETURN,
+                    isPressed = { false },
+                    compact = dims.rows.last() < 44.dp,
+                    big = false,
+                )
+            }
         }
       }
     }

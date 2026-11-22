@@ -565,7 +565,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         haptic()
         if (!Bitwarden.open(this)) {
             feel(Haptic.REJECT)
-            android.widget.Toast.makeText(this, "Não deu para abrir o Bitwarden", android.widget.Toast.LENGTH_SHORT).show()
+            toast("Não deu para abrir o Bitwarden")
         }
     }
 
@@ -668,7 +668,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val err = StickerSender.send(this, currentInputConnection, currentInputEditorInfo, stickers.file(pack.id, item.file))
         if (err != null) {
             feel(Haptic.REJECT)
-            android.widget.Toast.makeText(this, err, android.widget.Toast.LENGTH_SHORT).show()
+            toast(err)
         } else {
             feel(Haptic.CONFIRM)
             stickers.markRecent("${pack.id}/${item.file}")
@@ -1310,7 +1310,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             val accepted = androidx.core.view.inputmethod.EditorInfoCompat.getContentMimeTypes(info).toList()
             if (!Mime.acceptsImage(accepted)) {
                 feel(Haptic.REJECT)
-                toast("Este app não aceita imagens pelo teclado. Use o botão de anexo do app.")
+                toast("Este app não aceita imagem pelo teclado. Use o anexo dele.")
                 return
             }
         }
@@ -1321,6 +1321,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     private fun deliverCapture() {
+        if (!CaptureInbox.screenOpen) CaptureInbox.takeNotice()?.let(::toast)
         val info = currentInputEditorInfo ?: return
         val ic = currentInputConnection ?: return
         when (val r = CaptureInbox.take(info.packageName) ?: return) {
@@ -1358,7 +1359,20 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         return null
     }
 
-    private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+    /**
+     * Aviso curto dentro da faixa do teclado. Toast não serve: o sistema o esconde quando as
+     * notificações do app estão desligadas, e o aviso precisa aparecer onde a pessoa está olhando.
+     */
+    var notice by mutableStateOf<String?>(null)
+        private set
+    private var noticeJob: Job? = null
+
+    fun toast(msg: String) {
+        notice = msg
+        composeView?.announceForAccessibility(msg)
+        noticeJob?.cancel()
+        noticeJob = scope.launch { delay(NOTICE_MS); notice = null }
+    }
 
     fun feel(kind: Haptic) {
         if (settings.haptics) composeView?.haptic(kind)
@@ -1373,5 +1387,6 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
         /** Tempo para o app de destino ler a foto antes de ela ser apagada. */
         private const val CAPTURE_KEEP_MS = 10 * 60 * 1000L
+        private const val NOTICE_MS = 3_500L
     }
 }

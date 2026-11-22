@@ -8,7 +8,6 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
@@ -83,6 +82,10 @@ object CaptureInbox {
     private var pending: Pending? = null
     /** A tela de captura está na frente: o campo dela (revisão do texto) não é o de origem. */
     @Volatile var screenOpen = false
+    /** O que deu errado na captura, para o teclado mostrar na faixa quando voltar (toast pode ser bloqueado). */
+    @Volatile var notice: String? = null
+
+    fun takeNotice(): String? = notice.also { notice = null }
 
     fun request(sourcePkg: String) {
         pending?.result?.let(::discard)
@@ -268,7 +271,8 @@ class CaptureActivity : ComponentActivity() {
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)
     }
 
-    private fun toast(msg: String) = Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
+    // O aviso vai para a faixa do teclado, que reaparece assim que esta tela fecha.
+    private fun toast(msg: String) { CaptureInbox.notice = msg }
 
     companion object {
         const val EXTRA_MODE = "mode"

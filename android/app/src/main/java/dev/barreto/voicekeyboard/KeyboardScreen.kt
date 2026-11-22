@@ -191,13 +191,16 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 if (right) { gear(); ShortcutsButton(ime) } else micOrSpacer()
                 // Nos emojis a faixa de cima vira a barra de abas: sobra mais altura para a grade (ainda mais deitado).
                 // Com um painel aberto, mostra o título dele.
+                // Um aviso curto passa na frente de tudo (some sozinho em segundos).
                 val center = when {
+                    ime.notice != null -> 3
                     ime.panel != KbPanel.NONE -> 2
                     ime.mode == KbMode.EMOJI -> 1
                     else -> 0
                 }
                 androidx.compose.animation.Crossfade(center, Modifier.weight(1f), tween(160), label = "stripCenter") { which ->
                     when (which) {
+                        3 -> StripNotice(ime.notice ?: "", Modifier.fillMaxWidth())
                         2 -> PanelTitle(ime, Modifier.fillMaxWidth())
                         1 -> EmojiTabs(ime, Modifier.fillMaxWidth())
                         else -> StripCenter(ime, Modifier.fillMaxWidth())
@@ -252,6 +255,19 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 }
             }
         }
+    }
+}
+
+/** Aviso curto no lugar das sugestões (some sozinho): o que não deu certo e o que fazer. */
+@Composable
+private fun StripNotice(text: String, modifier: Modifier) {
+    val kc = LocalKeyColors.current
+    Box(modifier.fillMaxHeight().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        Text(
+            text, color = kc.onBoard, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
     }
 }
 

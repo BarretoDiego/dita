@@ -6,7 +6,7 @@
 //! pacote do relay também (tar.gz; base64 no Windows), então não precisa de scp nem de arquivo temporário
 //! além de ~/.cache/dita-server/bundle.tgz.
 
-use crate::relay_api::{PairSecret, PendingRequest};
+use crate::relay_api::{Device, PairSecret, PendingRequest};
 use crate::secrets::mask_secrets;
 use crate::terminal::sh_quote;
 use base64::Engine;
@@ -25,6 +25,11 @@ pub const WINDOWS_PS1: &str = include_str!("../../../relay/deploy/remote/windows
 pub const DEFAULT_HTTPS_PORT: u16 = 8460;
 pub const DEFAULT_RELAY_PORT: u16 = 3140;
 const NVM_INSTALL: &str = "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh";
+/// SHA-256 do install.sh do nvm v0.40.3: o instalador só roda se o arquivo baixado for exatamente este.
+const NVM_SHA256: &str = "2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f";
+/// Tamanho máximo do perfil em base64 no argumento remoto (o Windows corta a linha de comando antes).
+const PROFILE_ARG_MAX_UNIX: usize = 100_000;
+const PROFILE_ARG_MAX_WINDOWS: usize = 2_400;
 
 /// Resultado do `inspect` remoto (o JSON da linha DITA_RESULT).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -208,7 +213,7 @@ pub struct Bundle {
 /// tar.gz com os mesmos arquivos que o app empacota: src/, package.json e node_modules/ws/.
 pub fn build_bundle(relay_dir: &Path, out_dir: &Path, version: &str) -> Result<Bundle, String> {
     if !relay_dir.join("src").join("server.ts").is_file() {
-        return Err("não achei o relay para enviar (src/server.ts)".into());
+        return Err("não achei o Dita para enviar (src/server.ts)".into());
     }
     crate::config::ensure_private_dir(out_dir).map_err(|e| e.to_string())?;
     let path = out_dir.join(format!("dita-relay-v{version}.tgz"));
@@ -218,7 +223,7 @@ pub fn build_bundle(relay_dir: &Path, out_dir: &Path, version: &str) -> Result<B
     let mut tar = tar::Builder::new(gz);
     tar.mode(tar::HeaderMode::Deterministic);
     tar.follow_symlinks(false);
-    let err = |e: std::io::Error| format!("não consegui montar o pacote do relay: {e}");
+    let err = |e: std::io::Error| format!("não consegui montar o pacote do Dita: {e}");
     tar.append_dir_all("src", relay_dir.join("src")).map_err(err)?;
     tar.append_path_with_name(relay_dir.join("package.json"), "package.json").map_err(err)?;
     let ws = relay_dir.join("node_modules").join("ws");
@@ -341,14 +346,20 @@ fn step(t: &Target, label: &str, remote: (String, Option<String>), input: Input,
 pub fn node_instructions(p: Platform) -> String {
     match p {
         Platform::Windows => "Instale o Node.js 22 LTS pelo instalador oficial (https://nodejs.org/pt/download) ou com: winget install --id OpenJS.NodeJS.LTS -e".into(),
-        _ => format!("Instale o Node.js 22 LTS pelo site oficial (https://nodejs.org/pt/download) ou, sem sudo, com o nvm: curl -o- {NVM_INSTALL} | bash && nvm install 22"),
+        _ => "Instale o Node.js 22 LTS pelo site oficial (https://nodejs.org/pt/download) ou use o botão Instalar Node.js, que instala na conta desse usuário sem senha de administrador.".into(),
     }
 }
 
 fn node_install_cmd(p: Platform) -> (String, Option<String>) {
     match p {
         Platform::Windows => ("winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements".into(), None),
-        _ => (format!("bash -c 'curl -fsSL {NVM_INSTALL} | bash && . \"$HOME/.nvm/nvm.sh\" && nvm install 22'"), None),
+        // Baixa para um arquivo temporário, confere o SHA-256 fixo e só então executa (nunca `curl | bash`).
+        _ => (
+            format!(
+                "bash -c 'f=$(mktemp) && trap \"rm -f $f\" EXIT && curl -fsSL {NVM_INSTALL} -o \"$f\" && h=$( (sha256sum \"$f\" 2>/dev/null || shasum -a 256 \"$f\") | cut -d\" \" -f1) && if [ \"$h\" != {NVM_SHA256} ]; then echo \"DITA_ERROR bad_hash o instalador do nvm baixado não confere (SHA-256 $h)\"; exit 3; fi && bash \"$f\" && . \"$HOME/.nvm/nvm.sh\" && nvm install 22'"
+            ),
+            None,
+        ),
     }
 }
 
@@ -362,7 +373,7 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
         let desc = format!("{} ({}{})", b.path.file_name().and_then(|f| f.to_str()).unwrap_or("relay.tgz"), human_size(b.size), if p == Platform::Windows { ", em base64" } else { "" });
         step(t, &format!("Copiar o Dita v{} para lá", b.version), upload_cmd(p), Input::Bundle, StepKind::Upload, 180, &desc)
     };
-    let need_bundle = || ctx.bundle.ok_or_else(|| "Não achei o relay deste app para enviar. Confira a pasta do relay em Início > Avançado.".to_string());
+    let need_bundle = || ctx.bundle.ok_or_else(|| "Não achei o Dita deste app para enviar. Confira a pasta do serviço em Início › Avançado.".to_string());
     let port = ctx.relay_port.to_string();
     let https = ctx.https_port.to_string();
     let home = if p == Platform::Windows { "%LOCALAPPDATA%\\dita-server" } else { "~/.local/share/dita-server" };
@@ -371,7 +382,7 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
     let (title, intro, steps, ok_label, danger, twice) = match action {
         Action::Inspect => (
             format!("Verificar {}", ctx.node_name),
-            "Lê o sistema, a versão do Node.js e se o Dita já está instalado. Não muda nada.".to_string(),
+            "Vê o sistema e se o Dita já está instalado. Não muda nada.".to_string(),
             vec![inspect_step()],
             "Verificar",
             false,
@@ -387,7 +398,7 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
                 s.push(run_step(&format!("Deixar o celular alcançar esse computador pela Tailscale (porta {https})"), &["serve", &https], 60));
             }
             notes.push(format!("Fica em {home}. A chave de acesso é criada lá e nunca passa por este computador."));
-            notes.push(format!("Não pede senha de administrador nem instala outros programas. O Dita de lá só atende o próprio computador (127.0.0.1:{port}) até você deixar o celular alcançá-lo."));
+            notes.push("Não pede senha de administrador nem instala outros programas. O Dita de lá só atende o próprio computador até você deixar o celular alcançá-lo.".into());
             notes.push(match p {
                 Platform::Linux => "Liga sozinho quando esse usuário entra no computador. Sem \"Deixar ligado\", desliga quando ele sai.".into(),
                 Platform::Macos => "Liga sozinho quando essa conta entra no Mac.".into(),
@@ -410,7 +421,7 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
             notes.push("Se a versão nova não responder em 15 s, volta sozinho para a anterior.".into());
             (
                 format!("Atualizar o Dita em {}", ctx.node_name),
-                format!("Atualiza para o relay v{} que vem com este app.", b.version),
+                format!("Atualiza para o Dita v{} que vem com este app.", b.version),
                 vec![inspect_step(), upload_step(b), run_step("Trocar pela versão nova e religar o Dita", &["update"], 240)],
                 "Atualizar",
                 false,
@@ -433,7 +444,7 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
             (
                 format!("Deixar o celular alcançar {}", ctx.node_name),
                 format!("O celular passa a alcançar https://{}:{https}.", t.host),
-                vec![run_step(&format!("tailscale serve --bg --https={https} http://127.0.0.1:<porta do relay>"), &["serve", &https], 60)],
+                vec![run_step(&format!("Deixar o celular alcançar esse computador pela Tailscale (porta {https})"), &["serve", &https], 60)],
                 "Publicar",
                 false,
                 false,
@@ -452,7 +463,10 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
                 Platform::Windows => "Usa o winget, o instalador de programas do Windows, na conta desse usuário.".into(),
                 _ => "Instala na pasta desse usuário (~/.nvm), sem senha de administrador.".into(),
             });
-            notes.push(format!("Fonte oficial: {}", if p == Platform::Windows { "https://nodejs.org/pt/download" } else { NVM_INSTALL }));
+            notes.push(match p {
+            Platform::Windows => "Fonte oficial: https://nodejs.org/pt/download".into(),
+            _ => "Usa o instalador oficial do nvm, conferido byte a byte (SHA-256) antes de rodar.".into(),
+        });
             (
                 format!("Instalar o Node.js em {}", ctx.node_name),
                 "O Dita precisa do Node.js para rodar. O app baixa e instala a versão 22 na conta desse usuário.".into(),
@@ -674,7 +688,7 @@ pub fn execute(plan: &Plan, target: &Target, runner: &dyn Runner, inputs: &Input
             Input::Bundle => match inputs.bundle {
                 Some(b) if p == Platform::Windows => Some(base64::engine::general_purpose::STANDARD.encode(b).into_bytes()),
                 Some(b) => Some(b.to_vec()),
-                None => return finish(out, false, "pacote do relay indisponível".into(), emit),
+                None => return finish(out, false, "o pacote do Dita não está disponível".into(), emit),
             },
         };
         let mut lines: Vec<String> = Vec::new();
@@ -752,8 +766,8 @@ pub fn execute(plan: &Plan, target: &Target, runner: &dyn Runner, inputs: &Input
         Action::Restart => "Reiniciado".into(),
         Action::Logs => "Log lido".into(),
         Action::Uninstall => format!("Dita removido de {}", plan.node_name),
-        Action::Serve => "Publicado na tailnet".into(),
-        Action::Linger => "Linger ligado".into(),
+        Action::Serve => format!("O celular já alcança {}", plan.node_name),
+        Action::Linger => format!("O Dita fica sempre ligado em {}", plan.node_name),
         Action::InstallNode => "Node.js instalado".into(),
         Action::UseAsServer => format!("{} agora é o servidor do celular", plan.node_name),
     };
@@ -804,8 +818,43 @@ pub fn pair_decide(target: &Target, runner: &dyn Runner, request_id: &str, appro
     quick(target, runner, &["pair-decide", request_id, if approve { "approve" } else { "deny" }]).map(|_| ())
 }
 
+/// Celulares pareados no Dita desse computador.
+pub fn devices(target: &Target, runner: &dyn Runner) -> Result<Vec<Device>, String> {
+    #[derive(Deserialize)]
+    struct L {
+        devices: Vec<Device>,
+    }
+    serde_json::from_value::<L>(quick(target, runner, &["devices"])?).map(|l| l.devices).map_err(|e| format!("resposta inesperada: {e}"))
+}
+
+/// Desconecta um celular pareado no Dita desse computador.
+pub fn revoke(target: &Target, runner: &dyn Runner, id: &str) -> Result<(), String> {
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("aparelho inválido".into());
+    }
+    quick(target, runner, &["revoke", id]).map(|_| ())
+}
+
+/// Perfil do teclado guardado no Dita desse computador (o mesmo que o celular sincroniza).
+pub fn profile_get(target: &Target, runner: &dyn Runner) -> Result<serde_json::Value, String> {
+    quick(target, runner, &["profile-get"])
+}
+
+/// PUT do perfil no Dita desse computador. `body` é o JSON de `relay_api::profile_body`.
+/// `Ok((true, estado))` = salvo; `Ok((false, atual))` = conflito, refaça o merge.
+pub fn profile_put(target: &Target, runner: &dyn Runner, body: &str) -> Result<(bool, serde_json::Value), String> {
+    let b64 = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
+    let max = if target.platform == Platform::Windows { PROFILE_ARG_MAX_WINDOWS } else { PROFILE_ARG_MAX_UNIX };
+    if b64.len() > max {
+        return Err(format!("O perfil ficou grande demais para enviar a {} ({} KB). Apague temas salvos ou encurte o dicionário.", target.host, b64.len().div_ceil(1024)));
+    }
+    let v = quick(target, runner, &["profile-put", &b64])?;
+    let saved = v.get("saved").and_then(|s| s.as_bool()).ok_or("resposta inesperada ao salvar o perfil")?;
+    Ok((saved, v.get("state").cloned().unwrap_or(serde_json::Value::Null)))
+}
+
 pub fn bundle_bytes(b: &Bundle) -> Result<Vec<u8>, String> {
-    std::fs::read(&b.path).map_err(|e| format!("não consegui ler o pacote do relay: {e}"))
+    std::fs::read(&b.path).map_err(|e| format!("não consegui ler o pacote do Dita: {e}"))
 }
 
 #[cfg(test)]
@@ -966,7 +1015,7 @@ mod tests {
         let fake = Fake::new(vec![(vec![r#"DITA_RESULT {"os":"Darwin","nodeOk":false,"node":"","layout":"none"}"#], Some(0))]);
         let out = execute(&plan, &t, &fake, &Inputs { script: "S", bundle: Some(b"T") }, &mut |_| {});
         assert!(!out.ok);
-        assert!(out.message.contains("Node.js não encontrado") && out.message.contains("nvm"), "{}", out.message);
+        assert!(out.message.contains("Node.js não encontrado") && out.message.contains("Instalar Node.js"), "{}", out.message);
         assert_eq!(fake.calls.lock().unwrap().len(), 1, "não envia nada depois");
     }
 
@@ -1028,6 +1077,82 @@ mod tests {
         assert_eq!(calls[2].0.last().unwrap(), "bash -s -- pair-decide 0123456789abcdef0123456789abcdef approve");
         drop(calls);
         assert!(pair_decide(&t, &fake, "x; rm -rf /", true).is_err());
+    }
+
+    #[test]
+    fn aparelhos_e_perfil_pelo_no_remoto() {
+        let t = ts_target(Platform::Linux);
+        let fake = Fake::new(vec![
+            (vec![r#"DITA_RESULT {"devices":[{"id":"0123456789abcdef","name":"Galaxy S24+","createdAt":"2026-11-01T10:00:00.000Z"}]}"#], Some(0)),
+            (vec![r#"DITA_RESULT {"ok":true}"#], Some(0)),
+            (vec![r#"DITA_RESULT {"version":3,"updatedAt":1,"profile":{"language":"pt-BR"}}"#], Some(0)),
+            (vec![r#"DITA_RESULT {"saved":false,"state":{"version":4,"updatedAt":2,"profile":{}}}"#], Some(0)),
+        ]);
+        assert_eq!(devices(&t, &fake).unwrap()[0].name, "Galaxy S24+");
+        revoke(&t, &fake, "0123456789abcdef").unwrap();
+        assert_eq!(profile_get(&t, &fake).unwrap()["version"], 3);
+        let body = crate::relay_api::profile_body(3, &serde_json::json!({"language":"pt-BR"}));
+        let (saved, st) = profile_put(&t, &fake, &body).unwrap();
+        assert!(!saved && st["version"] == 4, "conflito volta com o estado atual");
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls[0].0.last().unwrap(), "bash -s -- devices");
+        assert_eq!(calls[1].0.last().unwrap(), "bash -s -- revoke 0123456789abcdef");
+        let put = calls[3].0.last().unwrap();
+        let b64 = put.trim_start_matches("bash -s -- profile-put ").trim_matches('\'');
+        let raw = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+        assert_eq!(raw, body, "o perfil vai inteiro, em base64, como argumento");
+        drop(calls);
+        assert!(revoke(&t, &fake, "x; rm -rf /").is_err());
+        let w = Target::new("pc.tail0000.ts.net", "p", Platform::Windows, Transport::Ssh, "ssh").unwrap();
+        let big = format!("{{\"profile\":{{\"dictionary\":\"{}\"}}}}", "a".repeat(4000));
+        assert!(profile_put(&w, &fake, &big).unwrap_err().contains("grande demais"), "Windows: linha de comando curta");
+    }
+
+    #[test]
+    fn node_pelo_nvm_confere_o_sha256_antes_de_rodar() {
+        let (cmd, _) = node_install_cmd(Platform::Linux);
+        assert!(!cmd.contains("| bash"), "nunca curl | bash: {cmd}");
+        assert!(cmd.contains(NVM_SHA256) && cmd.contains("mktemp") && cmd.contains("DITA_ERROR bad_hash"));
+        let check = cmd.find(NVM_SHA256).unwrap();
+        let run = cmd.find("bash \"$f\"").unwrap();
+        assert!(check < run, "confere antes de executar");
+    }
+
+    /// Roda o comando do nvm aqui, com curl e nvm falsos: um instalador adulterado não roda; o certo roda.
+    #[cfg(unix)]
+    #[test]
+    fn instalador_do_nvm_adulterado_nao_roda() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let payload = dir.path().join("install.sh");
+        let curl = bin.join("curl");
+        std::fs::write(&curl, format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && cp '{}' \"$2\"; shift; done\n", payload.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (cmd, _) = node_install_cmd(Platform::Linux);
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".nvm")).unwrap();
+        std::fs::write(home.join(".nvm/nvm.sh"), "nvm() { echo \"nvm $*\"; }\n").unwrap();
+        let run = || {
+            let o = std::process::Command::new("sh").arg("-c").arg(&cmd).env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin", bin.display())).env("HOME", &home).output().unwrap();
+            (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string())
+        };
+        std::fs::write(&payload, "echo ADULTERADO\n").unwrap();
+        let (code, out) = run();
+        assert_eq!(code, Some(3), "{out}");
+        assert!(out.contains("DITA_ERROR bad_hash") && !out.contains("ADULTERADO"), "{out}");
+    }
+
+    #[test]
+    fn rotulos_sem_jargao() {
+        let t = ts_target(Platform::Linux);
+        for a in [Action::Serve, Action::Linger, Action::InstallNode, Action::Restart] {
+            let p = build_plan(&a, &ctx(&t, None, None), "x").unwrap();
+            for s in &p.steps {
+                assert!(!s.label.contains("tailscale serve") && !s.label.contains("127.0.0.1") && !s.label.to_lowercase().contains("linger"), "{}", s.label);
+            }
+        }
     }
 
     #[test]

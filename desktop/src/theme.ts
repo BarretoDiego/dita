@@ -1,5 +1,9 @@
 // Cores do tema do teclado com a MESMA derivação do app Android (Appearance.keyColors e appScheme em
 // Theme.kt). O `lerp` do Compose interpola em Oklab, então aqui também: lerp em sRGB dá cores diferentes.
+// Contraste das dicas, do "Português" e do texto sobre o fundo: medido contra o pior pixel do material
+// (material.ts), não contra a cor lisa.
+
+import { extremes } from './material.ts';
 
 export type Mode = 'SYSTEM' | 'LIGHT' | 'DARK';
 /** Nome do acabamento; a lista e os rótulos vêm de shared/themes.json. */
@@ -31,8 +35,10 @@ export interface Palette {
   label: string;
   /** Texto e ícones das teclas especiais (shift, apagar, ?123). */
   specialLabel: string;
-  /** Dicas de segurar e "Português": 3:1 sobre a tecla. */
+  /** Dicas de segurar: 3:1 sobre o pior pixel da tecla. */
   hint: string;
+  /** Opacidade do "Português" (cor das letras): 0,72, ou mais se precisar para 4,5:1 no pior pixel. */
+  spaceAlpha: number;
   edge: string;
   specialEdge: string;
   /** Brilho no topo da face (só no liso escuro). */
@@ -149,6 +155,33 @@ export const bestOn = (bg: string, dark = INK_TEXT, light = PAPER_TEXT): string 
 /** Compatibilidade com o nome antigo. */
 export const textOn = (bg: string): string => bestOn(bg);
 
+/** Pior contraste de [fg] contra várias cores de fundo (os pixels extremos de um material). */
+export const worstContrast = (fg: string, bgs: string[]): number => Math.min(...bgs.map((b) => contrastRatio(fg, b)));
+
+/** Como ensureContrast, mas sobre todos os fundos de [bgs] ao mesmo tempo. */
+export const ensureContrastAll = (fg: string, bgs: string[], min: number, toward: string): string => {
+  if (worstContrast(fg, bgs) >= min) return fg;
+  for (let t = 0.08; t < 1; t += 0.08) {
+    const c = lerp(fg, toward, t);
+    if (worstContrast(c, bgs) >= min) return c;
+  }
+  return toward;
+};
+
+/** Texto [fg] com opacidade [a] sobre [bg], como a tela compõe (em sRGB). */
+export const over = (fg: string, bg: string, a: number): string => {
+  const f = hexToRgb(fg), b = hexToRgb(bg);
+  return rgbToHex([f[0] * a + b[0] * (1 - a), f[1] * a + b[1] * (1 - a), f[2] * a + b[2] * (1 - a)]);
+};
+
+/** Menor opacidade a partir de [start] para [fg] chegar a [min]:1 sobre todos os [bgs] (1 se nem assim). */
+export const alphaFor = (fg: string, bgs: string[], min: number, start: number): number => {
+  for (let a = start; a < 1; a = Math.round((a + 0.02) * 100) / 100) {
+    if (bgs.every((b) => contrastRatio(over(fg, b, a), b) >= min)) return a;
+  }
+  return 1;
+};
+
 /** Puxa [fg] na direção de [toward] só o necessário para chegar a [min]:1 sobre [bg] (ensureContrast). */
 export const ensureContrast = (fg: string, bg: string, min: number, toward = bestOn(bg)): string => {
   if (contrastRatio(fg, bg) >= min) return fg;
@@ -185,8 +218,33 @@ const surfaceOf = (finish: string, c: string, board: string, isKey: boolean): st
   }
 };
 
-/** Cores das teclas a partir do tema (Appearance.keyColors). */
+/** Pixels extremos do material em todas as direções de luz que importam (só os brilhantes mudam com a luz). */
+const worstPixels = (finish: string, color: string, board: string, dark: boolean, isKey: boolean, sheen = 0): string[] => {
+  const mode = FINISH_CODE[finish] ?? 0;
+  const angles = isGlossy(finish) ? [315, 45, 135, 225] : [315];
+  const out: string[] = [];
+  for (const a of angles) {
+    const v = lightVector(a);
+    const e = extremes({ mode, color, board, dark, isKey, light: [v.x, v.y], sheen });
+    out.push(e.darkest, e.lightest);
+  }
+  return out;
+};
+
+const paletteCache = new Map<string, Palette>();
+
+/** Cores das teclas a partir do tema (Appearance.keyColors). Guarda o resultado (a medição custa alguns ms). */
 export const derive = (t: Theme, dark: boolean): Palette => {
+  const k = `${t.base}|${t.accent}|${t.key ?? ''}|${t.finish}|${dark}`;
+  const hit = paletteCache.get(k);
+  if (hit) return hit;
+  const p = deriveRaw(t, dark);
+  if (paletteCache.size > 400) paletteCache.clear();
+  paletteCache.set(k, p);
+  return p;
+};
+
+const deriveRaw = (t: Theme, dark: boolean): Palette => {
   const base = isColor(t.base) ? t.base : DEFAULT_THEME.base;
   const accent = isColor(t.accent) ? t.accent : DEFAULT_THEME.accent;
   const finish = t.finish || 'FLAT';
@@ -210,6 +268,9 @@ export const derive = (t: Theme, dark: boolean): Palette => {
   const label = bestOn(keySurface);
   const specialLabel = bestOn(specialSurface);
   const onBoard = bestOn(boardSurface);
+  const sheen = dark && finish === 'FLAT' ? 0.045 : 0;
+  const keyPx = worstPixels(finish, key, board, dark, true, sheen);
+  const boardPx = worstPixels(finish, board, board, dark, false);
   return {
     dark,
     board,
@@ -218,12 +279,13 @@ export const derive = (t: Theme, dark: boolean): Palette => {
     special,
     label,
     specialLabel,
-    hint: ensureContrast(lerp(label, keySurface, 0.45), keySurface, 3, label),
+    hint: ensureContrastAll(lerp(label, keySurface, 0.45), keyPx, 3, label),
+    spaceAlpha: alphaFor(label, keyPx, 4.5, 0.72),
     edge: lerp(board, BLACK, dark ? 0.55 : 0.18),
     specialEdge: lerp(board, BLACK, dark ? 0.6 : 0.24),
-    sheen: dark && finish === 'FLAT' ? 0.045 : 0,
+    sheen,
     onBoard,
-    onBoardHint: ensureContrast(lerp(onBoard, boardSurface, 0.4), boardSurface, 3, onBoard),
+    onBoardHint: ensureContrastAll(lerp(onBoard, boardSurface, 0.4), boardPx, 3, onBoard),
     accent,
     accentText: bestOn(accent, '#1A1300', WHITE),
     micTint: ensureContrast(accent, key, 3, label),
@@ -256,12 +318,39 @@ export const appColors = (t: Theme, dark: boolean): Record<string, string> => {
     '--accent': accent,
     '--accent-text': onAccent,
     '--accent-soft': lerp(card, accent, dark ? 0.3 : 0.24),
-    '--on-accent-soft': lerp(bestOn(card), accent, 0.3),
+    // Texto sobre o destaque suave: sempre 4,5:1 (temas claros personalizados podiam ficar abaixo).
+    // (Puxa para o preto ou o branco puro: um dos dois sempre passa de 4,5:1, tinta e papel nem sempre.)
+    '--on-accent-soft': ensureContrast(lerp(bestOn(card), accent, 0.3), lerp(card, accent, dark ? 0.3 : 0.24), 4.5, bestOn(lerp(card, accent, dark ? 0.3 : 0.24), BLACK, WHITE)),
     '--secondary-soft': lerp(card, text, 0.1),
     '--ready': ready,
     '--on-ready': bestOn(ready),
     '--ink': base,
     // Destaque legível como texto sobre o cartão (links, números).
     '--accent-ink': ensureContrast(accent, card, 4.5),
+  };
+};
+
+/** Pixels extremos da tecla e do fundo (para testes e para quem quiser conferir o contraste). */
+export const materialWorst = (t: Theme, dark: boolean) => {
+  const p = derive(t, dark);
+  const finish = t.finish || 'FLAT';
+  return { key: worstPixels(finish, p.key, p.board, dark, true, p.sheen), board: worstPixels(finish, p.board, p.board, dark, false) };
+};
+
+/**
+ * Logo (BrandMark do Android): fundo na cor alternativa, cursor na principal com 3:1 sobre o fundo,
+ * ondas na cor das teclas quando contrastam (3:1), senão tinta ou branco.
+ */
+export const brandColors = (t: Theme) => {
+  const base = isColor(t.base) ? t.base : DEFAULT_THEME.base;
+  const accent = isColor(t.accent) ? t.accent : DEFAULT_THEME.accent;
+  const keyOk = isColor(t.key) && contrastRatio(t.key, base) >= 3;
+  const wave = keyOk ? t.key!.toUpperCase() : bestOn(base, '#14213D', WHITE);
+  return {
+    base,
+    top: lerp(base, WHITE, 0.10),
+    bottom: lerp(base, BLACK, 0.25),
+    cursor: ensureContrast(accent, base, 3, wave),
+    wave,
   };
 };

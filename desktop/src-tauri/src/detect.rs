@@ -197,7 +197,7 @@ pub fn strip_types_flag(v: (u32, u32, u32)) -> Result<Option<&'static str>, Stri
     } else if flagged {
         Ok(Some("--experimental-strip-types"))
     } else {
-        Err(format!("Node {major}.{minor} é antigo demais: o relay precisa do Node 22.6 ou mais novo (recomendado 22.18+)."))
+        Err(format!("Node {major}.{minor} é antigo demais: o Dita precisa do Node 22.6 ou mais novo (recomendado 22.18+)."))
     }
 }
 
@@ -414,7 +414,7 @@ pub fn detect_local_model(path: &str) -> Check {
         detail: if exists { "Modelo local encontrado".into() } else { "Arquivo do modelo não existe".into() },
         path: Some(path.trim().into()),
         version: None,
-        hint: (!exists).then(|| "Aponte para um .gguf do Qwen3-ASR (o pacote transcribe-cpp precisa estar instalado no relay).".into()),
+        hint: (!exists).then(|| "Aponte para um .gguf do Qwen3-ASR (o pacote transcribe-cpp precisa estar instalado no serviço do Dita).".into()),
     }
 }
 

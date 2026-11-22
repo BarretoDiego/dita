@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Dita Desktop</title>
+    <title>Dita</title>
   </head>
   <body>
     <div id="app">
       <aside class="side">
         <div class="brand">
-          <svg viewBox="0 0 108 108" class="logo" aria-hidden="true"><rect width="108" height="108" rx="26" fill="var(--ink)"/><rect x="50" y="26" width="8" height="56" rx="4" fill="var(--accent)"/><path d="M66 38c9 4 9 28 0 32M74 30c15 7 15 41 0 48" stroke="var(--accent)" stroke-width="6" fill="none" stroke-linecap="round"/></svg>
+          <span class="logo" id="logo" aria-hidden="true"></span>
           <div><strong>Dita</strong><span>Desktop</span></div>
         </div>
         <nav id="nav" aria-label="Telas">
@@ -25,6 +25,7 @@
       </aside>
       <main id="main" tabindex="-1"></main>
     </div>
+    <div class="savebar global" id="global-save" role="region" aria-label="Mudanças do teclado" inert><span id="gs-msg"></span><button class="btn ghost" id="gs-discard">Descartar</button><button class="btn primary" id="gs-retry">Tentar de novo</button></div>
     <div id="modal-root"></div>
     <div id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="/src/main.ts"></script>

@@ -1,11 +1,12 @@
 // Prévia do teclado com os materiais de verdade: o MESMO shader do Android (MATERIAL_AGSL em
 // Appearance.kt) portado para GLSL ES, desenhando o fundo e cada tecla num canvas WebGL só.
 // Medidas em dp iguais ao teclado (KbDims, KeyLayout, KeyView); o texto vai numa camada HTML por cima.
-// Sem WebGL, devolve `false` e quem chama usa a prévia em CSS.
+// Sem WebGL (ou se o contexto cair: suspensão, troca de GPU), a MESMA prévia sai em CSS, com as mesmas
+// teclas, dicas, idioma e microfone; quando o contexto volta, o WebGL é recriado.
+// O mesmo shader pinta as miniaturas dos temas, os blocos de acabamento e o fundo do logo (thumb()).
 
 import { FINISH_CODE, derive, lerp, lightVector, luminance, rgb01 } from './theme.ts';
 import type { Palette, Theme } from './theme.ts';
-
 const VERT = `
 attribute vec2 aPos;
 uniform vec4 uRect;      // x, y, w, h em px do canvas (origem no canto de cima)
@@ -290,19 +291,43 @@ export interface PreviewOpts {
 const W_DP = 384;
 const FACTOR = { COMPACT: 0.88, NORMAL: 1, TALL: 1.1 };
 
+/** Uma superfície para desenhar (px do canvas). */
+interface Surface {
+  x: number; y: number; w: number; h: number; color: string; isKey: boolean; mode: number;
+  clipR: number; radius: number; originX: number; originY: number; sheen?: number;
+  cut?: [number, number, number, number, number];
+}
+
+const UNIFORMS = ['uRect', 'uCanvas', 'size', 'origin', 'radius', 'base', 'dark', 'mode', 'isKey', 'dp', 'light', 'sheen', 'clipR', 'cutRect', 'cutR'];
+
+/**
+ * Um contexto WebGL com o programa dos materiais. Sem preserveDrawingBuffer: quem precisa da imagem
+ * (miniaturas) copia logo depois de desenhar, na mesma tarefa. Contexto perdido → `ok = false` e avisa;
+ * contexto devolvido → recria o programa e avisa de novo.
+ */
 class Renderer {
   canvas = document.createElement('canvas');
   gl: WebGLRenderingContext | null = null;
-  prog: WebGLProgram | null = null;
   loc: Record<string, WebGLUniformLocation | null> = {};
   ok = false;
+  private listeners = new Set<() => void>();
 
   constructor() {
     this.canvas.className = 'kb-gl';
     this.canvas.setAttribute('aria-hidden', 'true');
+    this.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.ok = false; this.notify(); });
+    this.canvas.addEventListener('webglcontextrestored', () => { this.init(); this.notify(); });
+    this.init();
+  }
+
+  onChange(cb: () => void) { this.listeners.add(cb); return () => this.listeners.delete(cb); }
+  private notify() { for (const cb of this.listeners) cb(); }
+
+  private init() {
+    this.ok = false;
     try {
-      const gl = this.canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false, preserveDrawingBuffer: true });
-      if (!gl) return;
+      const gl = this.gl ?? this.canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false });
+      if (!gl || gl.isContextLost()) return;
       const sh = (type: number, src: string) => {
         const s = gl.createShader(type)!;
         gl.shaderSource(s, src);
@@ -324,48 +349,154 @@ class Renderer {
       gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      for (const n of ['uRect', 'uCanvas', 'size', 'origin', 'radius', 'base', 'dark', 'mode', 'isKey', 'dp', 'light', 'sheen', 'clipR', 'cutRect', 'cutR']) this.loc[n] = gl.getUniformLocation(p, n);
+      for (const n of UNIFORMS) this.loc[n] = gl.getUniformLocation(p, n);
       this.gl = gl;
-      this.prog = p;
       this.ok = true;
-      this.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.ok = false; });
     } catch (e) {
-      console.warn('[dita] prévia sem WebGL:', e);
+      console.warn('[dita] sem WebGL para os materiais:', e);
       this.ok = false;
     }
   }
+
+  /** Desenha as superfícies; devolve false se o contexto não está disponível. */
+  draw(surfaces: Surface[], o: { pxPerDp: number; dark: boolean; angle: number }): boolean {
+    const gl = this.gl;
+    if (!this.ok || !gl || gl.isContextLost()) return false;
+    const L = lightVector(o.angle);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const u = this.loc;
+    gl.uniform2f(u.uCanvas!, this.canvas.width, this.canvas.height);
+    gl.uniform1f(u.dark!, o.dark ? 1 : 0);
+    gl.uniform1f(u.dp!, o.pxPerDp);
+    gl.uniform2f(u.light!, L.x, L.y);
+    for (const s of surfaces) {
+      const c = rgb01(s.color);
+      gl.uniform4f(u.uRect!, s.x, s.y, s.w, s.h);
+      gl.uniform2f(u.size!, s.w, s.h);
+      gl.uniform2f(u.origin!, s.originX, s.originY);
+      gl.uniform1f(u.radius!, s.radius);
+      gl.uniform3f(u.base!, c[0], c[1], c[2]);
+      gl.uniform1f(u.mode!, s.mode);
+      gl.uniform1f(u.isKey!, s.isKey ? 1 : 0);
+      gl.uniform1f(u.sheen!, s.sheen ?? 0);
+      gl.uniform1f(u.clipR!, s.clipR);
+      const cut = s.cut ?? [0, 0, 0, 0, 0];
+      gl.uniform4f(u.cutRect!, cut[0], cut[1], cut[2], cut[3]);
+      gl.uniform1f(u.cutR!, cut[4]);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    return true;
+  }
 }
 
-let renderer: Renderer | null = null;
-const getRenderer = () => (renderer ??= new Renderer());
+let previewR: Renderer | null = null;
+let thumbR: Renderer | null = null;
+const previewRenderer = () => (previewR ??= new Renderer());
+const thumbRenderer = () => (thumbR ??= new Renderer());
 
-/** Uma superfície para desenhar (px do canvas). */
-interface Surface {
-  x: number; y: number; w: number; h: number; color: string; isKey: boolean; mode: number;
-  clipR: number; radius: number; originX: number; originY: number; sheen?: number;
-  cut?: [number, number, number, number, number];
-}
+/** Chamado quando o WebGL da prévia cai ou volta (quem chama remonta a prévia). */
+export const onPreviewRendererChange = (cb: () => void) => previewRenderer().onChange(cb);
+/** Chamado quando o WebGL das miniaturas cai ou volta (as imagens são refeitas). */
+export const onThumbRendererChange = (cb: () => void) => thumbRenderer().onChange(cb);
 
-interface Built {
-  surfaces: Surface[];
-  pxPerDp: number;
+// ---------- miniaturas (temas, acabamentos, logo) ----------
+
+export interface ThumbSpec {
+  /** Tamanho em px de CSS. */
+  w: number;
+  h: number;
+  finish: string;
+  color: string;
   dark: boolean;
+  isKey: boolean;
+  /** Raio dos cantos em px de CSS (0 = reto). */
+  radius: number;
+  /** Fundo por baixo (para o vidro da tecla compor). */
+  under?: string;
+  angle?: number;
+}
+
+const thumbCache = new Map<string, HTMLCanvasElement>();
+const thumbKey = (t: ThumbSpec, dpr: number) => `${t.w}x${t.h}@${dpr}|${t.finish}|${t.color}|${t.dark}|${t.isKey}|${t.radius}|${t.under ?? ''}|${t.angle ?? 315}`;
+
+/**
+ * Uma superfície no material, guardada num canvas 2D (cópia do WebGL feita logo depois de desenhar),
+ * no tamanho pedido e na densidade da tela. null sem WebGL (quem chama fica com a cor lisa).
+ */
+export const thumb = (t: ThumbSpec): HTMLCanvasElement | null => {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const key = thumbKey(t, dpr);
+  const hit = thumbCache.get(key);
+  if (hit) return hit;
+  const r = thumbRenderer();
+  if (!r.ok) return null;
+  r.canvas.width = Math.round(t.w * dpr);
+  r.canvas.height = Math.round(t.h * dpr);
+  const W = r.canvas.width, H = r.canvas.height;
+  const mode = FINISH_CODE[t.finish] ?? 0;
+  const surfaces: Surface[] = [];
+  if (t.under) surfaces.push({ x: 0, y: 0, w: W, h: H, color: t.under, isKey: false, mode: -1, clipR: t.radius * dpr, radius: t.radius * dpr, originX: 0, originY: 0 });
+  surfaces.push({ x: 0, y: 0, w: W, h: H, color: t.color, isKey: t.isKey, mode, clipR: t.radius > 0 ? t.radius * dpr : -1, radius: t.radius * dpr, originX: 0, originY: 0 });
+  // A textura usa dp: nas miniaturas, 1 px de CSS = 1 dp (o mesmo grão do teclado).
+  if (!r.draw(surfaces, { pxPerDp: dpr, dark: t.dark, angle: t.angle ?? 315 })) return null;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  c.getContext('2d')?.drawImage(r.canvas, 0, 0);
+  if (thumbCache.size > 400) thumbCache.clear();
+  thumbCache.set(key, c);
+  return c;
+};
+
+/** Pinta a miniatura em `target` (um <canvas> da página). false = sem WebGL: fica a cor de fundo do CSS. */
+export const drawThumb = (target: HTMLCanvasElement, t: ThumbSpec): boolean => {
+  const src = thumb(t);
+  if (!src) { target.width = 0; target.height = 0; return false; }
+  target.width = src.width;
+  target.height = src.height;
+  const ctx = target.getContext('2d');
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, src.width, src.height);
+  ctx.drawImage(src, 0, 0);
+  return true;
+};
+
+/** Esquece as miniaturas (o contexto caiu ou mudou a densidade da tela). */
+export const clearThumbs = () => thumbCache.clear();
+
+// ---------- a prévia ----------
+
+export interface PreviewOpts {
+  theme: Theme;
+  dark: boolean;
+  kbSize: 'COMPACT' | 'NORMAL' | 'TALL';
+  numberRow: boolean;
+  toggleRight: boolean;
+  language: string;
+  /** Família CSS para as letras (fonte do teclado). */
+  font: string;
+  lightAngle: number;
 }
 
 export interface PreviewHandle {
+  /** 'gl' = WebGL com os materiais; 'css' = a mesma prévia em CSS (sem WebGL ou contexto perdido). */
+  mode: 'gl' | 'css';
   /** Redesenha só a luz (o resto fica igual). */
   setLight: (angle: number) => void;
   /** Tecla apertada (índice) ou null: afunda 1,5 dp, cor de tecla pressionada. */
   press: (i: number | null) => void;
 }
 
+const finishClass = (f: string) => `finish-${f.toLowerCase().replaceAll('_', '-')}`;
+
 /**
- * Monta a prévia dentro de `host`. Devolve null quando não há WebGL (use a prévia CSS).
+ * Monta a prévia dentro de `host`: WebGL quando dá, senão a mesma prévia em CSS (`forceCss` também).
  */
-export const mountPreview = (host: HTMLElement, o: PreviewOpts): PreviewHandle | null => {
-  const r = getRenderer();
-  if (!r.ok || !r.gl) return null;
-  const gl = r.gl;
+export const mountPreview = (host: HTMLElement, o: PreviewOpts, forceCss = false): PreviewHandle => {
+  const r = previewRenderer();
+  const gl = !forceCss && r.ok;
   const p: Palette = derive(o.theme, o.dark);
   const finish = o.theme.finish || 'FLAT';
   const mode = FINISH_CODE[finish] ?? 0;
@@ -389,10 +520,17 @@ export const mountPreview = (host: HTMLElement, o: PreviewOpts): PreviewHandle |
   const cssPerDp = cssW / W_DP;
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const pxPerDp = cssPerDp * dpr;
-  r.canvas.width = Math.round(W_DP * pxPerDp);
-  r.canvas.height = Math.round(H_DP * pxPerDp);
-  r.canvas.style.width = `${cssW}px`;
-  r.canvas.style.height = `${H_DP * cssPerDp}px`;
+
+  // Cores de cada tecla (as mesmas do KeyView): face, apertada e borda de baixo.
+  const colorsOf = (k: Key, down: boolean) => {
+    const special = k.kind !== 'char' && k.kind !== 'space';
+    const enter = k.kind === 'enter';
+    const face = enter ? (down ? lerp(p.accent, '#000000', 0.12) : p.accent)
+      : special ? (down ? lerp(p.special, p.specialLabel, 0.12) : p.special)
+      : down ? p.keyPressed : p.key;
+    const edge = enter ? lerp(p.accent, '#000000', 0.25) : special ? p.specialEdge : p.edge;
+    return { face, edge, special, enter };
+  };
 
   // ---- camada de texto (em dp, via --dp) ----
   const shadow = (col: string) => (textured && luminance(col) > 0.5 ? `text-shadow:0 calc(var(--dp)*1.5) calc(var(--dp)*1.5) rgba(0,0,0,.45);` : '');
@@ -407,16 +545,18 @@ export const mountPreview = (host: HTMLElement, o: PreviewOpts): PreviewHandle |
     let inner = '';
     if (k.kind === 'char') {
       const digitRow = k.row === 0 && /\d/.test(k.label) && o.numberRow;
-      const low = k.label === ',' || k.label === '.';
       const size = digitRow ? Math.min(compact ? 16 : 18, h * 0.62) : compact ? Math.min(19, h * 0.72) : /[a-z]/.test(k.label) ? 22 : 21;
-      const dy = digitRow ? Math.max(0, Math.min(4, (h - 22) / 2)) : low ? 0 : 1.5;
+      // Pontuação baixa senta na linha de base (sem a descida de 1,5 dp das letras). No Android a caixa
+      // do texto é ascendente + descendente; aqui (line-height 1) a vírgula cairia ~2 dp mais baixo.
+      const dy = digitRow ? Math.max(0, Math.min(4, (h - 22) / 2)) : k.label === ',' ? -2.5 : k.label === '.' ? -1 : 1.5;
       const dx = digitRow ? -2 : 0;
       inner = `<span class="kl" style="font-size:calc(var(--dp)*${size});color:${p.label};transform:translate(calc(var(--dp)*${dx}),calc(var(--dp)*${dy}));${shadow(p.label)}">${k.label}</span>`;
       if (k.hint) {
         inner += `<span class="kh" style="top:calc(var(--dp)*${stitched ? 3 : 2});right:calc(var(--dp)*${stitched ? 3.5 : 2.5});min-width:calc(var(--dp)*10);height:calc(var(--dp)*10);font-size:calc(var(--dp)*9);color:${p.hint};${shadow(p.hint)}">${k.hint}</span>`;
       }
     } else if (k.kind === 'space') {
-      inner = `<span class="kl" style="font-size:calc(var(--dp)*13);color:${p.hint};${shadow(p.hint)}">${k.label}</span>`;
+      // "Português" na cor das letras com 72% (ou mais, até chegar a 4,5:1 no pior pixel do material).
+      inner = `<span class="kl" style="font-size:calc(var(--dp)*13);color:${p.label};opacity:${p.spaceAlpha};${shadow(p.label)}">${k.label}</span>`;
     } else if (k.kind === 'sym') {
       inner = `<span class="kl" style="font-size:calc(var(--dp)*15);font-weight:500;color:${ink};${shadow(ink)}">${k.label}</span>`;
     } else {
@@ -425,20 +565,51 @@ export const mountPreview = (host: HTMLElement, o: PreviewOpts): PreviewHandle |
     }
     return `<span class="kk" data-k="${i}" style="${at(x, y, w, h)}">${inner}</span>`;
   }).join('');
-  // Barra: engrenagem (cor sobre o fundo) e microfone num disco da cor da tecla, na cor principal.
+  // Barra: engrenagem (cor sobre o fundo) e microfone num disco da cor da tecla, na cor principal;
+  // "Microfone à direita" desligado troca os dois de lado. Divisores de 1 dp entre as sugestões.
   const gearX = o.toggleRight ? 6 : W_DP - 6 - 44;
   const micX = o.toggleRight ? W_DP - 6 - 44 : 6;
+  const div = `<i class="kb-div" style="width:calc(var(--dp)*1);height:calc(var(--dp)*18);background:${p.onBoardHint}"></i>`;
+  const sugg = (t: string, b = false) => `<${b ? 'b' : 'span'} style="font-size:calc(var(--dp)*15)">${t}</${b ? 'b' : 'span'}>`;
   const bar = `
     <span class="kb-ico" style="${at(gearX, 0, 44, strip)}">${SVG(ICON.gear, 22, p.onBoard)}</span>
-    <span class="kb-sugg" style="${at(56, 0, W_DP - 112, strip)};color:${p.onBoard}"><span style="font-size:calc(var(--dp)*15)">dita</span><b style="font-size:calc(var(--dp)*15)">ditado</b><span style="font-size:calc(var(--dp)*15)">ditar</span></span>
+    <span class="kb-sugg" style="${at(56, 0, W_DP - 112, strip)};color:${p.onBoard}">${sugg('dita')}${div}${sugg('ditado', true)}${div}${sugg('ditar')}</span>
     <span class="kb-ico" style="${at(micX, 0, 44, strip)}"><span class="kb-mic" style="width:calc(var(--dp)*36);height:calc(var(--dp)*36);background:${p.key}">${SVG(ICON.mic, 20, p.micTint, true)}</span></span>`;
-  host.innerHTML = `<div class="kb-wrap" style="--dp:${cssPerDp}px;height:${H_DP * cssPerDp}px;font-family:${o.font}"></div>`;
+
+  // ---- faces em CSS (só sem WebGL): mesma geometria, cores e acabamento aproximado ----
+  const cssFaces = () => {
+    const faces = keys.map((k, i) => {
+      const { face, edge, special, enter } = colorsOf(k, false);
+      const cx = k.x * cellW + padX;
+      const cy = rowTop(k.row) + padY;
+      const cw = k.w * cellW - 2 * padX;
+      const ch = rows[k.row]! - 2 * padY - 1.5;
+      return `<span class="kf ${special ? 'sp' : ''} ${enter ? 'enter' : ''}" data-f="${i}" style="${at(cx, cy, cw, ch)};background-color:${face};--kb-key:${face};--kb-edge:${edge};border-radius:calc(var(--dp)*${kr})"></span>`;
+    }).join('');
+    return `<div class="kb-css ${finishClass(finish)} ${o.dark ? 'dark' : 'light'}" style="background-color:${p.board};--kb-text:${p.label};--kb-accent:${p.accent}">${faces}</div>`;
+  };
+
+  host.innerHTML = `<div class="kb-wrap ${gl ? 'is-gl' : 'is-css'}" style="--dp:${cssPerDp}px;height:${H_DP * cssPerDp}px;font-family:${o.font}"></div>`;
   const wrap = host.firstElementChild as HTMLElement;
-  wrap.append(r.canvas);
+  if (gl) {
+    r.canvas.width = Math.round(W_DP * pxPerDp);
+    r.canvas.height = Math.round(H_DP * pxPerDp);
+    r.canvas.style.width = `${cssW}px`;
+    r.canvas.style.height = `${H_DP * cssPerDp}px`;
+    wrap.append(r.canvas);
+  } else {
+    wrap.insertAdjacentHTML('beforeend', cssFaces());
+  }
   wrap.insertAdjacentHTML('beforeend', `<div class="kb-text">${bar}${keyHtml}</div>`);
+  const setCssLight = (a: number) => {
+    const v = lightVector(a);
+    wrap.style.setProperty('--la', `${a}deg`);
+    wrap.style.setProperty('--lpx', `${v.px}%`);
+    wrap.style.setProperty('--lpy', `${v.py}%`);
+  };
 
   // ---- superfícies (px do canvas) ----
-  const build = (): Built => {
+  const build = (): Surface[] => {
     const s: Surface[] = [];
     const D = pxPerDp;
     s.push({ x: 0, y: 0, w: W_DP * D, h: H_DP * D, color: p.board, isKey: false, mode, clipR: -1, radius: 0, originX: 0, originY: 0 });
@@ -449,53 +620,25 @@ export const mountPreview = (host: HTMLElement, o: PreviewOpts): PreviewHandle |
       const cy = rowTop(k.row) + padY;
       const cw = k.w * cellW - 2 * padX;
       const ch = rows[k.row]! - 2 * padY;
-      const special = k.kind !== 'char' && k.kind !== 'space';
-      const enter = k.kind === 'enter';
-      // Mesmas cores do KeyView: apertada clareia/escurece 12% na direção do texto.
-      const faceColor = enter ? (down ? lerp(p.accent, '#000000', 0.12) : p.accent)
-        : special ? (down ? lerp(p.special, p.specialLabel, 0.12) : p.special)
-        : down ? p.keyPressed : p.key;
-      const edge = enter ? lerp(p.accent, '#000000', 0.25) : special ? p.specialEdge : p.edge;
+      const { face, edge, enter } = colorsOf(k, down);
       // Borda de baixo: só a faixa abaixo da face (nunca por trás dela: o vidro não mostra sombra atravessando).
       s.push({
         x: cx * D, y: (cy + 2) * D, w: cw * D, h: (ch - 2) * D, color: edge, isKey: true, mode: -1, clipR: kr * D, radius: kr * D, originX: 0, originY: 0,
         cut: [0, (sink - 2) * D, cw * D, (ch - 1.5) * D, kr * D],
       });
       s.push({
-        x: cx * D, y: (cy + sink) * D, w: cw * D, h: (ch - 1.5) * D, color: faceColor, isKey: true, mode, clipR: kr * D, radius: kr * D,
+        x: cx * D, y: (cy + sink) * D, w: cw * D, h: (ch - 1.5) * D, color: face, isKey: true, mode, clipR: kr * D, radius: kr * D,
         originX: k.x * cellW * D, originY: (rowTop(k.row) - keysTop) * D, sheen: enter ? 0 : p.sheen,
       });
     });
-    return { surfaces: s, pxPerDp: D, dark: o.dark };
+    return s;
   };
 
   const draw = () => {
-    if (!r.ok) return;
-    const b = build();
-    const L = lightVector(angle);
-    gl.viewport(0, 0, r.canvas.width, r.canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    const u = r.loc;
-    gl.uniform2f(u.uCanvas!, r.canvas.width, r.canvas.height);
-    gl.uniform1f(u.dark!, b.dark ? 1 : 0);
-    gl.uniform1f(u.dp!, b.pxPerDp);
-    gl.uniform2f(u.light!, L.x, L.y);
-    for (const s of b.surfaces) {
-      const c = rgb01(s.color);
-      gl.uniform4f(u.uRect!, s.x, s.y, s.w, s.h);
-      gl.uniform2f(u.size!, s.w, s.h);
-      gl.uniform2f(u.origin!, s.originX, s.originY);
-      gl.uniform1f(u.radius!, s.radius);
-      gl.uniform3f(u.base!, c[0], c[1], c[2]);
-      gl.uniform1f(u.mode!, s.mode);
-      gl.uniform1f(u.isKey!, s.isKey ? 1 : 0);
-      gl.uniform1f(u.sheen!, s.sheen ?? 0);
-      gl.uniform1f(u.clipR!, s.clipR);
-      const cut = s.cut ?? [0, 0, 0, 0, 0];
-      gl.uniform4f(u.cutRect!, cut[0], cut[1], cut[2], cut[3]);
-      gl.uniform1f(u.cutR!, cut[4]);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (gl) r.draw(build(), { pxPerDp, dark: o.dark, angle });
+    else {
+      setCssLight(angle);
+      wrap.querySelectorAll<HTMLElement>('.kf').forEach((el) => el.classList.toggle('down', Number(el.dataset.f) === pressed));
     }
   };
   draw();
@@ -514,8 +657,8 @@ export const mountPreview = (host: HTMLElement, o: PreviewOpts): PreviewHandle |
   });
 
   return {
-    setLight: (a: number) => { angle = a; draw(); },
+    mode: gl ? 'gl' : 'css',
+    setLight: (a: number) => { if (a === angle) return; angle = a; draw(); },
     press: (i) => { pressed = i; draw(); },
   };
 };
-

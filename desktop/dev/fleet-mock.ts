@@ -16,6 +16,8 @@ const LINE_MS = Number(params.get('slow') ?? 450);
 const TAILNET = 'tail1234.ts.net';
 const LATEST = '0.3.0';
 const TS_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+const NVM_INSTALL = 'https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh';
+const NVM_SHA256 = '2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f';
 
 // ---------- mesmas regras de remote.rs ----------
 
@@ -131,14 +133,14 @@ const buildPlan = (n: Any, action: Any) => {
   const base = { id: `plan-${Math.random().toString(16).slice(2, 10)}`, nodeId: n.id, host: n.dnsName, nodeName: n.name, action, transport: t.label, danger: false, confirmTwice: false };
   switch (action.kind) {
     case 'inspect':
-      return { ...base, title: `Verificar ${n.name}`, intro: 'Vê o sistema, a versão do Node.js e se o Dita já está instalado. Não muda nada.', steps: [inspect()], notes, okLabel: 'Verificar' };
+      return { ...base, title: `Verificar ${n.name}`, intro: 'Vê o sistema e se o Dita já está instalado. Não muda nada.', steps: [inspect()], notes, okLabel: 'Verificar' };
     case 'install': {
       if (layout === 'voice-relay') throw 'Esse computador já tem um voice-relay instalado. Use Atualizar, que mantém a configuração dele.';
       const steps = [inspect(), upload(), runStep('Instalar, criar a chave de acesso lá e ligar o Dita', ['install', '3140', n.name])];
       if (action.linger && os === 'linux') steps.push(runStep('Deixar ligado mesmo sem ninguém conectado', ['linger']));
       if (action.serve) steps.push(runStep(`Deixar o celular alcançar esse computador pela Tailscale (porta ${n.httpsPort})`, ['serve', String(n.httpsPort)]));
       notes.push(`Fica em ${home}. A chave de acesso é criada lá e nunca passa por este computador.`);
-      notes.push('Não pede senha de administrador nem instala outros programas. O Dita de lá só atende o próprio computador (127.0.0.1:3140) até você deixar o celular alcançá-lo.');
+      notes.push('Não pede senha de administrador nem instala outros programas. O Dita de lá só atende o próprio computador até você deixar o celular alcançá-lo.');
       notes.push(os === 'windows' ? 'Liga sozinho quando essa conta entra no Windows, sem precisar de administrador.'
         : os === 'linux' ? 'Liga sozinho quando esse usuário entra no computador. Sem "Deixar ligado", desliga quando ele sai.'
         : 'Liga sozinho quando essa conta entra no Mac.');
@@ -149,7 +151,7 @@ const buildPlan = (n: Any, action: Any) => {
       notes.push('Troca só o programa. As configurações e os celulares pareados continuam.');
       if (layout === 'voice-relay') notes.push('Instalação antiga (voice-relay): a configuração dela, em ~/.config/voice-relay, continua como está.');
       notes.push('Se a versão nova não responder em 15 s, volta sozinho para a anterior.');
-      return { ...base, title: `Atualizar o Dita em ${n.name}`, intro: `Atualiza para o relay v${LATEST} que vem com este app.`, steps: [inspect(), upload(), runStep('Trocar pela versão nova e religar o Dita', ['update'])], notes, okLabel: 'Atualizar' };
+      return { ...base, title: `Atualizar o Dita em ${n.name}`, intro: `Atualiza para o Dita v${LATEST} que vem com este app.`, steps: [inspect(), upload(), runStep('Trocar pela versão nova e religar o Dita', ['update'])], notes, okLabel: 'Atualizar' };
     case 'restart':
       return { ...base, title: `Reiniciar o Dita em ${n.name}`, intro: 'Desliga e liga de novo só o Dita.', steps: [runStep('Religar o Dita', ['restart'])], notes, okLabel: 'Reiniciar' };
     case 'logs':
@@ -165,7 +167,9 @@ const buildPlan = (n: Any, action: Any) => {
     case 'linger':
       return { ...base, title: `Manter o Dita rodando em ${n.name}`, intro: 'O Dita continua ligado nesse computador mesmo quando ninguém está conectado nele. Se precisar de senha de administrador, o app mostra o que rodar.', steps: [runStep('Deixar ligado mesmo sem ninguém conectado', ['linger'])], notes, okLabel: 'Ligar' };
     case 'installNode':
-      return { ...base, title: `Instalar o Node.js em ${n.name}`, intro: 'O Dita precisa do Node.js para rodar. O app baixa e instala a versão 22 na conta desse usuário.', steps: [step('Instalar o Node.js 22 LTS', [os === 'windows' ? 'winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements' : `bash -c 'curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && . "$HOME/.nvm/nvm.sh" && nvm install 22'`, undefined], '')], notes, okLabel: 'Instalar Node.js' };
+      notes.push(os === 'windows' ? 'Usa o winget, o instalador de programas do Windows, na conta desse usuário.' : 'Instala na pasta desse usuário (~/.nvm), sem senha de administrador.');
+      notes.push(os === 'windows' ? 'Fonte oficial: https://nodejs.org/pt/download' : 'Usa o instalador oficial do nvm, conferido byte a byte (SHA-256) antes de rodar.');
+      return { ...base, title: `Instalar o Node.js em ${n.name}`, intro: 'O Dita precisa do Node.js para rodar. O app baixa e instala a versão 22 na conta desse usuário.', steps: [step('Instalar o Node.js 22 LTS', [os === 'windows' ? 'winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements' : `bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT && curl -fsSL ${NVM_INSTALL} -o "$f" && h=$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d" " -f1) && if [ "$h" != ${NVM_SHA256} ]; then echo "DITA_ERROR bad_hash o instalador do nvm baixado não confere (SHA-256 $h)"; exit 3; fi && bash "$f" && . "$HOME/.nvm/nvm.sh" && nvm install 22'`, undefined], '')], notes, okLabel: 'Instalar Node.js' };
     case 'useAsServer':
       notes.push('O QR de pareamento passa a apontar para esse computador, e o código do QR é criado lá.');
       notes.push('Durante o pareamento, o app conversa com esse computador pela Tailscale para ver e responder os pedidos. A chave do celular é criada lá e vai direto para o celular.');
@@ -264,7 +268,7 @@ const runPlan = async (plan: Any, onEvent: { onmessage: (e: unknown) => void }) 
     message = `${n.name} agora é o servidor do celular`;
   } else if (a.kind === 'serve') {
     answering.add(n.name);
-    message = 'Publicado na tailnet';
+    message = `O celular já alcança ${n.name}`;
   } else if (a.kind === 'restart') message = 'Reiniciado';
   else if (a.kind === 'logs') message = 'Log lido';
   else if (a.kind === 'inspect') n.inspect = { ...(n.inspect ?? { layout: 'none', nodeOk: true, node: 'v22.19.0' }), checkedAt };
@@ -273,6 +277,11 @@ const runPlan = async (plan: Any, onEvent: { onmessage: (e: unknown) => void }) 
 };
 
 export const fleetServer = () => (serverNode ? nodes.find((n) => n.dnsName === serverNode) : undefined);
+/** ?server=homelab: abre a demonstração com outro computador já atendendo o celular. */
+if (params.get('server')) {
+  const n = nodes.find((x) => x.name === params.get('server'));
+  if (n) { serverNode = n.dnsName; answering.add(n.name); n.inspect = { ...(n.inspect ?? {}), layout: 'dita-server', version: LATEST, healthy: true }; }
+}
 
 export const fleetCommands: Record<string, (a: Any) => unknown> = {
   fleet_list: async () => {

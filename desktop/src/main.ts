@@ -4,11 +4,12 @@ import themesFile from '../../shared/themes.json';
 import './styles.css';
 import {
   ACCENTS, BASES, DEFAULT_THEME, KEYS,
-  appColors, derive, isColor, isGlossy, lightVector, resolveDark,
+  appColors, brandColors, derive, isColor, isGlossy, lightVector, luminance, resolveDark,
 } from './theme.ts';
 import type { Finish, Mode, NamedTheme, Theme } from './theme.ts';
-import { mountPreview } from './preview.ts';
-import type { PreviewHandle } from './preview.ts';
+import { clearThumbs, drawThumb, mountPreview, onPreviewRendererChange, onThumbRendererChange } from './preview.ts';
+import type { PreviewHandle, ThumbSpec } from './preview.ts';
+import { decodeThemeCode, encodeThemeCode, shareText } from './share.ts';
 
 // ---------- tipos vindos do Rust ----------
 
@@ -31,7 +32,9 @@ interface NetworkView { tailscale: TsStatus; tailscaleUrl?: string; serveError?:
 interface PairView { uri: string; svg: string; urls: PairUrl[]; fingerprint?: string; expiresAt: string; name: string; server?: string }
 interface PendingRequest { requestId: string; device: string; code: string; createdAt: string; expiresAt: string }
 interface Device { id: string; name: string; createdAt: string; lastSeenAt?: string }
-interface ProfileState { version: number; updatedAt: number; profile: Profile }
+/** `server`: nome do outro computador que atende o celular (a lista e o perfil são de lá). */
+interface DevicesView { server?: string; devices: Device[] }
+interface ProfileState { version: number; updatedAt: number; profile: Profile; server?: string }
 interface Profile {
   theme?: Theme; customThemes?: NamedTheme[]; language?: string; postprocess?: boolean; dictionary?: string;
   defaultProvider?: Provider; enabledProviders?: Provider[]; openIn?: 'KEYS' | 'VOICE' | 'LAST';
@@ -54,18 +57,55 @@ const finishLabel = (id: string) => THEMES.finishLabels[id] ?? id;
 const PROVIDERS: { id: Provider; label: string }[] = [
   { id: 'chatgpt', label: 'GPT' }, { id: 'claude', label: 'Claude' }, { id: 'gemini', label: 'Gemini' }, { id: 'local', label: 'Local' },
 ];
-/** Catálogo de fontes das teclas (KeyFonts.catalog no Android) e a família usada na prévia. */
-const KEY_FONTS: { id: string; name: string; css: string }[] = [
+/**
+ * Catálogo de fontes das teclas (KeyFonts.catalog no Android). As baixáveis vêm do mesmo arquivo do
+ * Android (google/fonts num commit fixo, SHA-256 conferido no Rust) e entram na prévia com FontFace.
+ */
+const KEY_FONTS: { id: string; name: string; css: string; download?: boolean }[] = [
   { id: 'system', name: 'Sistema (a do celular)', css: "system-ui, -apple-system, Roboto, 'Segoe UI', sans-serif" },
   { id: 'bricolage', name: 'Bricolage Grotesque (a da marca)', css: "'Bricolage Grotesque', system-ui, sans-serif" },
-  { id: 'atkinson', name: 'Atkinson Hyperlegible (leitura fácil)', css: "'Atkinson Hyperlegible Next', 'Atkinson Hyperlegible', system-ui, sans-serif" },
-  { id: 'inter', name: 'Inter (neutra e nítida)', css: "Inter, system-ui, sans-serif" },
-  { id: 'lexend', name: 'Lexend (larga e arejada)', css: "Lexend, system-ui, sans-serif" },
-  { id: 'nunito', name: 'Nunito (redonda)', css: "Nunito, system-ui, sans-serif" },
-  { id: 'jetbrains', name: 'JetBrains Mono (monoespaçada)', css: "'JetBrains Mono', ui-monospace, monospace" },
-  { id: 'fraunces', name: 'Fraunces (serifada)', css: "Fraunces, Georgia, serif" },
+  { id: 'atkinson', name: 'Atkinson Hyperlegible (leitura fácil)', css: 'system-ui, sans-serif', download: true },
+  { id: 'inter', name: 'Inter (neutra e nítida)', css: 'system-ui, sans-serif', download: true },
+  { id: 'lexend', name: 'Lexend (larga e arejada)', css: 'system-ui, sans-serif', download: true },
+  { id: 'nunito', name: 'Nunito (redonda)', css: 'system-ui, sans-serif', download: true },
+  { id: 'jetbrains', name: 'JetBrains Mono (monoespaçada)', css: 'ui-monospace, monospace', download: true },
+  { id: 'fraunces', name: 'Fraunces (serifada)', css: 'Georgia, serif', download: true },
 ];
-const fontCss = (id?: string) => KEY_FONTS.find((f) => f.id === id)?.css ?? KEY_FONTS[0]!.css;
+const fontState = new Map<string, 'loading' | 'ready' | 'error'>();
+const fontFamilyName = (id: string) => `DitaKey ${id}`;
+const fontCss = (id?: string) => {
+  const f = KEY_FONTS.find((x) => x.id === id) ?? KEY_FONTS[0]!;
+  return f.download && fontState.get(f.id) === 'ready' ? `'${fontFamilyName(f.id)}', ${f.css}` : f.css;
+};
+/** Baixa (uma vez, pelo Rust) e registra a fonte do catálogo; redesenha a prévia quando chega. */
+const ensureKeyFont = async (id?: string) => {
+  const f = KEY_FONTS.find((x) => x.id === id);
+  if (!f?.download || fontState.has(f.id)) return;
+  fontState.set(f.id, 'loading');
+  updateFontNote();
+  try {
+    const buf = await invoke<ArrayBuffer>('key_font', { id: f.id });
+    const face = new FontFace(fontFamilyName(f.id), buf, { weight: '100 900' });
+    await face.load();
+    document.fonts.add(face);
+    fontState.set(f.id, 'ready');
+  } catch (e) {
+    console.warn('[dita] fonte', f.id, e);
+    fontState.set(f.id, 'error');
+  }
+  updateFontNote();
+  if (state.screen === 'teclado') { renderPreview(); renderThemeEditor(); }
+};
+const updateFontNote = () => {
+  const el = document.getElementById('font-note');
+  if (!el) return;
+  const id = (state.draft ?? state.profile.profile).keyFont ?? 'system';
+  const st = fontState.get(id);
+  el.textContent = st === 'loading' ? 'Baixando a fonte para a prévia…'
+    : st === 'error' ? 'Não deu para baixar a fonte agora: a prévia usa uma parecida. No celular ela é baixada na primeira vez.'
+    : KEY_FONTS.find((x) => x.id === id)?.download ? 'A prévia usa o mesmo arquivo do celular (baixado uma vez e conferido).'
+    : 'No celular, as fontes do catálogo são baixadas na primeira vez.';
+};
 
 // ---------- utilidades ----------
 
@@ -150,15 +190,35 @@ const fmtDate = (iso?: string) => {
 
 const icon = (ok: boolean, found = ok) => `<span class="status-ico ${ok ? 'ok' : found ? 'warn' : 'off'}" aria-hidden="true">${ico(ok ? 'check' : found ? 'alert' : 'minus')}</span>`;
 
-const toggle = (id: string, checked: boolean, label: string, sub = '') =>
-  `<label class="switch-row"><span>${label ? `<b>${esc(label)}</b>` : ''}${sub ? `<small>${sub}</small>` : ''}</span><input type="checkbox" role="switch" id="${id}" ${checked ? 'checked' : ''} ${label ? '' : 'aria-label="Ligar"'}><i class="switch" aria-hidden="true"></i></label>`;
+/** Interruptor. Sem rótulo visível, `aria` dá o nome (cada um o seu: "Usar a Tailscale", "Usar o mesmo Wi-Fi"). */
+const toggle = (id: string, checked: boolean, label: string, sub = '', aria = '') =>
+  `<label class="switch-row"><span>${label ? `<b>${esc(label)}</b>` : ''}${sub ? `<small>${sub}</small>` : ''}</span><input type="checkbox" role="switch" id="${id}" ${checked ? 'checked' : ''} ${label ? '' : `aria-label="${esc(aria || 'Ligar')}"`}><i class="switch" aria-hidden="true"></i></label>`;
 
 /** Linhas de carregamento (brilho passando). */
 const skel = (n = 3) => `<div class="skel" aria-busy="true" aria-label="Carregando">${Array.from({ length: n }, (_, i) => `<div class="sk-row"><span class="sk sk-dot"></span><span class="grow"><span class="sk" style="width:${58 - i * 9}%"></span><span class="sk sm" style="width:${36 + i * 7}%"></span></span></div>`).join('')}</div>`;
 
 /** Controle segmentado com indicador que desliza até a opção escolhida. */
-const seg = (id: string, opts: [string, string][], cur: string, label: string) =>
-  `<div class="seg" id="${id}" role="radiogroup" aria-label="${esc(label)}"><i class="seg-ind" aria-hidden="true"></i>${opts.map(([v, l]) => `<button type="button" role="radio" aria-checked="${v === cur}" data-v="${esc(v)}" class="${v === cur ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
+const seg = (id: string, opts: [string, string][], cur: string, label: string) => {
+  const has = opts.some(([v]) => v === cur);
+  return `<div class="seg" id="${id}" role="radiogroup" aria-label="${esc(label)}"><i class="seg-ind" aria-hidden="true"></i>${opts.map(([v, l], i) => {
+    const on = v === cur;
+    return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on || (!has && i === 0) ? 0 : -1}" data-v="${esc(v)}" class="${on ? 'on' : ''}">${esc(l)}</button>`;
+  }).join('')}</div>`;
+};
+// Segmentado como radiogroup de verdade: Tab entra na opção escolhida; setas, Home e End trocam e escolhem.
+document.addEventListener('keydown', (e) => {
+  const b = (e.target as HTMLElement | null)?.closest?.<HTMLButtonElement>('.seg button[role="radio"]');
+  if (!b) return;
+  const all = $$<HTMLButtonElement>('button[role="radio"]', b.parentElement!);
+  const i = all.indexOf(b);
+  const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? (i + 1) % all.length
+    : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? (i - 1 + all.length) % all.length
+    : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : -1;
+  if (to < 0) return;
+  e.preventDefault();
+  all[to]!.focus();
+  all[to]!.click();
+});
 const placeSeg = (el: HTMLElement, instant = false) => {
   const on = el.querySelector<HTMLElement>('button.on');
   const ind = el.querySelector<HTMLElement>('.seg-ind');
@@ -171,7 +231,7 @@ const placeSeg = (el: HTMLElement, instant = false) => {
   if (instant) requestAnimationFrame(() => requestAnimationFrame(() => ind.classList.remove('instant')));
 };
 const segPick = (el: HTMLElement, b: HTMLElement) => {
-  $$('button', el).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', String(x === b)); });
+  $$('button', el).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', String(x === b)); x.tabIndex = x === b ? 0 : -1; });
   placeSeg(el);
 };
 const initSegs = (root: ParentNode) => $$('.seg', root).forEach((s) => placeSeg(s, true));
@@ -240,34 +300,77 @@ const state = {
   pairError: '',
   devices: [] as Device[],
   devicesLoaded: false,
+  /** Outro computador cuja lista de celulares é esta ('' = este). */
+  devicesServer: '',
+  devicesError: '',
   profile: { version: 0, updatedAt: 0, profile: {} } as ProfileState,
+  /** Outro computador onde o perfil fica ('' = este). */
+  profileServer: '',
   draft: null as Profile | null,
+  /** Campos do perfil mexidos aqui e ainda não confirmados (`language`, `theme.accent`…). */
   dirty: new Set<string>(),
+  save: { status: 'idle' as 'idle' | 'saving' | 'saved' | 'error' | 'offline', error: '', at: 0 },
   logs: [] as string[],
   autostart: false,
 };
 
-// ---------- edições em andamento (o refresh em segundo plano não apaga o que você digitou) ----------
+// ---------- edições em andamento ----------
+// Por tela: o refresh em segundo plano não apaga o que você digitou, e trocar de tela não perde o
+// rascunho (a tela fica marcada no menu até você salvar ou descartar). Voltar ao valor original desmarca.
 
-const edits = new Map<string, string | boolean>();
+type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+const drafts = new Map<string, Map<string, string | boolean>>();
+const editsOf = (screen = state.screen) => {
+  let m = drafts.get(screen);
+  if (!m) drafts.set(screen, (m = new Map()));
+  return m;
+};
+const originalOf = (el: Field): string | boolean =>
+  el instanceof HTMLInputElement && el.type === 'checkbox' ? el.defaultChecked
+  : el instanceof HTMLSelectElement ? ([...el.options].find((o) => o.defaultSelected) ?? el.options[0])?.value ?? ''
+  : el.defaultValue;
 const trackEdit = (e: Event) => {
   const el = e.target;
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) return;
   if (!el.id || !el.closest('#main') || el.closest('[data-no-keep]')) return;
-  edits.set(el.id, el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value);
+  const v = el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value;
+  const m = editsOf();
+  if (v === originalOf(el)) { m.delete(el.id); el.classList.remove('edited'); } else { m.set(el.id, v); el.classList.add('edited'); }
+  updateDirtyUi();
 };
 document.addEventListener('input', trackEdit, true);
 document.addEventListener('change', trackEdit, true);
 
-/** Redesenha a tela atual mantendo o que a pessoa estava editando (valores, foco e cursor). */
+const SCREEN_NAMES: Record<string, string> = { inicio: 'Início', rede: 'Rede', tailscale: 'Tailscale', aparelhos: 'Aparelhos', parear: 'Parear celular', teclado: 'Teclado', logs: 'Logs' };
+/** Menu: ponto nas telas com alterações não salvas; barra de salvar da Rede. */
+const updateDirtyUi = () => {
+  $$('#nav button').forEach((b) => {
+    const sc = b.dataset.screen!;
+    const dirty = (drafts.get(sc)?.size ?? 0) > 0 || (sc === 'teclado' && state.dirty.size > 0);
+    b.classList.toggle('dirty', dirty);
+    b.setAttribute('aria-label', dirty ? `${SCREEN_NAMES[sc]} (alterações não salvas)` : SCREEN_NAMES[sc]!);
+  });
+  const bar = document.getElementById('net-bar');
+  if (bar) {
+    const n = editsOf('rede').size;
+    bar.classList.toggle('show', n > 0);
+    bar.toggleAttribute('inert', n === 0);
+    $('#net-dirty', bar).textContent = n === 1 ? '1 alteração não salva' : `${n} alterações não salvas`;
+  }
+};
+
+/** Redesenha a tela atual mantendo o que a pessoa estava editando (valores, foco, cursor e "Detalhes" abertos). */
 const render = (screen = state.screen) => {
   if (screen !== state.screen) return;
+  const main = $('#main');
   const active = document.activeElement as HTMLInputElement | null;
   const focusId = active?.closest('#main') ? active.id : '';
   const sel = focusId && 'selectionStart' in active! ? [active!.selectionStart, active!.selectionEnd] : null;
-  const scroll = $('#main').scrollTop;
+  const scroll = main.scrollTop;
+  const openDetails = new Set($$<HTMLDetailsElement>('details', main).map((d, i) => (d.open ? detailsKey(d, i) : '')).filter(Boolean));
   screens[screen]?.();
-  for (const [id, v] of edits) {
+  $$<HTMLDetailsElement>('details', main).forEach((d, i) => { if (openDetails.has(detailsKey(d, i))) d.open = true; });
+  for (const [id, v] of editsOf(screen)) {
     const el = document.getElementById(id) as HTMLInputElement | null;
     if (!el || el.closest('[data-no-keep]')) continue;
     if (typeof v === 'boolean') el.checked = v; else el.value = v;
@@ -278,9 +381,12 @@ const render = (screen = state.screen) => {
     el?.focus({ preventScroll: true });
     if (el && sel) try { el.setSelectionRange(sel[0], sel[1]); } catch { /* campo sem seleção */ }
   }
-  $('#main').scrollTop = scroll;
-  initSegs($('#main'));
+  main.scrollTop = scroll;
+  initSegs(main);
+  updateDirtyUi();
 };
+/** Chave de um <details> para reabrir depois do refresh: o id, ou a posição + o título. */
+const detailsKey = (d: HTMLDetailsElement, i: number) => d.id || `${i}:${d.querySelector('summary')?.textContent?.trim() ?? ''}`;
 
 // ---------- tema do próprio app ----------
 
@@ -294,8 +400,9 @@ const applyAppTheme = () => {
   const rootStyle = document.documentElement.style;
   for (const [k, v] of Object.entries(vars)) rootStyle.setProperty(k, v);
   document.documentElement.dataset.mode = dark ? 'dark' : 'light';
+  renderLogo();
 };
-systemDark.addEventListener('change', () => { applyAppTheme(); if (state.screen === 'teclado') renderPreview(); });
+systemDark.addEventListener('change', () => { applyAppTheme(); if (state.screen === 'teclado') { renderPreview(); renderPresets(); renderThemeEditor(); } });
 
 // ---------- navegação ----------
 
@@ -304,7 +411,6 @@ const screens: Record<string, () => void> = {};
 const go = (screen: string) => {
   const changed = screen !== state.screen;
   state.screen = screen;
-  edits.clear();
   $$('#nav button').forEach((b) => {
     const on = b.dataset.screen === screen;
     b.classList.toggle('active', on);
@@ -312,7 +418,15 @@ const go = (screen: string) => {
   });
   const main = $('#main');
   screens[screen]?.();
+  // O rascunho desta tela volta aos campos (trocar de tela não perde o que foi digitado).
+  for (const [id, v] of editsOf(screen)) {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (!el || el.closest('[data-no-keep]')) continue;
+    if (typeof v === 'boolean') el.checked = v; else el.value = v;
+    el.classList.add('edited');
+  }
   initSegs(main);
+  updateDirtyUi();
   main.scrollTop = 0;
   // Um movimento de entrada por troca de tela (sobe 8 px e aparece).
   if (changed || !main.dataset.entered) {
@@ -415,13 +529,14 @@ screens.inicio = () => {
         ${acct('codex', 'ChatGPT')}
         ${acct('claude', 'Claude')}
         <div class="acct">${icon(o?.config.hasGeminiKey ?? false, false)}<div class="grow"><b>Gemini</b><small>${o?.config.hasGeminiKey ? 'Chave salva neste computador' : 'Opcional: uma chave gratuita do Google'}</small></div><button class="btn ghost sm" id="b-gemini">${o?.config.hasGeminiKey ? 'Trocar' : 'Adicionar'}</button></div>
-        <div class="acct">${icon(c.localModel.ok, c.localModel.found)}<div class="grow"><b>No próprio computador</b><small>${c.localModel.ok ? 'Modelo de voz instalado: funciona sem internet' : 'Opcional: transcrever sem internet (configure em Avançado)'}</small></div></div>`}
+        <div class="acct">${icon(c.localModel.ok, c.localModel.found)}<div class="grow"><b>No próprio computador</b><small>${c.localModel.ok ? 'Modelo de voz instalado: funciona sem internet' : 'Opcional: transcrever sem internet, com um modelo de voz baixado'}</small></div>${c.localModel.ok ? '' : '<button class="btn ghost sm" id="b-local">Configurar</button>'}</div>`}
       </section>
       <section class="card">
         <h3>Este computador</h3>
         ${!c ? skel(1) : missing.length ? missing.join('') : `<div class="ready-line">${icon(true)}<div class="grow"><b>Este computador está pronto</b><small>Tem tudo o que o Dita precisa.</small></div></div>`}
+        ${phonesHtml()}
         <div data-no-keep>${toggle('t-always', alwaysOn, 'Manter o Dita sempre ligado', 'Abre junto com o computador e fica pronto para o celular.')}</div>
-        <details class="adv"><summary>Avançado</summary>
+        <details class="adv" id="adv-inicio"><summary>Avançado</summary>
           ${c ? `${tech(c.node, 'Node.js')}${tech(c.ffmpeg, 'ffmpeg')}` : ''}
           <label class="field"><span>Modelo de voz local (.gguf)</span><input id="f-model" value="${esc(o?.config.localModelPath)}" placeholder="/caminho/Qwen3-ASR-1.7B-Q8_0.gguf" spellcheck="false"></label>
           <label class="field"><span>Node.js (vazio = achar sozinho)</span><input id="f-node" value="${esc(o?.config.nodePath)}" placeholder="${esc(c?.node.path ?? '')}" spellcheck="false"></label>
@@ -435,6 +550,15 @@ screens.inicio = () => {
   $('#b-stop')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_stop'); await afterRelayChange(); }, 'Desligado'));
   $('#b-restart')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_restart'); await afterRelayChange(); }, 'Reiniciado'));
   $('#b-recheck').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, loadChecks));
+  // "Configurar" abre o Avançado e leva direto ao campo do modelo de voz.
+  $('#b-local')?.addEventListener('click', () => {
+    const d = $<HTMLDetailsElement>('#adv-inicio');
+    d.open = true;
+    const f = $<HTMLInputElement>('#f-model');
+    f.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    f.focus({ preventScroll: true });
+  });
+  $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
   $$('[data-recheck]').forEach((b) => b.addEventListener('click', () => run(b as HTMLButtonElement, loadChecks)));
   $$('[data-copy]').forEach((b) => b.addEventListener('click', () => void copy(b.dataset.copy!)));
   $$('[data-open]').forEach((b) => b.addEventListener('click', () => void call('open_url', { url: b.dataset.open })));
@@ -458,7 +582,7 @@ screens.inicio = () => {
   });
   $('#b-adv').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => {
     await save({ localModelPath: $<HTMLInputElement>('#f-model').value, nodePath: $<HTMLInputElement>('#f-node').value, relayDir: $<HTMLInputElement>('#f-relaydir').value });
-    edits.clear();
+    editsOf('inicio').clear();
     await loadChecks();
   }, 'Salvo'));
   $('#b-rotate').addEventListener('click', async (e) => {
@@ -478,6 +602,21 @@ screens.inicio = () => {
       void run(b as HTMLButtonElement, async () => { await save({ geminiApiKey: key }); m.close(); render('inicio'); }, a === 'del' ? 'Chave apagada' : 'Chave salva');
     }));
   });
+};
+
+/** Celulares que usam o Dita (daqui ou do outro computador escolhido) e quando foram usados por último. */
+const phonesHtml = () => {
+  const srv = state.devicesServer;
+  const list = [...state.devices].sort((a, b) => Date.parse(b.lastSeenAt ?? b.createdAt) - Date.parse(a.lastSeenAt ?? a.createdAt));
+  if (!state.devicesLoaded) return '';
+  if (!list.length) {
+    return `<div class="phones"><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>Nenhum celular conectado${srv ? ` em ${esc(srv)}` : ''}</b><small>Para começar, <a href="#" data-go="parear">pareie o celular</a>.</small></div></div>`;
+  }
+  const shown = list.slice(0, 3);
+  return `<div class="phones"><span class="dev-ico">${ico('phone')}</span><div class="grow">
+    <b>${list.length === 1 ? '1 celular conectado' : `${list.length} celulares conectados`}${srv ? ` (pelo ${esc(srv)})` : ''}</b>
+    <ul class="phone-list">${shown.map((d) => `<li><span>${esc(d.name)}</span><small>${d.lastSeenAt ? `usado ${esc(timeAgo(d.lastSeenAt))}` : 'ainda não usou'}</small></li>`).join('')}</ul>
+    ${list.length > shown.length ? `<small><a href="#" data-go="parear">e mais ${list.length - shown.length}</a></small>` : ''}</div></div>`;
 };
 
 const save = async (input: Record<string, unknown>) => {
@@ -514,7 +653,7 @@ screens.rede = () => {
       <label class="field"><span>Nome deste computador (aparece no celular)</span><input id="f-name" maxlength="64" value="${esc(cfg?.deviceName)}"></label>
     </section>
     <section class="card mode ${cfg?.tailscaleEnabled ? 'enabled' : ''}">
-      <div class="card-head"><h3><span class="num">1</span>Pela Tailscale <span class="tag">recomendado</span></h3>${toggle('t-ts', !!cfg?.tailscaleEnabled, '')}</div>
+      <div class="card-head"><h3><span class="num">1</span>Pela Tailscale <span class="tag">recomendado</span></h3>${toggle('t-ts', !!cfg?.tailscaleEnabled, '', '', 'Usar a Tailscale')}</div>
       <p>Funciona em qualquer lugar (casa, 4G, trabalho), sem abrir portas no roteador. O celular precisa da Tailscale ligada na mesma conta.</p>
       ${!n ? skel(1) : `<div class="status-line ${tsReady ? 'ok' : 'warn'}">${icon(tsReady, true)}<b>${tsState}</b>${n.tailscaleUrl ? `<span class="mono muted">${esc(n.tailscaleUrl)}</span>` : ''}</div>`}
       ${ts && !tsReady ? `<p class="hint">${!ts.installed || !ts.running ? 'Configure a Tailscale na aba Tailscale.' : 'No painel da Tailscale, ligue MagicDNS e “HTTPS Certificates” (em DNS) e volte aqui.'} <a href="#" data-go="tailscale">Abrir aba Tailscale</a></p>` : ''}
@@ -525,11 +664,12 @@ screens.rede = () => {
       </details>
     </section>
     <section class="card mode ${cfg?.lanEnabled ? 'enabled' : ''}">
-      <div class="card-head"><h3><span class="num">2</span>No mesmo Wi-Fi</h3>${toggle('t-lan', !!cfg?.lanEnabled, '')}</div>
+      <div class="card-head"><h3><span class="num">2</span>No mesmo Wi-Fi</h3>${toggle('t-lan', !!cfg?.lanEnabled, '', '', 'Usar o mesmo Wi-Fi')}</div>
       <p>O celular fala direto com este computador quando os dois estão na mesma rede. A conexão é protegida, e o celular confere que é mesmo este computador antes de mandar qualquer coisa.</p>
       ${!n ? skel(1) : `<div class="status-line">${icon(!!n.lanIps.length, !!cfg?.lanEnabled)}<b>${n.lanIps.length ? `Endereço: ${n.lanIps.map(esc).join(', ')}` : cfg?.lanEnabled ? 'Sem rede local agora' : 'Desligado'}</b></div>`}
-      <p class="muted small">O sistema pode pedir para o Node.js aceitar conexões: aceite só em redes privadas (casa, trabalho).</p>
+      <p class="muted small">Se o computador perguntar se o Dita pode receber conexões, aceite só em redes de confiança (casa, trabalho).</p>
       <details class="adv"><summary>Detalhes</summary>
+        <p class="muted small">No aviso do sistema, o Dita aparece como “node”, o programa que ele usa para rodar.</p>
         <div class="kv"><span>Impressão digital do certificado</span><b class="mono fp">${esc(n?.fingerprint ? n.fingerprint.match(/.{1,4}/g)!.join(' ') : '—')}</b></div>
         <div class="row"><label class="field inline"><span>Porta</span><input id="f-lanport" type="number" min="1024" max="65535" value="${cfg?.lanPort ?? 3141}"></label>
         ${cfg?.lanEnabled ? '<button class="btn ghost sm" id="b-cert">Gerar novo certificado</button>' : ''}</div>
@@ -544,9 +684,9 @@ screens.rede = () => {
         <label class="field inline"><span>Porta local</span><input id="f-port" type="number" min="1024" max="65535" value="${cfg?.relayPort ?? 3140}"></label>
       </details>
     </section>
-    <div class="row end sticky-actions"><span class="muted small" id="net-dirty">${edits.size ? 'Alterações não salvas' : ''}</span><button class="btn primary" id="b-save-net">Salvar</button></div>`;
+    <div class="savebar" id="net-bar" role="region" aria-label="Salvar alterações da Rede" inert><span id="net-dirty"></span><button class="btn ghost" id="b-discard-net">Descartar</button><button class="btn primary" id="b-save-net">Salvar</button></div>`;
   $('[data-go]')?.addEventListener('click', (e) => { e.preventDefault(); go('tailscale'); });
-  $('#main').addEventListener('input', () => { const d = document.getElementById('net-dirty'); if (d) d.textContent = 'Alterações não salvas'; });
+  $('#b-discard-net').addEventListener('click', () => { editsOf('rede').clear(); render('rede'); toast('Alterações descartadas'); });
   $('#b-cert')?.addEventListener('click', async (e) => {
     if (await confirmDialog('Gerar novo certificado?', '<p>Os celulares que usam o Wi-Fi para chegar aqui vão precisar parear de novo.</p>', 'Gerar', true))
       void run(e.currentTarget as HTMLButtonElement, async () => { await call('regenerate_cert'); await loadNetwork(); }, 'Certificado novo');
@@ -563,7 +703,7 @@ screens.rede = () => {
       customUrls: $<HTMLTextAreaElement>('#f-custom').value.split('\n').map((s) => s.trim()).filter(Boolean),
     });
     state.pair = null;
-    edits.clear();
+    editsOf('rede').clear();
     await loadNetwork();
     if (!r.warnings.length) toast(r.restarted ? 'Salvo; o Dita reiniciou' : 'Salvo');
   }));
@@ -627,7 +767,7 @@ screens.parear = () => {
   const running = !!state.overview?.relay.running;
   const kindLabel = { tailscale: 'Tailscale', lan: 'Mesmo Wi-Fi', custom: 'Seu endereço' };
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Parear celular</h1><p>No Dita do celular, abra <b>Configurações › Relay de transcrição › Parear com computador</b> e aponte a câmera para o QR. Depois confira se o código de 6 dígitos é o mesmo nos dois.</p></header>
+    <header class="page-head"><h1>Parear celular</h1><p>No Dita do celular, abra <b>Configurações › Conectar ao computador › Parear com computador</b> e aponte a câmera para o QR. Depois confira se o código de 6 dígitos é o mesmo nos dois.</p></header>
     ${p?.server ? `<section class="card note-card"><b>O celular vai usar o ${esc(p.server)}.</b> O QR e a chave do celular saem de lá; este app só mostra o QR e a aprovação. <a href="#" data-go="aparelhos">Trocar em Aparelhos</a></section>` : ''}
     <div class="pair-grid">
       <section class="card qr-card">
@@ -646,7 +786,8 @@ screens.parear = () => {
       </section>
     </div>
     <section class="card">
-      <div class="card-head"><h3>Celulares pareados</h3><button class="btn ghost sm" id="b-dev-refresh">${ico('refresh')}Atualizar</button></div>
+      <div class="card-head"><h3>Celulares pareados${state.devicesServer ? ` <span class="tag">em ${esc(state.devicesServer)}</span>` : ''}</h3><button class="btn ghost sm" id="b-dev-refresh">${ico('refresh')}Atualizar</button></div>
+      ${state.devicesServer ? `<p class="muted small lead">Estes celulares usam o ${esc(state.devicesServer)}, que atende o celular. Desconectar aqui desconecta lá.</p>` : ''}
       <div id="devices">${devicesHtml()}</div>
     </section>`;
   $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
@@ -668,10 +809,11 @@ screens.parear = () => {
 };
 
 const devicesHtml = () =>
-  !state.devicesLoaded && state.overview?.relay.running ? skel(2)
+  !state.devicesLoaded && (state.overview?.relay.running || state.devicesServer) ? skel(2)
+  : state.devicesError && !state.devices.length ? `<p class="muted empty-line">${esc(state.devicesError)}</p>`
   : state.devices.length
-    ? `<ul class="devices">${state.devices.map((d) => `<li><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>${esc(d.name)}</b><small>Pareado em ${fmtDate(d.createdAt)}${d.lastSeenAt ? ` · usado ${fmtDate(d.lastSeenAt)}` : ''}</small></div><button class="btn ghost sm danger-text" data-revoke="${esc(d.id)}" data-name="${esc(d.name)}">Desconectar</button></li>`).join('')}</ul>`
-    : `<p class="muted empty-line">${state.overview?.relay.running ? 'Nenhum celular pareado ainda. Leia o QR acima com o Dita do celular.' : 'Ligue o Dita para ver os celulares.'}</p>`;
+    ? `<ul class="devices">${state.devices.map((d) => `<li><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>${esc(d.name)}</b><small>Pareado em ${fmtDate(d.createdAt)}${d.lastSeenAt ? ` · usado ${timeAgo(d.lastSeenAt)}` : ''}</small></div><button class="btn ghost sm danger-text" data-revoke="${esc(d.id)}" data-name="${esc(d.name)}" aria-label="Desconectar ${esc(d.name)}">Desconectar</button></li>`).join('')}</ul>`
+    : `<p class="muted empty-line">${state.overview?.relay.running || state.devicesServer ? 'Nenhum celular pareado ainda. Leia o QR acima com o Dita do celular.' : 'Ligue o Dita para ver os celulares.'}</p>`;
 
 const bindDevices = () =>
   $$('[data-revoke]').forEach((b) => b.addEventListener('click', async () => {
@@ -680,9 +822,18 @@ const bindDevices = () =>
   }));
 
 const loadDevices = async () => {
-  try { state.devices = await call<Device[]>('devices'); state.devicesLoaded = true; } catch { state.devices = []; }
+  try {
+    const v = await call<DevicesView>('devices');
+    state.devices = v.devices;
+    state.devicesServer = v.server ?? '';
+    state.devicesError = '';
+    state.devicesLoaded = true;
+  } catch (e) {
+    state.devicesError = errText(e);
+  }
   const el = document.getElementById('devices');
   if (el) { el.innerHTML = devicesHtml(); bindDevices(); }
+  if (state.screen === 'inicio') render('inicio');
 };
 
 const loadPair = async (renew: boolean) => {
@@ -699,7 +850,8 @@ const loadPair = async (renew: boolean) => {
 // ---------- pedidos de pareamento (aprovação com código) ----------
 // Um diálogo só, mesmo com dois pedidos ao mesmo tempo (aí com um aviso). Esc ou clicar fora = recusar.
 
-let reqModal: (Modal & { key: string }) | null = null;
+/** O diálogo aberto e a lista ATUAL de pedidos (Esc e clique fora recusam o que está na tela agora). */
+let reqModal: (Modal & { key: string; list: PendingRequest[] }) | null = null;
 const fmtCode = (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`;
 
 const decide = async (list: PendingRequest[], approveId: string | null, btn?: HTMLButtonElement) => {
@@ -722,24 +874,25 @@ const decide = async (list: PendingRequest[], approveId: string | null, btn?: HT
   });
 };
 
+const spokenCode = (c: string) => c.split('').join(' ');
 const requestsHtml = (list: PendingRequest[]) => {
   if (list.length === 1) {
     const r = list[0]!;
     return `<div class="req">
       <span class="req-ico">${ico('phone')}</span>
       <h3 id="req-title">“${esc(r.device)}” quer conectar</h3>
-      <p>Confira se o celular mostra o mesmo código:</p>
-      <div class="code" aria-label="Código ${esc(r.code.split('').join(' '))}">${esc(fmtCode(r.code))}</div>
+      <p id="req-hint">Confira se o celular mostra o mesmo código:</p>
+      <div class="code" id="req-code-0" aria-label="Código ${esc(spokenCode(r.code))}">${esc(fmtCode(r.code))}</div>
       <p class="muted small">Se você não pediu isso agora, recuse.</p>
-      <div class="row center"><button class="btn ghost" data-deny autofocus>Recusar</button><button class="btn primary" data-ok="${esc(r.requestId)}">Aprovar</button></div>
+      <div class="row center"><button class="btn ghost" data-deny autofocus aria-label="Recusar ${esc(r.device)}">Recusar</button><button class="btn primary" data-ok="${esc(r.requestId)}" aria-label="Aprovar ${esc(r.device)}" aria-describedby="req-hint req-code-0">Aprovar</button></div>
     </div>`;
   }
   return `<div class="req multi">
     <span class="req-ico warn">${ico('alert')}</span>
     <h3 id="req-title">${list.length} celulares pediram para conectar</h3>
-    <p class="warn-text">Só um deles deve ser o seu. Aprove apenas o que mostra no celular o mesmo código daqui. Na dúvida, recuse todos e gere um QR novo.</p>
-    <ul class="req-list">${list.map((r) => `<li><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>${esc(r.device)}</b><span class="code sm">${esc(fmtCode(r.code))}</span></div><button class="btn ghost sm" data-ok="${esc(r.requestId)}">Aprovar este</button></li>`).join('')}</ul>
-    <div class="row center"><button class="btn primary" data-deny autofocus>Recusar todos</button></div>
+    <p class="warn-text" id="req-hint">Só um deles deve ser o seu. Aprove apenas o que mostra no celular o mesmo código daqui. Na dúvida, recuse todos e gere um QR novo.</p>
+    <ul class="req-list">${list.map((r, i) => `<li><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>${esc(r.device)}</b><span class="code sm" id="req-code-${i}" aria-label="Código ${esc(spokenCode(r.code))}">${esc(fmtCode(r.code))}</span></div><button class="btn ghost sm" data-ok="${esc(r.requestId)}" aria-label="Aprovar ${esc(r.device)}" aria-describedby="req-code-${i}">Aprovar este</button></li>`).join('')}</ul>
+    <div class="row center"><button class="btn primary" data-deny autofocus aria-label="Recusar os ${list.length} pedidos">Recusar todos</button></div>
   </div>`;
 };
 
@@ -747,14 +900,17 @@ const showRequests = (list: PendingRequest[]) => {
   const key = list.map((r) => r.requestId).sort().join(',');
   if (!list.length) { reqModal?.close(); reqModal = null; return; }
   if (reqModal?.key === key) return;
+  // Os botões e o Esc sempre leem reqModal.list: um pedido que chegou depois também é recusado.
+  const current = () => reqModal?.list ?? list;
   const bind = (m: Modal) => {
-    $$<HTMLButtonElement>('[data-ok]', m.box).forEach((b) => b.addEventListener('click', () => void decide(list, b.dataset.ok!, b)));
-    $<HTMLButtonElement>('[data-deny]', m.box).addEventListener('click', (e) => void decide(list, null, e.currentTarget as HTMLButtonElement));
+    $$<HTMLButtonElement>('[data-ok]', m.box).forEach((b) => b.addEventListener('click', () => void decide(current(), b.dataset.ok!, b)));
+    $<HTMLButtonElement>('[data-deny]', m.box).addEventListener('click', (e) => void decide(current(), null, e.currentTarget as HTMLButtonElement));
   };
   if (reqModal) {
     // Chegou outro pedido com o diálogo aberto: troca o conteúdo (vira a versão com aviso), sem abrir outro.
     reqModal.box.innerHTML = requestsHtml(list);
     reqModal.key = key;
+    reqModal.list = list;
     bind(reqModal);
     $<HTMLElement>('[autofocus]', reqModal.box).focus();
     return;
@@ -762,18 +918,22 @@ const showRequests = (list: PendingRequest[]) => {
   const m = modal(requestsHtml(list), {
     cls: 'req-modal',
     label: 'Pedido de pareamento',
-    onCancel: () => void decide(list, null),
+    onCancel: () => void decide(current(), null),
     onClose: () => { if (reqModal?.el === m.el) reqModal = null; },
   });
   m.el.setAttribute('aria-labelledby', 'req-title');
-  reqModal = { ...m, key };
+  m.el.setAttribute('aria-describedby', 'req-hint');
+  reqModal = { ...m, key, list };
   bind(m);
 };
 
 const pollRequests = async () => {
   if (!state.overview?.relay.running && !state.pair?.server) return showRequests([]);
-  try { showRequests(await call<PendingRequest[]>('pair_requests')); } catch { /* reiniciando */ }
+  if (pollBusy) return;
+  pollBusy = true;
+  try { showRequests(await call<PendingRequest[]>('pair_requests')); } catch { /* reiniciando */ } finally { pollBusy = false; }
 };
+let pollBusy = false;
 
 // ---------- Aparelhos da tailnet ----------
 
@@ -833,9 +993,6 @@ const pillClass: Record<DitaState, string> = {
   thisComputer: 'accent', installed: 'ok', outdated: 'warn', notInstalled: 'muted', offline: 'off', mobile: 'soft', other: 'off',
 };
 
-const transportLabel = (n: FleetNode) =>
-  n.effectiveTransport === 'tailscaleSsh' ? 'Tailscale SSH' : n.effectiveTransport === 'ssh' ? 'ssh' : '';
-
 const installed = (n: FleetNode) => n.dita.state === 'installed' || n.dita.state === 'outdated';
 
 const primaryAction = (n: FleetNode) => {
@@ -844,7 +1001,7 @@ const primaryAction = (n: FleetNode) => {
     case 'notInstalled': return n.online ? `<button class="btn primary sm" data-act="install">Instalar</button>` : '';
     case 'outdated': return `<button class="btn primary sm" data-act="update">Atualizar</button>`;
     case 'installed': return n.dita.running === false ? `<button class="btn ghost sm" data-act="restart">Religar</button>` : '';
-    case 'mobile': return `<button class="btn ghost sm" data-act="app">Baixar o app</button>`;
+    case 'mobile': return n.os === 'ios' ? '' : `<button class="btn ghost sm" data-act="app">Baixar o app</button>`;
     default: return '';
   }
 };
@@ -858,7 +1015,7 @@ const nodeDetail = (n: FleetNode, v: FleetView) => {
     ${kv('Endereços na Tailscale', `<span class="mono">${n.ips.map(esc).join(' · ')}</span>`)}
     ${kv('Dono', esc(n.owner ?? ''))}
     ${kv('Etiquetas', n.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join(' '))}
-    ${n.kind === 'computer' && !n.isSelf ? kv('Acesso', n.tailscaleSsh ? 'Pela Tailscale (sem senha)' : 'Pelo ssh, com as suas chaves') : ''}
+    ${n.kind === 'computer' && !n.isSelf ? kv('Acesso', n.effectiveTransport === 'tailscaleSsh' ? 'Pela Tailscale (sem senha)' : 'Pelo ssh, com as suas chaves') : ''}
     ${!n.online ? kv('Visto por último', esc(n.lastSeen ? `${fmtDate(n.lastSeen)} (${timeAgo(n.lastSeen)})` : 'não informado')) : ''}
   </div>`;
   if (n.isSelf) {
@@ -867,7 +1024,9 @@ const nodeDetail = (n: FleetNode, v: FleetView) => {
       <button class="btn ghost sm" data-go="inicio">Abrir Início</button></div>`;
   }
   if (n.kind === 'mobile') {
-    return `${ts}<p class="muted small">${n.os === 'ios' ? 'O teclado Dita é para Android. Num iPhone dá para abrir o link e ver as opções.' : 'No celular, instale o teclado e pareie pela aba Parear celular.'}</p>
+    // iPhone/iPad: o teclado Dita só existe para Android; sem baixar nem parear.
+    if (n.os === 'ios') return `${ts}<p class="muted small">Disponível para Android. Ainda não há Dita para iPhone e iPad.</p>`;
+    return `${ts}<p class="muted small">No celular, instale o teclado e pareie pela aba Parear celular.</p>
       <div class="row"><button class="btn ghost sm" data-act="app">Mostrar QR do app Android</button><button class="btn ghost sm" data-go="parear">Parear celular</button></div>`;
   }
   if (n.kind !== 'computer') return ts;
@@ -913,8 +1072,8 @@ const nodeDetail = (n: FleetNode, v: FleetView) => {
 
 const nodeRow = (n: FleetNode, v: FleetView) => {
   const open = fleetState.open.has(n.dnsName || n.id);
-  const sub = [n.osLabel, n.ips[0], n.owner, transportLabel(n)].filter(Boolean).map((x) => esc(x)).join(' · ');
-  const label = n.dita.state === 'offline' && n.lastSeen ? `Desligado · ${timeAgo(n.lastSeen)}` : n.dita.state === 'offline' ? 'Desligado' : n.dita.label;
+  const sub = [n.osLabel, n.ips[0], n.owner].filter(Boolean).map((x) => esc(x)).join(' · ');
+  const label = n.dita.state === 'offline' && n.lastSeen ? `Desligado · ${timeAgo(n.lastSeen)}` : n.dita.state === 'offline' ? 'Desligado' : n.os === 'ios' ? 'Disponível para Android' : n.dita.label;
   return `<li class="node ${open ? 'open' : ''} ${n.online ? '' : 'is-off'}" data-key="${esc(n.dnsName || n.id)}">
     <div class="node-row">
       <button class="node-hit" data-toggle aria-expanded="${open}">
@@ -971,7 +1130,7 @@ const bindFleet = () => {
   $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
   $('#b-apk')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => {
     await call('fleet_settings', { androidUrl: $<HTMLInputElement>('#f-apk').value });
-    edits.delete('f-apk');
+    editsOf('aparelhos').delete('f-apk');
     await loadFleet();
   }, 'Salvo'));
   $$('.node').forEach((li) => {
@@ -994,7 +1153,7 @@ const nodeAction = async (n: FleetNode, act: string, btn: HTMLButtonElement, li:
     const field = (k: string) => $<HTMLInputElement>(`[data-pref="${k}"]`, li);
     return run(btn, async () => {
       await call('fleet_prefs', { input: { dns: n.dnsName, user: field('user').value, transport: field('transport').value, httpsPort: Number(field('httpsPort').value) || 0 } });
-      for (const k of ['user', 'transport', 'httpsPort']) edits.delete(field(k).id);
+      for (const k of ['user', 'transport', 'httpsPort']) editsOf('aparelhos').delete(field(k).id);
       await loadFleet();
     }, 'Salvo');
   }
@@ -1033,7 +1192,8 @@ const planBody = (p: Plan, n: FleetNode) => {
       <p class="muted small">Entra em <span class="mono">${esc(p.host)}</span> via ${esc(p.transport)}. O app roda exatamente isto, nesta ordem:</p>
       <ol class="cmd-list">${p.steps.map((s) => `<li><pre class="cmd">${esc(s.command)}</pre>${s.detail ? `<details class="ps-detail"><summary>PowerShell que vai no -EncodedCommand</summary><pre class="cmd">${esc(s.detail)}</pre></details>` : ''}</li>`).join('')}</ol>
     </details>
-    <div class="plan-log" hidden><div class="log-head"><b>Progresso</b><span class="muted small">chaves e senhas aparecem como ••••</span></div><pre></pre></div>
+    <p class="sr-only" id="plan-live" role="status" aria-live="polite"></p>
+    <div class="plan-log" hidden><div class="log-head"><b>Progresso</b><span class="muted small">chaves e senhas aparecem como ••••</span></div><pre tabindex="0" aria-label="Registro do progresso"></pre></div>
     <div class="plan-result" hidden></div>
     <div class="row end plan-btns"><button class="btn ghost" data-a="cancel" autofocus>Cancelar</button><button class="btn ${p.danger ? 'danger' : 'primary'}" data-a="run">${esc(p.okLabel)}</button></div>`;
 };
@@ -1076,15 +1236,21 @@ const openPlan = async (n: FleetNode, action: FleetAction, btn?: HTMLButtonEleme
     runBtn.disabled = true;
     runBtn.classList.add('busy');
     runBtn.textContent = 'Rodando…';
+    $('#plan-live', box).textContent = `Começou: ${plan.title}`;
     cancel.disabled = true;
     const logBox = $('.plan-log', box);
     logBox.hidden = false;
     const pre = $('pre', logBox);
     const li = (i: number) => box.querySelector<HTMLElement>(`.plan-steps li[data-i="${i}"]`);
+    // Leitor de tela: cada passo e o resultado são anunciados (o registro linha a linha fica no <pre>).
+    const live = $('#plan-live', box);
+    const say = (t: string) => { live.textContent = t; };
+    const total = plan.steps.length;
     const ch = new Channel<RunEvent>();
     ch.onmessage = (e) => {
-      if (e.type === 'step') { li(e.index)?.classList.add('now'); li(e.index)?.scrollIntoView({ block: 'nearest' }); }
-      if (e.type === 'stepDone') { const el = li(e.index); el?.classList.remove('now'); el?.classList.add(e.ok ? 'ok' : 'fail'); }
+      if (e.type === 'step') { li(e.index)?.classList.add('now'); li(e.index)?.scrollIntoView({ block: 'nearest' }); say(`Passo ${e.index + 1} de ${total}: ${e.label}`); }
+      if (e.type === 'stepDone') { const el = li(e.index); el?.classList.remove('now'); el?.classList.add(e.ok ? 'ok' : 'fail'); if (!e.ok) say(`O passo ${e.index + 1} falhou`); }
+      if (e.type === 'done') say(e.message);
       if (e.type === 'line') { pre.textContent += (pre.textContent ? '\n' : '') + e.text; pre.scrollTop = pre.scrollHeight; }
     };
     let out: Outcome;
@@ -1138,20 +1304,136 @@ const loadFleet = async () => {
 };
 
 // ---------- Teclado (perfil sincronizado) ----------
+// Salva sozinho 1,2 s depois da última mudança (como o Android). Só os campos mexidos aqui vão por cima
+// do perfil mais novo; o tema conta por propriedade (modo, cor principal, fundo, teclas, acabamento),
+// então mudar a cor aqui não desfaz um acabamento trocado no celular. O que mudar durante o envio fica
+// marcado e vai no próximo.
+
+const THEME_PROPS = ['mode', 'accent', 'base', 'key', 'finish', 'presetId'] as const;
+type ThemeProp = (typeof THEME_PROPS)[number];
 
 const draft = (): Profile => (state.draft ??= structuredClone(state.profile.profile));
 const setDraft = (k: keyof Profile, v: unknown) => {
   draft()[k] = v;
   state.dirty.add(k as string);
-  updateSaveBar();
+  scheduleSave();
 };
 const setTheme = (patch: Partial<Theme>) => {
   const t = { ...currentTheme(), ...patch };
   if (!('presetId' in patch)) t.presetId = null;
-  setDraft('theme', t);
+  draft().theme = t;
+  for (const k of Object.keys(patch)) state.dirty.add(`theme.${k}`);
+  state.dirty.add('theme.presetId');
+  scheduleSave();
   applyAppTheme();
   renderThemeEditor();
   renderPreview();
+};
+
+/** Valor de um campo marcado (`theme.accent`, `language`…) como texto, para saber se mudou durante o envio. */
+const snapOf = (p: Profile, k: string) => JSON.stringify(k.startsWith('theme.') ? (p.theme as Record<string, unknown> | undefined)?.[k.slice(6)] ?? null : p[k] ?? null);
+
+/** Só os campos editados aqui (o tema por propriedade), por cima do perfil mais novo do servidor. */
+const withEdits = (base: Profile, local: Profile): Profile => {
+  const out: Profile = { ...base };
+  for (const k of state.dirty) {
+    if (k.startsWith('theme.')) {
+      const prop = k.slice(6) as ThemeProp;
+      const t: Record<string, unknown> = { ...DEFAULT_THEME, ...(out.theme ?? {}) };
+      const v = (local.theme as Record<string, unknown> | undefined)?.[prop];
+      if (v === undefined) delete t[prop]; else t[prop] = v;
+      out.theme = t as unknown as Theme;
+    } else if (local[k] === undefined) delete out[k];
+    else out[k] = local[k];
+  }
+  return out;
+};
+
+const canSave = () => !!state.overview?.relay.running || !!state.profileServer;
+let saveTimer = 0;
+let saving = false;
+const scheduleSave = () => {
+  clearTimeout(saveTimer);
+  updateSaveUi();
+  saveTimer = window.setTimeout(() => void flushSave(), 1200);
+};
+
+const flushSave = async () => {
+  clearTimeout(saveTimer);
+  if (!state.dirty.size || saving) return;
+  if (!canSave()) { state.save = { status: 'offline', error: '', at: 0 }; updateSaveUi(); return; }
+  saving = true;
+  state.save = { status: 'saving', error: '', at: 0 };
+  updateSaveUi();
+  // O que vai neste envio: ao voltar, só desmarca o que não mudou de novo enquanto isso.
+  const sent = new Map([...state.dirty].map((k) => [k, snapOf(draft(), k)]));
+  try {
+    let base = state.profile.version;
+    let body = withEdits(state.profile.profile, draft());
+    let done = false;
+    for (let attempt = 0; attempt < 3 && !done; attempt++) {
+      const r = await call<{ saved: boolean; state: ProfileState; server?: string }>('profile_put', { baseVersion: base, profile: body });
+      const st = r.state;
+      state.profile = { version: st.version ?? 0, updatedAt: st.updatedAt ?? 0, profile: st.profile ?? {} };
+      state.profileServer = r.server ?? '';
+      if (r.saved) { done = true; break; }
+      // Conflito (409): o celular mudou algo; refaz só com os campos editados aqui por cima do que veio de lá.
+      base = state.profile.version;
+      body = withEdits(state.profile.profile, draft());
+    }
+    if (!done) throw new Error('O perfil mudou várias vezes seguidas no celular; tente de novo.');
+    for (const [k, v] of sent) if (snapOf(draft(), k) === v) state.dirty.delete(k);
+    state.draft = state.dirty.size ? withEdits(state.profile.profile, state.draft ?? {}) : null;
+    state.save = { status: 'saved', error: '', at: Date.now() };
+  } catch (e) {
+    state.save = { status: 'error', error: errText(e), at: 0 };
+  } finally {
+    saving = false;
+  }
+  applyAppTheme();
+  updateSaveUi();
+  if (state.dirty.size && state.save.status === 'saved') scheduleSave();
+};
+
+const discardProfile = () => {
+  clearTimeout(saveTimer);
+  state.draft = null;
+  state.dirty.clear();
+  state.save = { status: 'idle', error: '', at: 0 };
+  applyAppTheme();
+  if (state.screen === 'teclado') render('teclado');
+  updateSaveUi();
+  toast('Mudanças descartadas');
+};
+
+/**
+ * Situação do salvamento: um selo discreto na tela Teclado e, se não deu para salvar (Dita desligado ou
+ * erro), uma barra em QUALQUER tela com "Tentar de novo" e "Descartar": nada fica pendente escondido.
+ */
+const updateSaveUi = () => {
+  const st = state.save.status;
+  const pending = state.dirty.size > 0;
+  const chip = document.getElementById('save-state');
+  if (chip) {
+    const [cls, text] = saving || st === 'saving' ? ['busy', 'Salvando…']
+      : pending && st === 'offline' ? ['warn', 'Guardado aqui: vai quando o Dita ligar']
+      : pending && st === 'error' ? ['warn', 'Não salvou']
+      : pending ? ['busy', 'Salvando…']
+      : st === 'saved' ? ['ok', state.profileServer ? `Salvo no ${state.profileServer}` : 'Salvo no celular']
+      : ['', state.profileServer ? `Sincroniza pelo ${state.profileServer}` : 'Sincronizado com o celular'];
+    chip.className = `save-chip ${cls}`;
+    chip.innerHTML = `${cls === 'ok' ? ico('check') : cls === 'warn' ? ico('alert') : cls === 'busy' ? '<i class="mini-spin" aria-hidden="true"></i>' : ''}<span>${esc(text)}</span>`;
+  }
+  const bar = $('#global-save');
+  const show = pending && (st === 'error' || st === 'offline') && !saving;
+  bar.classList.toggle('show', show);
+  bar.toggleAttribute('inert', !show);
+  document.body.classList.toggle('gs-on', show);
+  $('#gs-msg').textContent = st === 'offline'
+    ? 'Mudanças do teclado guardadas aqui: o Dita está desligado. Elas vão para o celular quando ele ligar.'
+    : `Não deu para salvar o teclado: ${state.save.error}`;
+  $<HTMLButtonElement>('#gs-retry').hidden = st === 'offline' && !canSave();
+  updateDirtyUi();
 };
 
 const sameTheme = (a: Theme, b: Theme) => a.mode === b.mode && a.accent.toUpperCase() === b.accent.toUpperCase() && a.base.toUpperCase() === b.base.toUpperCase() && (a.key ?? null) === (b.key ?? null) && a.finish === b.finish;
@@ -1163,13 +1445,16 @@ screens.teclado = () => {
   const font = p.keyFont ?? 'system';
   const fonts: [string, string][] = KEY_FONTS.map((f) => [f.id, f.name]);
   if (!KEY_FONTS.some((f) => f.id === font)) fonts.push([font, 'Fonte instalada no celular']);
+  const srv = state.profileServer;
   $('#main').innerHTML = `
     <div data-no-keep>
-    <header class="page-head"><h1>Teclado</h1><p>Tema e preferências do Dita no celular. Fica sincronizado: o que você muda aqui aparece lá, e vice-versa.</p></header>
+    <header class="page-head with-chip"><div><h1>Teclado</h1><p>Tema e preferências do Dita no celular. Salva sozinho e fica sincronizado: o que você muda aqui aparece lá, e vice-versa.</p></div><span id="save-state" class="save-chip" role="status" aria-live="polite"></span></header>
+    ${srv ? `<section class="card note-card"><b>O celular usa o ${esc(srv)}.</b> Estas configurações ficam guardadas lá. <a href="#" data-go="aparelhos">Trocar em Aparelhos</a></section>` : ''}
     <div class="kb-layout">
       <div class="kb-left">
         <section class="card"><h3>Temas prontos</h3><div class="presets" id="presets"></div>
-          <h3 class="mt">Meus temas</h3><div class="presets" id="customs"></div></section>
+          <div class="card-head mt"><h3>Meus temas</h3><div class="row"><button class="btn ghost sm" id="b-share">${ico('copy')}Compartilhar</button><button class="btn ghost sm" id="b-import">${ico('download')}Importar</button></div></div>
+          <div class="presets" id="customs"></div></section>
         <section class="card" id="theme-editor"></section>
       </div>
       <div class="kb-right">
@@ -1191,7 +1476,7 @@ screens.teclado = () => {
             <div class="field"><span>Altura</span>${seg('p-size', [['COMPACT', 'Compacta'], ['NORMAL', 'Normal'], ['TALL', 'Alta']], p.kbSize ?? 'NORMAL', 'Altura do teclado')}</div>
           </div>
           <label class="field"><span>Letra das teclas</span>${sel('p-font', font, fonts)}</label>
-          <p class="muted small">No celular, a fonte é baixada na primeira vez. A prévia usa a fonte se ela estiver instalada neste computador.</p>
+          <p class="muted small" id="font-note" aria-live="polite"></p>
           ${toggle('p-num', p.numberRow ?? true, 'Linha de números')}
           ${toggle('p-glide', p.glide ?? true, 'Deslizar para digitar')}
           ${toggle('p-hap', p.haptics ?? true, 'Vibrar ao tocar')}
@@ -1200,12 +1485,14 @@ screens.teclado = () => {
         </section>
       </div>
     </div>
-    <div class="savebar" id="savebar" role="region" aria-label="Salvar alterações"><span id="save-msg"></span><button class="btn ghost" id="b-discard">Descartar</button><button class="btn primary" id="b-save-prof">Salvar no celular</button></div>
     </div>`;
   renderPresets();
   renderThemeEditor();
   renderPreview();
-  updateSaveBar();
+  updateSaveUi();
+  updateFontNote();
+  void ensureKeyFont(font);
+  $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
   $('#p-lang').addEventListener('change', (e) => { setDraft('language', (e.target as HTMLSelectElement).value); renderPreview(); });
   // O motor padrão precisa estar entre os visíveis.
   $('#p-prov').addEventListener('change', (e) => {
@@ -1219,7 +1506,14 @@ screens.teclado = () => {
     }
   });
   $('#p-open').addEventListener('change', (e) => setDraft('openIn', (e.target as HTMLSelectElement).value));
-  $('#p-font').addEventListener('change', (e) => { setDraft('keyFont', (e.target as HTMLSelectElement).value); renderPreview(); });
+  $('#p-font').addEventListener('change', (e) => {
+    const id = (e.target as HTMLSelectElement).value;
+    setDraft('keyFont', id);
+    updateFontNote();
+    void ensureKeyFont(id);
+    renderPreview();
+    renderThemeEditor();
+  });
   $('#p-dict').addEventListener('input', (e) => setDraft('dictionary', (e.target as HTMLTextAreaElement).value));
   $$<HTMLInputElement>('[data-prov]').forEach((c) => c.addEventListener('change', () => {
     const list = $$<HTMLInputElement>('[data-prov]').filter((x) => x.checked).map((x) => x.dataset.prov as Provider);
@@ -1235,22 +1529,54 @@ screens.teclado = () => {
     setDraft('kbSize', b.dataset.v);
     renderPreview();
   }));
-  $('#b-discard').addEventListener('click', () => { state.draft = null; state.dirty.clear(); applyAppTheme(); render('teclado'); });
-  $('#b-save-prof').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, saveProfile));
+  $('#b-share').addEventListener('click', () => {
+    const t = currentTheme();
+    const named = [...PRESETS, ...(draft().customThemes ?? [])].find((x) => sameTheme(x, t));
+    const name = named?.name ?? 'Meu tema';
+    void copy(shareText(name, t)).then(() => toast(`Código do tema “${name}” copiado: cole numa conversa ou no Dita de outro celular`));
+  });
+  $('#b-import').addEventListener('click', () => importTheme());
 };
 
+// ---------- miniaturas com o material de verdade ----------
+
+/** <canvas> que vai receber uma miniatura; o desenho acontece em paintThumbs (depois do innerHTML). */
+const thumbSpecs = new Map<string, ThumbSpec>();
+let thumbSeq = 0;
+const thumbTag = (spec: ThumbSpec, cls: string) => {
+  const id = `t${++thumbSeq}`;
+  thumbSpecs.set(id, spec);
+  return `<canvas class="${cls}" data-th="${id}" aria-hidden="true" style="width:${spec.w}px;height:${spec.h}px"></canvas>`;
+};
+const paintThumbs = (root: ParentNode) => {
+  $$<HTMLCanvasElement>('canvas[data-th]', root).forEach((c) => {
+    const spec = thumbSpecs.get(c.dataset.th!);
+    if (spec) drawThumb(c, spec);
+    thumbSpecs.delete(c.dataset.th!);
+  });
+};
+
+/** Cartão de tema como no Android: fundo e quatro teclas no material do tema, nome e clima. */
 const themeSwatch = (t: NamedTheme, custom: boolean) => {
-  const d = derive(t, resolveDark(t.mode, systemDark.matches));
+  const dark = resolveDark(t.mode, systemDark.matches);
+  const d = derive(t, dark);
   const active = sameTheme(t, currentTheme());
-  return `<span class="preset-wrap"><button class="preset ${active ? 'on' : ''}" data-theme="${esc(t.id)}" data-custom="${custom ? 1 : 0}" title="${esc(t.mood ?? t.name)}" aria-pressed="${active}">
-    <span class="sw" style="background:${d.board}">${['D', 'i', 't'].map((ch) => `<i style="background:${d.key};color:${d.label}">${ch}</i>`).join('')}<i style="background:${d.accent};color:${d.accentText}">a</i></span>
-    <span class="pname">${esc(t.name)}</span></button>${custom ? `<button class="del" data-del="${esc(t.id)}" aria-label="Apagar o tema ${esc(t.name)}">${ico('close')}</button>` : ''}</span>`;
+  const key = (ch: string, color: string, ink: string) =>
+    `<i style="background-color:${color}">${thumbTag({ w: 28, h: 34, finish: t.finish, color, dark, isKey: true, radius: 8 }, 'th-key')}<b style="color:${ink}">${ch}</b></i>`;
+  return `<span class="preset-wrap"><button class="preset ${active ? 'on' : ''}" data-theme="${esc(t.id)}" data-custom="${custom ? 1 : 0}" aria-pressed="${active}" aria-label="Tema ${esc(t.name)}${t.mood ? `: ${esc(t.mood)}` : ''}">
+    <span class="sw" style="background-color:${d.board}">${thumbTag({ w: 200, h: 76, finish: t.finish, color: d.board, dark, isKey: false, radius: 0 }, 'th-bg')}
+      <span class="sw-keys">${['D', 'i', 't'].map((ch) => key(ch, d.key, d.label)).join('')}${key('a', d.accent, d.accentText)}</span></span>
+    <span class="pname">${esc(t.name)}</span>${t.mood ? `<span class="pmood">${esc(t.mood)}</span>` : ''}</button>${custom ? `<button class="del" data-del="${esc(t.id)}" aria-label="Apagar o tema ${esc(t.name)}">${ico('close')}</button>` : ''}</span>`;
 };
 
 const renderPresets = () => {
+  const el = document.getElementById('presets');
+  if (!el) return;
   const customs = draft().customThemes ?? [];
-  $('#presets').innerHTML = PRESETS.map((t) => themeSwatch(t, false)).join('');
+  el.innerHTML = PRESETS.map((t) => themeSwatch(t, false)).join('');
   $('#customs').innerHTML = customs.map((t) => themeSwatch(t, true)).join('') + `<button class="preset add" id="b-addtheme"><span class="sw plus">${ico('plus')}</span><span class="pname">Salvar o atual</span></button>`;
+  paintThumbs(el);
+  paintThumbs($('#customs'));
   $$('[data-del]').forEach((b) => b.addEventListener('click', () => {
     setDraft('customThemes', (draft().customThemes ?? []).filter((x) => x.id !== b.dataset.del));
     renderPresets();
@@ -1268,12 +1594,7 @@ const renderPresets = () => {
       <div class="row end"><button class="btn ghost" data-a="x">Cancelar</button><button class="btn primary" data-a="ok">Salvar</button></div>`, { label: 'Salvar tema' });
     const ok = () => {
       const name = $<HTMLInputElement>('#f-tname', m.box).value.trim() || 'Meu tema';
-      const t = currentTheme();
-      const id = `custom-${Date.now().toString(36)}`;
-      const nt: NamedTheme = { id, name, mode: t.mode, accent: t.accent, base: t.base, finish: t.finish, ...(isColor(t.key) ? { key: t.key } : {}) };
-      setDraft('customThemes', [...(draft().customThemes ?? []), nt]);
-      setTheme({ presetId: id });
-      renderPresets();
+      addCustomTheme(name, currentTheme());
       m.close();
     };
     $('#f-tname', m.box).addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
@@ -1281,24 +1602,63 @@ const renderPresets = () => {
   });
 };
 
+const addCustomTheme = (name: string, t: Theme) => {
+  const id = `custom-${Date.now().toString(36)}`;
+  const nt: NamedTheme = { id, name, mode: t.mode, accent: t.accent, base: t.base, finish: t.finish, ...(isColor(t.key) ? { key: t.key } : {}) };
+  setDraft('customThemes', [...(draft().customThemes ?? []), nt]);
+  setTheme({ mode: t.mode, accent: t.accent, base: t.base, key: t.key ?? null, finish: t.finish, presetId: id });
+  renderPresets();
+};
+
+/** Importar um código dita-tema: (do Android ou de outro desktop): vira um tema salvo e já fica em uso. */
+const importTheme = () => {
+  const m = modal(`<h3>Importar tema</h3><div class="modal-body"><p>Cole o código que começa com <code>dita-tema:</code> (pode colar a mensagem inteira).</p>
+    <textarea id="f-tcode" rows="4" class="wide" spellcheck="false" placeholder="dita-tema:…" autofocus aria-describedby="f-tcode-err"></textarea>
+    <p class="err small" id="f-tcode-err" role="alert"></p></div>
+    <div class="row end"><button class="btn ghost" data-a="x">Cancelar</button><button class="btn primary" data-a="ok">Importar</button></div>`, { label: 'Importar tema' });
+  const ok = () => {
+    const r = decodeThemeCode($<HTMLTextAreaElement>('#f-tcode', m.box).value, THEMES.finishes);
+    if (!r) { $('#f-tcode-err', m.box).textContent = 'Esse código não é um tema do Dita.'; return; }
+    addCustomTheme(r.name, r.theme);
+    m.close();
+    toast(`Tema “${r.name}” importado`);
+  };
+  $$('button[data-a]', m.box).forEach((b) => b.addEventListener('click', () => (b.dataset.a === 'ok' ? ok() : m.close())));
+};
+
+/** Direção da luz em palavras (8 direções, como um relógio). */
+const lightName = (a: number) => ['do alto', 'do alto à direita', 'da direita', 'de baixo à direita', 'de baixo', 'de baixo à esquerda', 'da esquerda', 'do alto à esquerda'][Math.round((((a % 360) + 360) % 360) / 45) % 8]!;
+
 const renderThemeEditor = () => {
   const el = document.getElementById('theme-editor');
   if (!el) return;
   const t = currentTheme();
-  const sw = (name: string, colors: (string | null)[], cur: string | null | undefined) =>
+  const font = fontCss((state.draft ?? state.profile.profile).keyFont);
+  const sw = (name: string, colors: (string | null)[], cur: string | null | undefined, label: string) =>
     colors.map((c) => {
       const on = (cur ?? null)?.toUpperCase?.() === c?.toUpperCase() || (c === null && !isColor(cur));
-      return `<button class="color ${on ? 'on' : ''} ${c === null ? 'auto' : ''}" data-${name}="${c ?? ''}" style="${c ? `background:${c}` : ''}" aria-label="${c ?? 'Automática'}" aria-pressed="${on}">${c === null ? 'A' : ''}</button>`;
+      return `<button class="color ${on ? 'on' : ''} ${c === null ? 'auto' : ''}" data-${name}="${c ?? ''}" style="${c ? `background:${c}` : ''}" aria-label="${esc(label)}: ${c ?? 'automática'}" aria-pressed="${on}">${c === null ? 'A' : ''}</button>`;
     }).join('') +
-    `<label class="color custom" title="Outra cor"><input type="color" data-pick="${name}" value="${isColor(cur) ? cur : '#888888'}" aria-label="Outra cor">${ico('plus')}</label>`;
+    `<label class="color custom" title="Outra cor"><input type="color" data-pick="${name}" value="${isColor(cur) ? cur : '#888888'}" aria-label="${esc(label)}: outra cor">${ico('plus')}</label>`;
+  const dark = resolveDark(t.mode, systemDark.matches);
+  // Bloco de cada acabamento: fundo e uma tecla "A" no material, nas cores do tema atual (FinishTile).
+  const tile = (f: { id: string; label: string }) => {
+    const d = derive({ ...t, finish: f.id }, dark);
+    const on = t.finish === f.id;
+    return `<button class="finish-tile ${on ? 'on' : ''}" data-finish="${esc(f.id)}" aria-pressed="${on}" aria-label="Acabamento ${esc(f.label)}">
+      <span class="ft-box" style="background-color:${d.board}">${thumbTag({ w: 64, h: 64, finish: f.id, color: d.board, dark, isKey: false, radius: 14 }, 'th-bg')}
+        <span class="ft-key" style="background-color:${d.key}">${thumbTag({ w: 42, h: 42, finish: f.id, color: d.key, dark, isKey: true, radius: 9 }, 'th-key')}<b style="color:${d.label};font-family:${font}">A</b></span></span>
+      <span class="ft-name">${esc(f.label)}</span></button>`;
+  };
   el.innerHTML = `
     <h3>Personalizar</h3>
     <div class="field"><span>Modo</span><div>${seg('th-mode', [['SYSTEM', 'Sistema'], ['LIGHT', 'Claro'], ['DARK', 'Escuro']], t.mode, 'Modo')}</div></div>
-    <div class="field"><span>Cor principal</span><div class="colors">${sw('accent', ACCENTS, t.accent)}</div></div>
-    <div class="field"><span>Cor alternativa (fundo)</span><div class="colors">${sw('base', BASES, t.base)}</div></div>
-    <div class="field"><span>Cor das teclas</span><div class="colors">${sw('key', KEYS, t.key)}</div></div>
-    <div class="field"><span>Acabamento</span><div class="chips">${FINISHES.map((f) => `<button class="chip-btn ${t.finish === f.id ? 'on' : ''}" data-finish="${esc(f.id)}" aria-pressed="${t.finish === f.id}">${esc(f.label)}</button>`).join('')}</div></div>
+    <div class="field"><span>Cor principal</span><div class="colors">${sw('accent', ACCENTS, t.accent, 'Cor principal')}</div></div>
+    <div class="field"><span>Cor alternativa (fundo)</span><div class="colors">${sw('base', BASES, t.base, 'Cor do fundo')}</div></div>
+    <div class="field"><span>Cor das teclas</span><div class="colors">${sw('key', KEYS, t.key, 'Cor das teclas')}</div></div>
+    <div class="field"><span>Acabamento</span><div class="finish-tiles">${FINISHES.map(tile).join('')}</div></div>
     ${isGlossy(t.finish) ? lightingHtml() : ''}`;
+  paintThumbs(el);
   initSegs(el);
   const keepFocus = (sel: string) => requestAnimationFrame(() => document.querySelector<HTMLElement>(sel)?.focus({ preventScroll: true }));
   $$('#th-mode button', el).forEach((b) => b.addEventListener('click', () => { setTheme({ mode: b.dataset.v as Mode }); keepFocus(`#th-mode [data-v="${b.dataset.v}"]`); }));
@@ -1329,10 +1689,10 @@ const lightingHtml = () => {
     <div>${seg('th-light', [['fixed', 'Fixa'], ['motion', 'Segue o movimento']], motion ? 'motion' : 'fixed', 'Iluminação')}</div>
     <div class="light-row">
       <div class="dial" aria-hidden="true"><i style="left:${v.px}%;top:${v.py}%"></i></div>
-      <input type="range" id="th-angle" min="0" max="359" step="1" value="${angle}" aria-label="De onde vem a luz, em graus">
-      <b class="angle-val" id="th-angle-v">${angle}°</b>
+      <input type="range" id="th-angle" min="0" max="359" step="1" value="${angle}" aria-label="De onde vem a luz" aria-valuetext="Luz ${lightName(angle)}">
+      <b class="angle-val" id="th-angle-v">${esc(lightName(angle))}</b>
     </div>
-    <small class="muted">${motion ? 'No celular a luz acompanha a inclinação; o ângulo é o ponto de partida.' : 'De onde vem a luz (315° = de cima à esquerda).'}</small></div>`;
+    <small class="muted">${motion ? 'No celular a luz acompanha a inclinação; esta é a posição de partida.' : 'Arraste para mudar de onde vem a luz.'}</small></div>`;
 };
 
 const bindLighting = (el: HTMLElement) => {
@@ -1341,12 +1701,14 @@ const bindLighting = (el: HTMLElement) => {
   range.addEventListener('input', () => {
     const a = Number(range.value);
     setDraft('lightAngle', a);
-    $('#th-angle-v', el).textContent = `${a}°`;
+    $('#th-angle-v', el).textContent = lightName(a);
+    range.setAttribute('aria-valuetext', `Luz ${lightName(a)}`);
     const v = lightVector(a);
     const dot = el.querySelector<HTMLElement>('.dial i')!;
     dot.style.left = `${v.px}%`;
     dot.style.top = `${v.py}%`;
     setLight(a);
+    updateCaption();
   });
   $$('#th-light button', el).forEach((b) => b.addEventListener('click', () => {
     setDraft('lightMotion', b.dataset.v === 'motion');
@@ -1358,47 +1720,44 @@ const bindLighting = (el: HTMLElement) => {
 
 let preview: PreviewHandle | null = null;
 
-/** Aplica o ângulo da luz na prévia (WebGL: redesenha; CSS: variáveis dos gradientes). */
-const setLight = (angle: number) => {
-  if (preview) return preview.setLight(angle);
-  const kb = document.querySelector<HTMLElement>('#preview .kb');
-  if (!kb) return;
-  const v = lightVector(angle);
-  kb.style.setProperty('--la', `${angle}deg`);
-  kb.style.setProperty('--lpx', `${v.px}%`);
-  kb.style.setProperty('--lpy', `${v.py}%`);
-};
+/** Aplica o ângulo da luz na prévia (só redesenha se mudou). */
+const setLight = (angle: number) => preview?.setLight(angle);
 
 // "Segue o movimento": a prévia balança a luz ±30° em volta do ângulo escolhido, como o celular inclinando.
+// No máximo 30 quadros por segundo, só quando o ângulo muda, e parada com a janela escondida ou sem foco.
 let motionRaf = 0;
+let motionLast = 0;
+const lightMoving = () => {
+  const p = state.draft ?? state.profile.profile;
+  return state.screen === 'teclado' && !!document.getElementById('preview') && !!p.lightMotion && isGlossy(currentTheme().finish)
+    && !reducedMotion.matches && !document.hidden && document.hasFocus();
+};
 const animateLight = () => {
   cancelAnimationFrame(motionRaf);
-  if (reducedMotion.matches) return;
+  if (!lightMoving()) return;
   const tick = (now: number) => {
-    const p = state.draft ?? state.profile.profile;
-    if (!document.getElementById('preview') || !p.lightMotion || !isGlossy(currentTheme().finish) || state.screen !== 'teclado') return;
-    setLight(Math.round((p.lightAngle ?? 315) + 30 * Math.sin(now / 900)));
+    if (!lightMoving()) return;
+    if (now - motionLast >= 33) {
+      motionLast = now;
+      const p = state.draft ?? state.profile.profile;
+      setLight(Math.round((p.lightAngle ?? 315) + 30 * Math.sin(now / 900)));
+    }
     motionRaf = requestAnimationFrame(tick);
   };
   motionRaf = requestAnimationFrame(tick);
 };
+document.addEventListener('visibilitychange', animateLight);
+window.addEventListener('blur', () => cancelAnimationFrame(motionRaf));
+window.addEventListener('focus', animateLight);
 
-const ROWS = [['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'], ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'], ['⇧', 'z', 'x', 'c', 'v', 'b', 'n', 'm', '⌫']];
-
-/** Prévia em CSS: só quando não há WebGL. */
-const renderPreviewCss = (el: HTMLElement, p: Profile, t: Theme, dark: boolean) => {
-  const c = derive(t, dark);
-  const keyH = { COMPACT: 36, NORMAL: 42, TALL: 48 }[p.kbSize ?? 'NORMAL'];
-  const right = p.toggleRight ?? true;
-  const k = (label: string, cls = '') => `<span class="k ${cls}">${label}</span>`;
-  const special = new Set(['⇧', '⌫']);
-  const rows = [...((p.numberRow ?? true) ? [['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']] : []), ...ROWS];
-  el.innerHTML = `
-    <div class="kb finish-${t.finish.toLowerCase().replaceAll('_', '-')} ${dark ? 'dark' : 'light'}" style="--kb-board:${c.board};--kb-key:${c.key};--kb-special:${c.special};--kb-text:${c.label};--kb-stext:${c.specialLabel};--kb-onboard:${c.onBoard};--kb-accent:${c.accent};--kb-atext:${c.accentText};--kb-h:${keyH}px;font-family:${fontCss(p.keyFont)}">
-      <div class="kb-bar"><span class="bar-ico">${right ? '⚙' : ''}</span><span class="sugg">dita</span><span class="sugg on">ditado</span><span class="sugg">ditar</span><span class="bar-ico mic">${right ? '●' : ''}</span></div>
-      ${rows.map((r, i) => `<div class="kb-row ${rows.length - i === 2 ? 'indent' : ''}">${r.map((x) => k(x, special.has(x) ? 'sp wide' : '')).join('')}</div>`).join('')}
-      <div class="kb-row">${k('?123', 'sp wide')}${k('☺', 'sp')}${k(',')}${k('Português', 'space')}${k('.')}${k('↵', 'enter wide')}</div>
-    </div>`;
+const updateCaption = () => {
+  const el = document.getElementById('preview-caption');
+  if (!el) return;
+  const p = draft();
+  const t = currentTheme();
+  const dark = resolveDark(t.mode, systemDark.matches);
+  const preset = [...PRESETS, ...(p.customThemes ?? [])].find((x) => x.id === t.presetId);
+  el.textContent = `${preset ? preset.name : 'Personalizado'} · ${finishLabel(t.finish)} · ${dark ? 'escuro' : 'claro'}${t.mode === 'SYSTEM' ? ' (sistema)' : ''}${isGlossy(t.finish) ? ` · luz ${p.lightMotion ? 'em movimento' : lightName(p.lightAngle ?? 315)}` : ''}${preview?.mode === 'css' ? ' · prévia simplificada' : ''}`;
 };
 
 const renderPreview = () => {
@@ -1411,67 +1770,23 @@ const renderPreview = () => {
     theme: t, dark, kbSize: p.kbSize ?? 'NORMAL', numberRow: p.numberRow ?? true, toggleRight: p.toggleRight ?? true,
     language: p.language ?? 'pt-BR', font: fontCss(p.keyFont), lightAngle: p.lightAngle ?? 315,
   });
-  if (!preview) renderPreviewCss(el, p, t, dark);
-  const preset = [...PRESETS, ...(p.customThemes ?? [])].find((x) => x.id === t.presetId);
-  $('#preview-caption').textContent = `${preset ? preset.name : 'Personalizado'} · ${finishLabel(t.finish)} · ${dark ? 'escuro' : 'claro'}${t.mode === 'SYSTEM' ? ' (sistema)' : ''}${isGlossy(t.finish) ? ` · luz ${p.lightMotion ? 'em movimento' : `${p.lightAngle ?? 315}°`}` : ''}`;
-  setLight(p.lightAngle ?? 315);
-  if (p.lightMotion && isGlossy(t.finish)) animateLight();
+  updateCaption();
+  animateLight();
 };
+// O WebGL da prévia caiu (suspensão, troca de GPU) ou voltou: remonta na hora (CSS ou WebGL).
+onPreviewRendererChange(() => { if (state.screen === 'teclado') renderPreview(); });
+// O das miniaturas também: refaz temas, acabamentos e logo.
+onThumbRendererChange(() => { clearThumbs(); renderLogo(); if (state.screen === 'teclado') { renderPresets(); renderThemeEditor(); } });
 
 let resizeTimer = 0;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = window.setTimeout(() => { if (state.screen === 'teclado') renderPreview(); initSegs($('#main')); }, 120); });
 
-const updateSaveBar = () => {
-  const bar = document.getElementById('savebar');
-  if (!bar) return;
-  const dirty = state.dirty.size > 0;
-  const up = !!state.overview?.relay.running;
-  bar.classList.toggle('show', dirty || !up);
-  $('#save-msg').textContent = !up
-    ? 'O Dita está desligado: dá para ver o que está salvo, mas salvar precisa dele ligado.'
-    : dirty ? 'Alterações não salvas' : '';
-  $<HTMLButtonElement>('#b-save-prof').disabled = !dirty || !up;
-  $<HTMLButtonElement>('#b-discard').disabled = !dirty;
-};
-
-/** Só os campos editados aqui, por cima do perfil mais novo do servidor. */
-const withEdits = (base: Profile, local: Profile): Profile => {
-  const out: Profile = { ...base };
-  for (const k of state.dirty) {
-    if (local[k] === undefined) delete out[k]; else out[k] = local[k];
-  }
-  return out;
-};
-
-const saveProfile = async () => {
-  const local = draft();
-  let base = state.profile.version;
-  let body = withEdits(state.profile.profile, local);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const r = await call<{ saved: boolean; state: ProfileState }>('profile_put', { baseVersion: base, profile: body });
-    if (r.saved) {
-      state.profile = r.state;
-      state.draft = null;
-      state.dirty.clear();
-      applyAppTheme();
-      render('teclado');
-      toast('Salvo. O celular recebe na próxima sincronização.');
-      return;
-    }
-    // Conflito (409): o celular mudou algo; refaz só com os campos editados aqui por cima do que veio de lá.
-    const remote = r.state;
-    state.profile = { version: remote.version, updatedAt: remote.updatedAt, profile: remote.profile };
-    body = withEdits(remote.profile, local);
-    base = remote.version;
-  }
-  throw new Error('O perfil mudou várias vezes seguidas; tente de novo.');
-};
-
 const loadProfile = async () => {
   try {
     const p = await call<ProfileState>('profile_get');
-    const changed = p.version !== state.profile.version;
+    const changed = p.version !== state.profile.version || (p.server ?? '') !== state.profileServer;
     state.profile = { version: p.version ?? 0, updatedAt: p.updatedAt ?? 0, profile: p.profile ?? {} };
+    state.profileServer = p.server ?? '';
     if (!changed) return;
     if (state.dirty.size === 0) {
       state.draft = null;
@@ -1481,7 +1796,31 @@ const loadProfile = async () => {
       // Mudou no celular enquanto você edita aqui: os outros campos acompanham, os seus ficam.
       state.draft = withEdits(state.profile.profile, state.draft);
     }
+    updateSaveUi();
   } catch { /* desligado */ }
+};
+
+// ---------- logo (BrandMark do Android) ----------
+
+/**
+ * Mesma geometria do BrandMark: canto 30/108, cursor e duas ondas ampliados 1,15× em volta do centro.
+ * Fundo no material do tema (o mesmo shader) ou, no liso, o degradê da cor alternativa.
+ */
+const renderLogo = () => {
+  const host = document.getElementById('logo');
+  if (!host) return;
+  const t = currentTheme();
+  const b = brandColors(t);
+  const size = 40;
+  const finish = t.finish || 'FLAT';
+  const material = finish !== 'FLAT' ? thumbTag({ w: size, h: size, finish, color: b.base, dark: luminance(b.base) < 0.45, isKey: true, radius: size * 30 / 108 }, 'logo-bg') : '';
+  // O degradê fica sempre no SVG; com material, o canvas pinta por cima (e, sem WebGL, o degradê aparece).
+  host.innerHTML = `<svg viewBox="0 0 108 108" aria-hidden="true" class="logo-under"><defs><linearGradient id="lgu" x1="18" y1="0" x2="90" y2="108" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="${b.top}"/><stop offset="1" stop-color="${b.bottom}"/></linearGradient></defs><rect width="108" height="108" rx="30" fill="url(#lgu)"/></svg>${material}<svg viewBox="0 0 108 108" aria-hidden="true">
+
+    <rect x="33" y="28.7" width="9.2" height="50.6" rx="4.6" fill="${b.cursor}"/>
+    <path d="M49.219 40.801A14.95 14.95 0 0 1 49.219 67.199M53.425 28.787A27.6 27.6 0 0 1 53.425 79.213" fill="none" stroke="${b.wave}" stroke-width="8.05" stroke-linecap="round"/>
+  </svg>`;
+  paintThumbs(host);
 };
 
 // ---------- Logs ----------
@@ -1524,14 +1863,17 @@ const boot = async () => {
   void loadChecks();
   void loadNetwork();
   void loadProfile();
+  void loadDevices();
   await listen<string>('relay-log', (e) => appendLog(e.payload));
   await listen<PendingRequest[]>('pair-requests', (e) => showRequests(e.payload));
   await listen<boolean>('relay-state', async () => {
     await refreshOverview();
     if (['inicio', 'parear'].includes(state.screen)) render();
-    if (state.screen === 'teclado') updateSaveBar();
-    if (state.overview?.relay.running) { void loadProfile(); void loadDevices(); }
+    updateSaveUi();
+    if (state.overview?.relay.running) { void loadProfile(); void loadDevices(); void flushSave(); }
   });
+  $('#gs-retry').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, flushSave));
+  $('#gs-discard').addEventListener('click', discardProfile);
   setInterval(async () => {
     const was = `${state.overview?.relay.running}-${state.overview?.healthy}`;
     await refreshOverview();
@@ -1541,6 +1883,7 @@ const boot = async () => {
   }, 2500);
   setInterval(pollRequests, 1500);
   setInterval(loadProfile, 4000);
+  setInterval(() => { if (state.screen === 'inicio' || state.screen === 'parear') void loadDevices(); }, 30000);
   setInterval(() => { if (state.screen === 'rede' || state.screen === 'tailscale') void loadNetwork(); }, 10000);
   setInterval(() => { if (state.screen === 'aparelhos' && !fleetState.loading && !document.querySelector('dialog[open]')) void loadFleet(); }, 30000);
 };

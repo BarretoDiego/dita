@@ -6,6 +6,7 @@
 # Saída: linhas "· texto", e no fim "DITA_RESULT {json}" ou "DITA_ERROR <código> <mensagem>".
 # Comandos: inspect | install <porta> <nome> | update | restart | logs [linhas] | uninstall | linger
 #           serve <porta-https> | pair-secret | pair-requests | pair-decide <id> approve|deny
+#           devices | revoke <id> | profile-get | profile-put <perfil em base64>
 param([string]$Cmd = '', [string]$A1 = '', [string]$A2 = '')
 
 $ErrorActionPreference = 'Stop'
@@ -277,19 +278,36 @@ function Pair-Api([string]$what, [string]$id, [string]$act) {
   New-Item -ItemType Directory -Force -Path $Cache | Out-Null
   $js = Join-Path $Cache 'pair.mjs'
   $code = @'
-const [, , cmd, id, act] = process.argv;
+const [, , cmd, a1, a2] = process.argv;
 const h = { authorization: 'Bearer ' + process.env.DITA_TOKEN };
-const base = 'http://127.0.0.1:' + process.env.DITA_PORT + '/v1/admin/pair';
+const root = 'http://127.0.0.1:' + process.env.DITA_PORT;
+const pair = root + '/v1/admin/pair';
+const bad = (m) => { console.log('DITA_ERROR bad_args ' + m); process.exit(3); };
 let r;
 try {
-  if (cmd === 'secret') r = await fetch(base + '/secret', { method: 'POST', headers: h });
-  else if (cmd === 'requests') r = await fetch(base + '/requests', { headers: h });
-  else if (/^[0-9a-f]{32}$/.test(id ?? '')) r = await fetch(base + '/requests/' + id + '/' + (act === 'approve' ? 'approve' : 'deny'), { method: 'POST', headers: h });
-  else { console.log('DITA_ERROR bad_args pedido inválido'); process.exit(3); }
-} catch { console.log('DITA_ERROR relay_down o relay não responde aqui'); process.exit(3); }
-const t = (await r.text()).replace(/\s+/g, ' ');
-if (!r.ok) { console.log('DITA_ERROR pair_failed HTTP ' + r.status); process.exit(3); }
-console.log('DITA_RESULT ' + t);
+  if (cmd === 'secret') r = await fetch(pair + '/secret', { method: 'POST', headers: h });
+  else if (cmd === 'requests') r = await fetch(pair + '/requests', { headers: h });
+  else if (cmd === 'decide') {
+    if (!/^[0-9a-f]{32}$/.test(a1 ?? '')) bad('pedido inválido');
+    r = await fetch(pair + '/requests/' + a1 + '/' + (a2 === 'approve' ? 'approve' : 'deny'), { method: 'POST', headers: h });
+  } else if (cmd === 'devices') r = await fetch(root + '/v1/admin/devices', { headers: h });
+  else if (cmd === 'revoke') {
+    if (!/^[0-9a-f]{16}$/.test(a1 ?? '')) bad('aparelho inválido');
+    r = await fetch(root + '/v1/admin/devices/' + a1, { method: 'DELETE', headers: h });
+  } else if (cmd === 'profile-get') r = await fetch(root + '/v1/profile', { headers: h });
+  else if (cmd === 'profile-put') {
+    if (!/^[A-Za-z0-9+\/]+={0,2}$/.test(a1 ?? '')) bad('perfil inválido');
+    let body;
+    try { body = JSON.stringify(JSON.parse(Buffer.from(a1, 'base64').toString('utf8'))); } catch { bad('perfil inválido'); }
+    r = await fetch(root + '/v1/profile', { method: 'PUT', headers: { ...h, 'content-type': 'application/json' }, body });
+  } else bad('comando inválido');
+} catch { console.log('DITA_ERROR relay_down o Dita não responde aqui'); process.exit(3); }
+const t = await r.text();
+let v = null;
+try { v = JSON.parse(t); } catch {}
+if (cmd === 'profile-put' && (r.status === 200 || r.status === 409)) { console.log('DITA_RESULT ' + JSON.stringify({ saved: r.status === 200, state: v })); process.exit(0); }
+if (!r.ok) { console.log(r.status === 404 && cmd === 'revoke' ? 'DITA_ERROR unknown_device esse celular não está mais pareado aqui' : 'DITA_ERROR pair_failed HTTP ' + r.status); process.exit(3); }
+console.log('DITA_RESULT ' + JSON.stringify(v));
 '@
   [IO.File]::WriteAllText($js, $code, $Utf8)
   $env:DITA_PORT = Relay-Port
@@ -310,5 +328,9 @@ switch ($Cmd) {
   'pair-secret' { Pair-Api 'secret' '' '' }
   'pair-requests' { Pair-Api 'requests' '' '' }
   'pair-decide' { Pair-Api 'decide' $A1 $A2 }
+  'devices' { Pair-Api 'devices' '' '' }
+  'revoke' { Pair-Api 'revoke' $A1 '' }
+  'profile-get' { Pair-Api 'profile-get' '' '' }
+  'profile-put' { Pair-Api 'profile-put' $A1 '' }
   default { Fail 'bad_args' "comando desconhecido: $Cmd" }
 }

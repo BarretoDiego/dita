@@ -12,6 +12,10 @@
 //   ?ts=nohttps       Tailscale conectada, mas sem certificados HTTPS
 //   ?ts=missing       Tailscale não instalada
 //   ?slow=<ms>, ?fail=<ação>   tela Aparelhos (ver dev/fleet-mock.ts)
+//   ?server=homelab   outro computador já atende o celular (celulares e perfil vêm de lá)
+//   ?saveDelay=<ms>   demora do salvamento do perfil (padrão 350)
+//   ?saveFail=1       o salvamento do perfil falha (barra "Tentar de novo")
+//   ?gl=off           sem WebGL (prévia em CSS)
 /// <reference types="vite/client" />
 import qrSvg from './qr-demo.svg?raw';
 import themesFile from '../../shared/themes.json';
@@ -170,6 +174,23 @@ const commands: Record<string, (a: Record<string, any>) => unknown | Promise<unk
       install: { url: 'https://tailscale.com/download/mac', run: 'brew install --cask tailscale', note: 'Instala pelo Homebrew e abre o app.' },
     };
   },
+  key_font: async (a) => {
+    // Mesmo arquivo e SHA-256 do Android (o Rust faz o mesmo e guarda em disco).
+    const cat: Record<string, [string, string]> = {
+      atkinson: ['ofl/atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext%5Bwght%5D.ttf', '5a455d1cfa099b601ab70751bb9673e8fe1854dc4500c80e1a220d0d75e31745'],
+      inter: ['ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf', '29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031'],
+      lexend: ['ofl/lexend/Lexend%5Bwght%5D.ttf', '3add53e641fbc81da64da4bb254285e2831b52b029527bc0714e2b9610832ee6'],
+      nunito: ['ofl/nunito/Nunito%5Bwght%5D.ttf', 'bb55a5ca5c2042335b3991af27c4d0705d0ef41cac6164ac737fd8f2a1e85207'],
+      jetbrains: ['ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf', '48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda'],
+      fraunces: ['ofl/fraunces/Fraunces%5BSOFT%2CWONK%2Copsz%2Cwght%5D.ttf', '177ff6c0f14e5550a3c624247cd1189611d4eb65d000b14944c63d967958abbb'],
+    };
+    const f = cat[a.id];
+    if (!f) throw 'Essa fonte não é do catálogo';
+    const buf = await (await fetch(`https://raw.githubusercontent.com/google/fonts/06bfe0d62a98375cb09c942fa18e68bd32cff057/${f[0]}`)).arrayBuffer();
+    const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    if (hex !== f[1]) throw 'A fonte baixada não confere (SHA-256).';
+    return buf;
+  },
   pairing_qr: (a) => {
     const srv = fleetServer();
     if (srv) {
@@ -178,26 +199,30 @@ const commands: Record<string, (a: Record<string, any>) => unknown | Promise<unk
       const uri = `dita://pair?v=2&name=${srv.name}&pair=00000000demo0000000000000000demo&url=${encodeURIComponent(list[0]!.url)}`;
       return { uri, svg: qrSvg, urls: list, expiresAt: iso(pairExpires), name: srv.name, server: srv.name };
     }
-    if (!relayRunning) throw 'Inicie o relay para gerar o QR de pareamento.';
+    if (!relayRunning) throw 'Ligue o Dita (em Início) para gerar o QR de pareamento.';
     if (a.renew) pairExpires = now() + 10 * 60_000;
     const list = urls();
     const uri = `dita://pair?v=2&name=MacBook%20do%20Diego&pair=00000000demo0000000000000000demo${list.map((u) => `&url=${encodeURIComponent(u.url)}`).join('')}&fp=${FP}`;
     return { uri, svg: qrSvg, urls: list, fingerprint: FP, expiresAt: iso(pairExpires), name: config.deviceName };
   },
-  profile_get: () => {
-    if (!relayRunning) throw 'relay parado';
-    return { version: profileVersion, updatedAt: profileUpdatedAt, profile };
-  },
-  profile_put: (a) => {
-    if (a.baseVersion !== profileVersion) return { saved: false, state: { version: profileVersion, updatedAt: profileUpdatedAt, profile } };
+  // Desligado: o Rust devolve o perfil salvo em disco (só leitura). Com outro servidor, vem de lá.
+  profile_get: () => ({ version: profileVersion, updatedAt: profileUpdatedAt, profile, ...(fleetServer() ? { server: fleetServer()!.name } : {}) }),
+  profile_put: async (a) => {
+    const srv = fleetServer()?.name;
+    if (!relayRunning && !srv) throw 'Ligue o Dita (em Início) para salvar: é ele que leva as mudanças para o celular.';
+    await sleep(Number(params.get('saveDelay') ?? 350));
+    if (params.get('saveFail')) throw `${srv ?? 'o Dita'} não respondeu a tempo`;
+    if (a.baseVersion !== profileVersion) return { saved: false, state: { version: profileVersion, updatedAt: profileUpdatedAt, profile }, server: srv };
     profile = a.profile;
     profileVersion += 1;
     profileUpdatedAt = now();
-    return { saved: true, state: { version: profileVersion, updatedAt: profileUpdatedAt, profile } };
+    return { saved: true, state: { version: profileVersion, updatedAt: profileUpdatedAt, profile }, server: srv };
   },
   devices: () => {
-    if (!relayRunning) throw 'relay parado';
-    return devices;
+    const srv = fleetServer();
+    if (srv) return { server: srv.name, devices: [{ id: '00aa11bb22cc33dd', name: 'Galaxy S24+', createdAt: iso(now() - 30 * 86_400_000), lastSeenAt: iso(now() - 3 * 60_000) }] };
+    if (!relayRunning) throw 'Ligue o Dita (em Início) para ver os celulares.';
+    return { devices };
   },
   revoke_device: (a) => { devices = devices.filter((d) => d.id !== a.id); },
   pair_requests: () => {
@@ -275,5 +300,12 @@ const sample = [
 ];
 let i = 0;
 setInterval(() => { if (relayRunning) emit('relay-log', sample[i++ % sample.length]); }, 7000);
+
+if (params.get('gl') === 'off') {
+  const orig = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+    return type === 'webgl' || type === 'webgl2' ? null : (orig as any).call(this, type, ...rest);
+  } as typeof orig;
+}
 
 console.info('[dita] modo demonstração: backend Tauri simulado (DITA_DEMO=1)');

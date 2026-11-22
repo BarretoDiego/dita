@@ -34,6 +34,12 @@ pub fn parse_response(raw: &[u8]) -> Option<Reply> {
     Some(Reply { status, body: String::from_utf8_lossy(body).into_owned() })
 }
 
+/// Corpo do PUT /v1/profile (o mesmo para o relay local e para o de outro computador).
+pub fn profile_body(base_version: i64, profile: &serde_json::Value) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    serde_json::json!({ "baseVersion": base_version, "updatedAt": now, "profile": profile }).to_string()
+}
+
 impl Api {
     pub fn request(&self, method: &str, path: &str, auth: bool) -> Result<Reply, String> {
         self.request_body(method, path, auth, None)
@@ -41,7 +47,7 @@ impl Api {
 
     pub fn request_body(&self, method: &str, path: &str, auth: bool, body: Option<&str>) -> Result<Reply, String> {
         let addr: SocketAddr = ([127, 0, 0, 1], self.port).into();
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).map_err(|e| format!("relay fora do ar: {e}"))?;
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).map_err(|e| format!("o Dita não está respondendo: {e}"))?;
         s.set_read_timeout(Some(Duration::from_secs(10))).ok();
         s.set_write_timeout(Some(Duration::from_secs(5))).ok();
         let auth_h = if auth { format!("Authorization: Bearer {}\r\n", self.token) } else { String::new() };
@@ -55,7 +61,7 @@ impl Api {
         s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
         let mut buf = Vec::new();
         s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        parse_response(&buf).ok_or_else(|| "resposta inválida do relay".into())
+        parse_response(&buf).ok_or_else(|| "resposta inválida do Dita".into())
     }
 
     fn json<T: for<'de> Deserialize<'de>>(&self, method: &str, path: &str) -> Result<T, String> {
@@ -67,7 +73,7 @@ impl Api {
                 .unwrap_or_else(|| format!("HTTP {}", r.status));
             return Err(msg);
         }
-        serde_json::from_str(&r.body).map_err(|e| format!("resposta inesperada do relay: {e}"))
+        serde_json::from_str(&r.body).map_err(|e| format!("resposta inesperada do Dita: {e}"))
     }
 
     pub fn profile_get(&self) -> Result<serde_json::Value, String> {
@@ -76,8 +82,7 @@ impl Api {
 
     /// PUT /v1/profile. `Ok((true, estado))` = salvo; `Ok((false, atual))` = conflito (409), refaça o merge.
     pub fn profile_put(&self, base_version: i64, profile: &serde_json::Value) -> Result<(bool, serde_json::Value), String> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-        let body = serde_json::json!({ "baseVersion": base_version, "updatedAt": now, "profile": profile }).to_string();
+        let body = profile_body(base_version, profile);
         let r = self.request_body("PUT", "/v1/profile", true, Some(&body))?;
         let v: serde_json::Value = serde_json::from_str(&r.body).map_err(|_| format!("HTTP {}", r.status))?;
         match r.status {

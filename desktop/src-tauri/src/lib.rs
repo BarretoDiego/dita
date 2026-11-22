@@ -1,8 +1,10 @@
-//! Dita Desktop: roda o relay de transcrição neste computador e pareia o celular por QR code.
+//! Dita Desktop: roda o serviço de ditado do Dita (o "relay") neste computador e pareia o celular por QR code.
+//! Textos para a pessoa nunca dizem "relay": é sempre "o Dita".
 
 pub mod config;
 pub mod detect;
 pub mod fleet;
+pub mod fonts;
 pub mod net;
 pub mod pairing;
 pub mod relay;
@@ -42,7 +44,16 @@ pub struct App {
     pair_remote: Mutex<Option<String>>,
     /// Cache dos pedidos de pareamento do nó remoto (o SSH roda no máximo a cada 3 s).
     remote_requests: Mutex<(Option<Instant>, Vec<relay_api::PendingRequest>)>,
+    /// Uma consulta SSH de pedidos por vez (a janela e o vigia perguntam ao mesmo tempo).
+    remote_fetch: Mutex<()>,
+    /// Perfil do teclado lido do servidor remoto: (nó, quando, estado). Evita um SSH a cada 4 s.
+    remote_profile: Mutex<Option<(String, Instant, serde_json::Value)>>,
 }
+
+/// Quanto tempo vale o perfil lido do servidor remoto.
+const REMOTE_PROFILE_TTL: Duration = Duration::from_secs(12);
+/// Um plano mostrado e não confirmado vale 10 minutos.
+const PLAN_TTL: Duration = Duration::from_secs(600);
 
 struct PlanEntry {
     plan: remote::Plan,
@@ -144,7 +155,7 @@ fn start_relay(handle: &AppHandle) -> Res<()> {
     let (check, node) = detect::detect_node(&cfg.node_path, &path_env);
     let node = node.ok_or_else(|| format!("{}. {}", check.detail, check.hint.unwrap_or_default()))?;
     let relay_dir = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref())
-        .ok_or("Não achei o relay (src/server.ts). Confira a pasta do relay em Início > Avançado.")?;
+        .ok_or("Não achei o serviço do Dita (src/server.ts). Confira a pasta do serviço em Início › Avançado.")?;
     let cert = if cfg.lan_enabled { Some(cert_for(&app, &cfg)?) } else { None };
     let ffmpeg = detect::which("ffmpeg", &path_env);
     let env = build_env(&cfg, &app.cfg_dir, cert.as_ref(), "0.0.0.0", &path_env, ffmpeg.as_deref());
@@ -346,7 +357,7 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
             }
         }
         for (dst, src, label) in [
-            (&mut c.relay_port, input.relay_port, "porta do relay"),
+            (&mut c.relay_port, input.relay_port, "porta local do Dita"),
             (&mut c.tailscale_https_port, input.tailscale_https_port, "porta HTTPS da Tailscale"),
             (&mut c.lan_port, input.lan_port, "porta da rede local"),
         ] {
@@ -358,7 +369,7 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
             }
         }
         if c.lan_port == c.relay_port {
-            return Err("A porta da rede local precisa ser diferente da porta do relay.".into());
+            return Err("A porta da rede local precisa ser diferente da porta local do Dita.".into());
         }
         if let Some(v) = input.tailscale_enabled {
             c.tailscale_enabled = v;
@@ -492,7 +503,7 @@ async fn pairing_qr(handle: AppHandle, renew: bool) -> Res<PairView> {
             return remote_pair_view(&app, &cfg, &node, renew);
         }
         if !app.running() {
-            return Err("Inicie o relay para gerar o QR de pareamento.".into());
+            return Err("Ligue o Dita (em Início) para gerar o QR de pareamento.".into());
         }
         if app.pair_remote.lock().unwrap().take().is_some() {
             // o segredo anterior era de outro computador
@@ -545,36 +556,42 @@ pub fn parse_iso_secs(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
 }
 
-#[tauri::command]
-async fn pair_requests(handle: AppHandle) -> Res<Vec<relay_api::PendingRequest>> {
-    blocking(move || {
-        let app = handle.state::<App>();
-        let remote_host = app.pair_remote.lock().unwrap().clone();
-        if let Some(host) = remote_host {
-            // só enquanto o QR remoto vale, e no máximo uma vez a cada 3 s
-            let valid = app.pair.lock().unwrap().as_ref().is_some_and(|s| !expired(&s.expires_at));
-            if !valid {
-                return Ok(vec![]);
-            }
-            {
-                let cache = app.remote_requests.lock().unwrap();
-                if cache.0.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-                    return Ok(cache.1.clone());
-                }
-            }
-            let cfg = app.cfg();
-            let node = find_node(&app, &host)?;
-            let target = target_for(&app, &cfg, &node)?;
-            let list = remote::pair_requests(&target, &remote::ProcRunner { path_env: app.path() })?;
-            *app.remote_requests.lock().unwrap() = (Some(Instant::now()), list.clone());
-            return Ok(list);
-        }
-        if !app.running() {
+/// Pedidos de pareamento de quem atende o celular: o nó remoto (só enquanto o QR dele vale, no
+/// máximo um SSH a cada 3 s) ou o Dita daqui. A janela e o vigia da bandeja usam este mesmo caminho.
+fn pending_requests(app: &App) -> Res<Vec<relay_api::PendingRequest>> {
+    let remote_host = app.pair_remote.lock().unwrap().clone();
+    if let Some(host) = remote_host {
+        let valid = app.pair.lock().unwrap().as_ref().is_some_and(|s| !expired(&s.expires_at));
+        if !valid {
             return Ok(vec![]);
         }
-        app.api().pending()
-    })
-    .await?
+        let fresh = || {
+            let cache = app.remote_requests.lock().unwrap();
+            cache.0.is_some_and(|t| t.elapsed() < Duration::from_secs(3)).then(|| cache.1.clone())
+        };
+        if let Some(list) = fresh() {
+            return Ok(list);
+        }
+        let _one = app.remote_fetch.lock().unwrap();
+        if let Some(list) = fresh() {
+            return Ok(list);
+        }
+        let cfg = app.cfg();
+        let node = find_node(app, &host)?;
+        let target = target_for(app, &cfg, &node)?;
+        let list = remote::pair_requests(&target, &remote::ProcRunner { path_env: app.path() })?;
+        *app.remote_requests.lock().unwrap() = (Some(Instant::now()), list.clone());
+        return Ok(list);
+    }
+    if !app.running() {
+        return Ok(vec![]);
+    }
+    app.api().pending()
+}
+
+#[tauri::command]
+async fn pair_requests(handle: AppHandle) -> Res<Vec<relay_api::PendingRequest>> {
+    blocking(move || pending_requests(&handle.state::<App>())).await?
 }
 
 #[tauri::command]
@@ -601,21 +618,53 @@ async fn pair_decide(handle: AppHandle, request_id: String, approve: bool) -> Re
     .await?
 }
 
+/// O computador que atende o celular quando não é este: o nó e como entrar nele.
+fn server_target(app: &App, cfg: &Config) -> Res<Option<(fleet::Node, remote::Target)>> {
+    let Some(node) = remote_server(app, cfg)? else { return Ok(None) };
+    if !node.online {
+        return Err(format!("{} (o computador que atende o celular) está desligado agora. Ligue-o ou volte para este computador em Aparelhos.", node.name));
+    }
+    let target = target_for(app, cfg, &node)?;
+    Ok(Some((node, target)))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DevicesView {
+    /// Nome do computador cuja lista é esta, quando não é este.
+    server: Option<String>,
+    devices: Vec<relay_api::Device>,
+}
+
+/// Celulares pareados em quem atende o celular (este computador ou o servidor escolhido em Aparelhos).
 #[tauri::command]
-async fn devices(handle: AppHandle) -> Res<Vec<relay_api::Device>> {
+async fn devices(handle: AppHandle) -> Res<DevicesView> {
     blocking(move || {
         let app = handle.state::<App>();
-        if !app.running() {
-            return Err("Inicie o relay para ver os aparelhos.".into());
+        let cfg = app.cfg();
+        if let Some((node, target)) = server_target(&app, &cfg)? {
+            let list = remote::devices(&target, &remote::ProcRunner { path_env: app.path() })?;
+            return Ok(DevicesView { server: Some(node.name), devices: list });
         }
-        app.api().devices()
+        if !app.running() {
+            return Err("Ligue o Dita (em Início) para ver os celulares.".into());
+        }
+        Ok(DevicesView { server: None, devices: app.api().devices()? })
     })
     .await?
 }
 
 #[tauri::command]
 async fn revoke_device(handle: AppHandle, id: String) -> Res<()> {
-    blocking(move || handle.state::<App>().api().revoke(&id)).await?
+    blocking(move || {
+        let app = handle.state::<App>();
+        let cfg = app.cfg();
+        if let Some((_, target)) = server_target(&app, &cfg)? {
+            return remote::revoke(&target, &remote::ProcRunner { path_env: app.path() }, &id);
+        }
+        app.api().revoke(&id)
+    })
+    .await?
 }
 
 /// Troca o token mestre (o do homelab/uso manual). Aparelhos pareados por QR continuam valendo.
@@ -703,11 +752,28 @@ async fn tailscale_install(handle: AppHandle) -> Res<String> {
     .await?
 }
 
-/// Perfil do teclado: do relay quando ele está no ar; senão, o arquivo salvo (só leitura).
+/// Perfil do teclado de quem atende o celular. Remoto: pelo SSH (com cache curto), com `server` = nome
+/// do computador. Local: do Dita quando está ligado; senão, o arquivo salvo (só leitura).
 #[tauri::command]
 async fn profile_get(handle: AppHandle) -> Res<serde_json::Value> {
     blocking(move || {
         let app = handle.state::<App>();
+        let cfg = app.cfg();
+        if let Some((node, target)) = server_target(&app, &cfg)? {
+            let cached = app.remote_profile.lock().unwrap().clone();
+            let mut v = match cached {
+                Some((host, at, v)) if host == node.dns_name && at.elapsed() < REMOTE_PROFILE_TTL => v,
+                _ => {
+                    let v = remote::profile_get(&target, &remote::ProcRunner { path_env: app.path() })?;
+                    *app.remote_profile.lock().unwrap() = Some((node.dns_name.clone(), Instant::now(), v.clone()));
+                    v
+                }
+            };
+            if let Some(o) = v.as_object_mut() {
+                o.insert("server".into(), serde_json::Value::String(node.name));
+            }
+            return Ok(v);
+        }
         if app.running() {
             if let Ok(v) = app.api().profile_get() {
                 return Ok(v);
@@ -727,17 +793,38 @@ async fn profile_get(handle: AppHandle) -> Res<serde_json::Value> {
 struct ProfileSave {
     saved: bool,
     state: serde_json::Value,
+    /// Computador onde ficou salvo, quando não é este.
+    server: Option<String>,
 }
 
 #[tauri::command]
 async fn profile_put(handle: AppHandle, base_version: i64, profile: serde_json::Value) -> Res<ProfileSave> {
     blocking(move || {
         let app = handle.state::<App>();
+        let cfg = app.cfg();
+        if let Some((node, target)) = server_target(&app, &cfg)? {
+            let body = relay_api::profile_body(base_version, &profile);
+            let (saved, state) = remote::profile_put(&target, &remote::ProcRunner { path_env: app.path() }, &body)?;
+            *app.remote_profile.lock().unwrap() = Some((node.dns_name.clone(), Instant::now(), state.clone()));
+            return Ok(ProfileSave { saved, state, server: Some(node.name) });
+        }
         if !app.running() {
-            return Err("Inicie o relay para salvar (é ele que sincroniza com o celular).".into());
+            return Err("Ligue o Dita (em Início) para salvar: é ele que leva as mudanças para o celular.".into());
         }
         let (saved, state) = app.api().profile_put(base_version, &profile)?;
-        Ok(ProfileSave { saved, state })
+        Ok(ProfileSave { saved, state, server: None })
+    })
+    .await?
+}
+
+/// Fonte do catálogo das teclas (os mesmos arquivos e SHA-256 do Android), baixada uma vez e guardada.
+/// Vai como bytes crus para a prévia carregar com FontFace.
+#[tauri::command]
+async fn key_font(handle: AppHandle, id: String) -> Res<tauri::ipc::Response> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        let bytes = fonts::load(&app.cfg_dir.join("fonts"), &id, &fonts::HttpFetch::new())?;
+        Ok(tauri::ipc::Response::new(bytes))
     })
     .await?
 }
@@ -983,6 +1070,7 @@ async fn fleet_use_local(handle: AppHandle) -> Res<()> {
         *app.config.lock().unwrap() = c;
         *app.pair.lock().unwrap() = None;
         *app.pair_remote.lock().unwrap() = None;
+        *app.remote_profile.lock().unwrap() = None;
         Ok(())
     })
     .await?
@@ -1009,7 +1097,7 @@ async fn fleet_plan(handle: AppHandle, dns: String, action: remote::Action) -> R
         let target = target_for(&app, &cfg, &node)?;
         let prefs = prefs_of(&cfg, &dns);
         let bundle = if matches!(action, remote::Action::Install { .. } | remote::Action::Update) {
-            let dir = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref()).ok_or("Não achei o relay deste app (src/server.ts).")?;
+            let dir = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref()).ok_or("Não achei o serviço do Dita deste app (src/server.ts).")?;
             let version = relay::relay_version(&dir).unwrap_or_else(|| "0.0.0".into());
             Some(remote::build_bundle(&dir, &app.scratch().join("bundles"), &version)?)
         } else {
@@ -1029,11 +1117,21 @@ async fn fleet_plan(handle: AppHandle, dns: String, action: remote::Action) -> R
         };
         let plan = remote::build_plan(&action, &ctx, &id)?;
         let mut plans = app.plans.lock().unwrap();
-        plans.retain(|_, e| e.created.elapsed() < Duration::from_secs(600));
+        plans.retain(|_, e| e.created.elapsed() < PLAN_TTL);
         plans.insert(id, PlanEntry { plan: plan.clone(), target, bundle, created: Instant::now() });
         Ok(plan)
     })
     .await?
+}
+
+/// Tira o plano da lista (só roda uma vez) e recusa o que passou de 10 minutos: o estado do outro
+/// computador pode ter mudado desde que o plano foi mostrado.
+fn take_plan(plans: &Mutex<HashMap<String, PlanEntry>>, id: &str) -> Res<PlanEntry> {
+    let entry = plans.lock().unwrap().remove(id).ok_or("Esse plano expirou. Abra de novo.")?;
+    if entry.created.elapsed() >= PLAN_TTL {
+        return Err("Esse plano expirou (passou de 10 minutos). Abra de novo para ver o estado atual.".into());
+    }
+    Ok(entry)
 }
 
 /// Roda um plano já mostrado e confirmado (pelo id; só uma vez). O progresso vai pelo canal.
@@ -1041,7 +1139,7 @@ async fn fleet_plan(handle: AppHandle, dns: String, action: remote::Action) -> R
 async fn fleet_run(handle: AppHandle, plan_id: String, on_event: Channel<remote::Event>) -> Res<remote::Outcome> {
     blocking(move || {
         let app = handle.state::<App>();
-        let entry = app.plans.lock().unwrap().remove(&plan_id).ok_or("Esse plano expirou. Abra de novo.")?;
+        let entry = take_plan(&app.plans, &plan_id)?;
         let bundle = entry.bundle.as_ref().map(remote::bundle_bytes).transpose()?;
         let script = remote::script_text(entry.target.platform);
         let runner = remote::ProcRunner { path_env: app.path() };
@@ -1081,6 +1179,7 @@ async fn fleet_run(handle: AppHandle, plan_id: String, on_event: Channel<remote:
                     c.fleet.server_node = dns.clone();
                     *app.pair.lock().unwrap() = None;
                     *app.pair_remote.lock().unwrap() = None;
+                    *app.remote_profile.lock().unwrap() = None;
                 }
                 remote::Action::Linger => {
                     if let Some(l) = r.get("linger").and_then(|v| v.as_str()) {
@@ -1141,7 +1240,17 @@ fn show_main(handle: &AppHandle) {
     }
 }
 
-/// A cada segundo: pedidos de pareamento novos trazem a janela para frente; atualiza a bandeja.
+/// Textos da bandeja: (situação, botão, dica do ícone).
+pub fn tray_texts(running: bool) -> (&'static str, &'static str, &'static str) {
+    if running {
+        ("Dita: pronto para o celular", "Desligar o Dita", "Dita: pronto para o celular")
+    } else {
+        ("Dita: desligado", "Ligar o Dita", "Dita: desligado")
+    }
+}
+
+/// A cada segundo: pedidos de pareamento novos (daqui ou do computador que atende o celular) trazem a
+/// janela para frente; atualiza a bandeja.
 fn spawn_watcher(handle: AppHandle, tray_status: MenuItem<tauri::Wry>, tray_toggle: MenuItem<tauri::Wry>) {
     std::thread::spawn(move || {
         let mut last_running = None;
@@ -1151,17 +1260,15 @@ fn spawn_watcher(handle: AppHandle, tray_status: MenuItem<tauri::Wry>, tray_togg
             let running = app.running();
             if last_running != Some(running) {
                 last_running = Some(running);
-                let _ = tray_status.set_text(if running { "Relay: rodando" } else { "Relay: parado" });
-                let _ = tray_toggle.set_text(if running { "Parar relay" } else { "Iniciar relay" });
+                let (status, toggle, tip) = tray_texts(running);
+                let _ = tray_status.set_text(status);
+                let _ = tray_toggle.set_text(toggle);
                 if let Some(t) = handle.tray_by_id("main") {
-                    let _ = t.set_tooltip(Some(if running { "Dita Desktop: relay rodando" } else { "Dita Desktop: relay parado" }));
+                    let _ = t.set_tooltip(Some(tip));
                 }
                 let _ = handle.emit("relay-state", running);
             }
-            if !running {
-                continue;
-            }
-            let Ok(list) = app.api().pending() else { continue };
+            let Ok(list) = pending_requests(&app) else { continue };
             let ids: Vec<String> = list.iter().map(|r| r.request_id.clone()).collect();
             let fresh = {
                 let mut seen = app.seen_requests.lock().unwrap();
@@ -1181,14 +1288,15 @@ fn spawn_watcher(handle: AppHandle, tray_status: MenuItem<tauri::Wry>, tray_togg
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<(MenuItem<tauri::Wry>, MenuItem<tauri::Wry>)> {
-    let status = MenuItem::with_id(app, "status", "Relay: parado", false, None::<&str>)?;
-    let open = MenuItem::with_id(app, "open", "Abrir Dita Desktop", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Iniciar relay", true, None::<&str>)?;
+    let (status_text, toggle_text, _) = tray_texts(false);
+    let status = MenuItem::with_id(app, "status", status_text, false, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Abrir o Dita", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", toggle_text, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&status, &sep, &open, &toggle, &quit])?;
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("Dita Desktop")
+        .tooltip(tray_texts(false).2)
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -1240,6 +1348,8 @@ pub fn run() {
                 plans: Mutex::new(HashMap::new()),
                 pair_remote: Mutex::new(None),
                 remote_requests: Mutex::new((None, vec![])),
+                remote_fetch: Mutex::new(()),
+                remote_profile: Mutex::new(None),
             });
             let (status, toggle) = setup_tray(app)?;
             let handle = app.handle().clone();
@@ -1299,6 +1409,7 @@ pub fn run() {
             fleet_android_qr,
             fleet_plan,
             fleet_run,
+            key_font,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Dita Desktop");
@@ -1325,6 +1436,34 @@ mod tests {
         assert!(parse_iso_secs("ontem").is_none());
         assert!(expired("2000-01-01T00:00:00Z"));
         assert!(!expired("2099-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn plano_vencido_nao_roda() {
+        let t = remote::Target::new("h.tail0000.ts.net", "p", remote::Platform::Linux, remote::Transport::Ssh, "ssh").unwrap();
+        let ctx = remote::PlanCtx { node_id: "n", node_name: "h", target: &t, relay_port: 3140, https_port: 8460, server_name: "h", bundle: None, inspect: None };
+        let plan = remote::build_plan(&remote::Action::Restart, &ctx, "p1").unwrap();
+        let plans = Mutex::new(HashMap::new());
+        let entry = |created| PlanEntry { plan: plan.clone(), target: t.clone(), bundle: None, created };
+        plans.lock().unwrap().insert("novo".to_string(), entry(Instant::now()));
+        assert!(take_plan(&plans, "novo").is_ok());
+        assert!(take_plan(&plans, "novo").is_err(), "só roda uma vez");
+        if let Some(old) = Instant::now().checked_sub(PLAN_TTL + Duration::from_secs(1)) {
+            plans.lock().unwrap().insert("velho".to_string(), entry(old));
+            assert!(take_plan(&plans, "velho").err().unwrap().contains("10 minutos"));
+            assert!(plans.lock().unwrap().is_empty(), "e sai da lista");
+        }
+    }
+
+    #[test]
+    fn bandeja_em_linguagem_simples() {
+        for running in [true, false] {
+            let (a, b, c) = tray_texts(running);
+            for s in [a, b, c] {
+                assert!(!s.to_lowercase().contains("relay"), "{s}");
+            }
+        }
+        assert_eq!(tray_texts(true).1, "Desligar o Dita");
     }
 
     #[test]

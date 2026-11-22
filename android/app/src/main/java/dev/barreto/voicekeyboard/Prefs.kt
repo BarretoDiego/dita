@@ -2,6 +2,7 @@ package dev.barreto.voicekeyboard
 
 import android.content.Context
 import androidx.core.content.edit
+import androidx.compose.ui.graphics.toArgb
 
 enum class ProviderId(val wire: String, val short: String, val title: String) {
     // Nome curto nos chips; o que cada um usa aparece nas configurações.
@@ -17,6 +18,11 @@ enum class ProviderId(val wire: String, val short: String, val title: String) {
 
 data class AppSettings(
     val relayUrl: String = BuildConfig.RELAY_URL,
+    /** Endereços reserva do pareamento (um por linha), tentados se o principal não responder. */
+    val relayFallbacks: String = "",
+    /** SHA-256 do certificado da rede local (pareamento com o Dita Desktop). */
+    val pinFp: String = "",
+    val pairedName: String = "",
     val token: String = BuildConfig.RELAY_TOKEN,
     val defaultProvider: ProviderId = ProviderId.CHATGPT,
     val language: String = "pt-BR",
@@ -33,9 +39,43 @@ data class AppSettings(
     val toggleRight: Boolean = true,
     val kbSize: KbSize = KbSize.NORMAL,
     val numberRow: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val accentColor: Long = 0xFFFFB224,
+    val baseColor: Long = 0xFF14213D,
+    /** 0 = teclas na cor alternativa. */
+    val keyColor: Long = 0,
+    val finish: Finish = Finish.FLAT,
+    /** Luz dos acabamentos brilhantes: segue o movimento do aparelho ou fica fixa em [lightAngle]. */
+    val lightMotion: Boolean = false,
+    /** Graus, horário a partir do topo (315 = luz vindo de cima à esquerda). */
+    val lightAngle: Int = 315,
+    /** Temas salvos pelo usuário (JSON). */
+    val customThemes: String = "[]",
     /** Muda quando o usuário apaga o que o teclado aprendeu. */
     val learnedResetAt: Long = 0L,
 ) {
+    val allUrls: List<String> get() = (listOf(relayUrl) + relayFallbacks.lines()).map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+
+    val appearance: Appearance
+        get() = Appearance(themeMode, androidx.compose.ui.graphics.Color(accentColor), androidx.compose.ui.graphics.Color(baseColor), finish, if (keyColor == 0L) null else androidx.compose.ui.graphics.Color(keyColor))
+
+    fun withAppearance(a: Appearance) = copy(
+        themeMode = a.mode,
+        accentColor = colorLong(a.accentColor),
+        baseColor = colorLong(a.baseColor),
+        keyColor = a.keyColor?.let(::colorLong) ?: 0L,
+        finish = a.finish,
+    )
+
+    val customPresets: List<ThemePreset>
+        get() = runCatching {
+            val arr = org.json.JSONArray(customThemes)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.getJSONObject(i)
+                Appearance.fromCode(o.getString("code"))?.let { (name, look) -> ThemePreset(o.getString("id"), name, "Seu tema", look, author = "Você", custom = true) }
+            }
+        }.getOrDefault(emptyList())
+
     val startMode: KbMode get() = when (openIn) {
         OpenIn.KEYS -> KbMode.KEYS
         OpenIn.VOICE -> KbMode.VOICE
@@ -67,6 +107,8 @@ data class AppSettings(
 
 const val LEARNED_FILE = "learned.tsv"
 
+fun colorLong(c: androidx.compose.ui.graphics.Color): Long = (c.toArgb().toLong() and 0xFFFFFFFFL)
+
 /** Quantas palavras o teclado já aprendeu (linhas do arquivo). */
 fun learnedWordCount(filesDir: java.io.File): Int =
     java.io.File(filesDir, LEARNED_FILE).takeIf { it.exists() }?.readLines()?.count { it.isNotBlank() } ?: 0
@@ -88,6 +130,9 @@ class Prefs(context: Context) {
         return AppSettings(
             // Vazio = usa o que veio embutido no build.
             relayUrl = sp.getString("url", null)?.takeIf { it.isNotBlank() } ?: d.relayUrl,
+            relayFallbacks = sp.getString("urlFallbacks", "") ?: "",
+            pinFp = sp.getString("pinFp", "") ?: "",
+            pairedName = sp.getString("pairedName", "") ?: "",
             token = sp.getString("token", null)?.takeIf { it.isNotBlank() } ?: d.token,
             defaultProvider = ProviderId.fromWire(sp.getString("default", null)) ?: d.defaultProvider,
             language = sp.getString("language", d.language) ?: d.language,
@@ -102,6 +147,14 @@ class Prefs(context: Context) {
             toggleRight = sp.getBoolean("toggleRight", d.toggleRight),
             kbSize = runCatching { KbSize.valueOf(sp.getString("kbSize", null)!!) }.getOrDefault(d.kbSize),
             numberRow = sp.getBoolean("numberRow", d.numberRow),
+            themeMode = runCatching { ThemeMode.valueOf(sp.getString("themeMode", null)!!) }.getOrDefault(d.themeMode),
+            accentColor = sp.getLong("accentColor", d.accentColor),
+            baseColor = sp.getLong("baseColor", d.baseColor),
+            keyColor = sp.getLong("keyColor", d.keyColor),
+            customThemes = sp.getString("customThemes", d.customThemes) ?: d.customThemes,
+            finish = runCatching { Finish.valueOf(sp.getString("finish", null)!!) }.getOrDefault(d.finish),
+            lightMotion = sp.getBoolean("lightMotion", d.lightMotion),
+            lightAngle = sp.getInt("lightAngle", d.lightAngle),
             learnedResetAt = sp.getLong("learnedResetAt", 0L),
         )
     }
@@ -131,6 +184,9 @@ class Prefs(context: Context) {
     fun save(s: AppSettings) {
         sp.edit {
             putString("url", s.relayUrl.trim().trimEnd('/'))
+            putString("urlFallbacks", s.relayFallbacks)
+            putString("pinFp", s.pinFp)
+            putString("pairedName", s.pairedName)
             putString("token", s.token.trim())
             putString("default", s.defaultProvider.wire)
             putString("language", s.language.trim().ifBlank { "pt-BR" })
@@ -144,6 +200,14 @@ class Prefs(context: Context) {
             putBoolean("toggleRight", s.toggleRight)
             putString("kbSize", s.kbSize.name)
             putBoolean("numberRow", s.numberRow)
+            putString("themeMode", s.themeMode.name)
+            putLong("accentColor", s.accentColor)
+            putLong("baseColor", s.baseColor)
+            putLong("keyColor", s.keyColor)
+            putString("customThemes", s.customThemes)
+            putString("finish", s.finish.name)
+            putBoolean("lightMotion", s.lightMotion)
+            putInt("lightAngle", s.lightAngle)
         }
     }
 }

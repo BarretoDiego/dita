@@ -1,0 +1,222 @@
+{
+  "version": 1,
+  "about": "Temas prontos do Dita. Fonte única para o app Android e o Dita Desktop (um teste do Android confere a paridade). Nomes originais; pacotes licenciados entram com author/license próprios.",
+  "finishes": [
+    "FLAT",
+    "LEATHER",
+    "LEATHER_GLOSS",
+    "FABRIC",
+    "MATTE",
+    "ACRYLIC",
+    "METAL_BRUSHED",
+    "METAL_POLISHED",
+    "METAL_MATTE",
+    "GLASS_FROSTED",
+    "GLASS"
+  ],
+  "presets": [
+    {
+      "id": "tinta",
+      "name": "Tinta",
+      "mood": "O visual do Dita: azul-marinho e âmbar",
+      "mode": "SYSTEM",
+      "accent": "#FFB224",
+      "base": "#14213D",
+      "finish": "FLAT",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "neon86",
+      "name": "Néon 86",
+      "mood": "Noite de cidade costeira, rosa e roxo de letreiro",
+      "mode": "DARK",
+      "accent": "#FF3EA5",
+      "base": "#22103F",
+      "finish": "GLASS",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "faixa",
+      "name": "Faixa Amarela",
+      "mood": "Amarelo e preto de agasalho de luta, com um respingo vermelho",
+      "mode": "DARK",
+      "accent": "#E11D2E",
+      "base": "#0E0E0E",
+      "key": "#F5C518",
+      "finish": "MATTE",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "nevasca",
+      "name": "Nevasca",
+      "mood": "Cabana na montanha: couro escuro e luz gelada",
+      "mode": "DARK",
+      "accent": "#CFE3EE",
+      "base": "#3A271B",
+      "finish": "LEATHER",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "pulp",
+      "name": "Pulp",
+      "mood": "Lanchonete dos anos 70: creme, laranja queimado e tecido",
+      "mode": "LIGHT",
+      "accent": "#C4572A",
+      "base": "#B98A5A",
+      "key": "#F3E6CC",
+      "finish": "FABRIC",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "aluminio",
+      "name": "Alumínio",
+      "mood": "Minimalista, prata fosco e azul de sistema",
+      "mode": "LIGHT",
+      "accent": "#0A84FF",
+      "base": "#C9CED6",
+      "finish": "MATTE",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "galaxia",
+      "name": "Galáxia",
+      "mood": "Vidro azul profundo e brilho frio",
+      "mode": "DARK",
+      "accent": "#4C8DFF",
+      "base": "#0B1A3A",
+      "finish": "GLASS",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "obsidiana",
+      "name": "Obsidiana",
+      "mood": "Acrílico preto polido com laranja vivo",
+      "mode": "DARK",
+      "accent": "#FF5A1F",
+      "base": "#111114",
+      "finish": "ACRYLIC",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "caramelo",
+      "name": "Caramelo",
+      "mood": "Couro caramelo com costura clara",
+      "mode": "DARK",
+      "accent": "#FFB224",
+      "base": "#7A4A24",
+      "finish": "LEATHER",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "linho",
+      "name": "Linho",
+      "mood": "Tecido cru e verde-musgo, claro e calmo",
+      "mode": "LIGHT",
+      "accent": "#2F6B4F",
+      "base": "#CDBFA3",
+      "finish": "FABRIC",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "titanio",
+      "name": "Titânio",
+      "mood": "Metal escovado cinza com laranja de sinalização",
+      "mode": "DARK",
+      "accent": "#FF7A1A",
+      "base": "#6E737B",
+      "finish": "METAL_BRUSHED",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "cromo",
+      "name": "Cromo",
+      "mood": "Metal polido de espelho e ciano elétrico",
+      "mode": "DARK",
+      "accent": "#38D6FF",
+      "base": "#2B3038",
+      "finish": "METAL_POLISHED",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "anodizado",
+      "name": "Anodizado",
+      "mood": "Alumínio azul fosco com amarelo",
+      "mode": "DARK",
+      "accent": "#FFD166",
+      "base": "#1F4E8C",
+      "finish": "METAL_MATTE",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "verniz",
+      "name": "Verniz",
+      "mood": "Couro preto envernizado com vermelho",
+      "mode": "DARK",
+      "accent": "#D7263D",
+      "base": "#161616",
+      "finish": "LEATHER_GLOSS",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "gelo",
+      "name": "Gelo",
+      "mood": "Vidro jateado azul-claro",
+      "mode": "LIGHT",
+      "accent": "#1E6FD9",
+      "base": "#A9C7DC",
+      "finish": "GLASS_FROSTED",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "grafite",
+      "name": "Grafite fosco",
+      "mood": "Plástico preto fosco e verde-limão",
+      "mode": "DARK",
+      "accent": "#A3E635",
+      "base": "#1C1D20",
+      "finish": "MATTE",
+      "author": "Dita",
+      "license": "Original"
+    },
+    {
+      "id": "doce",
+      "name": "Doce",
+      "mood": "Plástico brilhante rosa-claro e roxo",
+      "mode": "LIGHT",
+      "accent": "#7C3AED",
+      "base": "#E9A6C1",
+      "finish": "ACRYLIC",
+      "author": "Dita",
+      "license": "Original",
+      "key": "#F6C6D8"
+    }
+  ],
+  "finishLabels": {
+    "FLAT": "Liso",
+    "LEATHER": "Couro fosco",
+    "LEATHER_GLOSS": "Couro envernizado",
+    "FABRIC": "Tecido",
+    "MATTE": "Plástico fosco",
+    "ACRYLIC": "Plástico brilhante",
+    "METAL_BRUSHED": "Metal escovado",
+    "METAL_POLISHED": "Metal polido",
+    "METAL_MATTE": "Metal fosco",
+    "GLASS_FROSTED": "Vidro jateado",
+    "GLASS": "Vidro"
+  }
+}

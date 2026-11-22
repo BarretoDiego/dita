@@ -1,8 +1,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { hostname } from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { RelayError, isProviderId } from './types.ts';
 import type { VoiceCore } from './index.ts';
 import { makeSticker } from './sticker.ts';
+import { Pairing, RateLimiter } from './pairing.ts';
+import { PROFILE_MAX_BYTES, ProfileConflict } from './profile.ts';
+import type { ProfileStore } from './profile.ts';
 
 export interface HttpHandlerOptions {
   /** Token exigido em `Authorization: Bearer <token>`. */
@@ -14,14 +18,65 @@ export interface HttpHandlerOptions {
   ffmpegBin?: string;
   /** Prefixo das rotas, útil ao montar como plugin (ex.: "/voice"). */
   basePath?: string;
+  /** Identidade devolvida em GET /v1/pair (o celular confirma o pareamento por ela). */
+  pair?: { name: string; version: string };
+  /**
+   * Pareamento v2 (QR com segredo de uso único + aprovação no desktop) e tokens por aparelho.
+   * Sem isso, só o token mestre vale e as rotas de claim/admin não existem.
+   */
+  pairing?: Pairing;
+  /** Limites por IP das rotas sem Bearer (claim e polling). */
+  /** Perfil do teclado (tema e preferências) sincronizado entre celular e desktop. */
+  profile?: ProfileStore;
+  claimRateLimit?: { max: number; windowMs: number };
+  pollRateLimit?: { max: number; windowMs: number };
 }
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
-export const tokenMatches = (expected: string, header: string | undefined): boolean => {
+export const bearerOf = (header: string | undefined): string | null => {
   const m = /^Bearer\s+(.+)$/i.exec(header ?? '');
-  if (!m || !expected) return false;
-  return timingSafeEqual(digest(m[1]!.trim()), digest(expected));
+  return m ? m[1]!.trim() : null;
+};
+
+export const tokenMatches = (expected: string, header: string | undefined): boolean => {
+  const got = bearerOf(header);
+  if (got === null || !expected) return false;
+  return timingSafeEqual(digest(got), digest(expected));
+};
+
+const isLoopback = (addr: string | undefined) => !!addr && (addr === '::1' || addr.startsWith('127.') || addr.startsWith('::ffff:127.'));
+
+/** Pedido feito no próprio computador (não repassado por tailscale serve/proxy). */
+export const isLocalRequest = (req: IncomingMessage): boolean =>
+  isLoopback(req.socket.remoteAddress) &&
+  !('encrypted' in req.socket && (req.socket as { encrypted?: boolean }).encrypted) &&
+  !req.headers['x-forwarded-for'] && !req.headers['forwarded'] && !req.headers['tailscale-user-login'];
+
+/** IP do cliente para o limite de taxa (atrás do tailscale serve, o primeiro X-Forwarded-For). */
+export const clientIp = (req: IncomingMessage): string => {
+  const remote = req.socket.remoteAddress ?? '?';
+  const xff = req.headers['x-forwarded-for'];
+  if (isLoopback(remote) && xff) return String(Array.isArray(xff) ? xff[0] : xff).split(',')[0]!.trim();
+  return remote;
+};
+
+const readJson = async (req: IncomingMessage, limit = 4096): Promise<Record<string, unknown>> => {
+  const raw = await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size <= limit) chunks.push(c);
+    });
+    req.on('end', () => (size > limit ? reject(new RelayError('body_too_large', `Corpo maior que ${Math.round(limit / 1024)} KB`, 413)) : resolve(Buffer.concat(chunks))));
+    req.on('error', reject);
+  });
+  try {
+    const v = JSON.parse(raw.toString('utf8')) as unknown;
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+  } catch { /* cai no erro abaixo */ }
+  throw new RelayError('invalid_json', 'Corpo deve ser um objeto JSON', 400);
 };
 
 const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -70,6 +125,9 @@ export const decodeDictionaryHeader = (value: string | string[] | undefined): st
  * Handler HTTP no formato (req, res) do node:http. Rotas:
  *  GET  {base}/healthz
  *  GET  {base}/v1/providers
+ *  GET  {base}/v1/pair      → { name, version, providers }
+ *  POST {base}/v1/pair/claim, GET {base}/v1/pair/claim/<id>?secret=   (sem Bearer; pareamento v2)
+ *  /v1/admin/...  (só local + token mestre: segredo do QR, aprovar/recusar, aparelhos)
  *  POST {base}/v1/transcribe?provider=chatgpt&language=pt-BR&postprocess=1   (corpo: áudio, ex. audio/wav)
  *  POST {base}/v1/sticker?start=0&duration=5   (corpo: imagem ou vídeo curto; resposta: image/webp 512x512)
  * Retorna false quando a rota não é dele (para compor com outros handlers).
@@ -78,6 +136,16 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
   const base = (opts.basePath ?? '').replace(/\/$/, '');
   const limit = opts.maxAudioBytes ?? 25 * 1024 * 1024;
   const stickerLimit = opts.maxStickerBytes ?? 25 * 1024 * 1024;
+  const pair = opts.pair ?? { name: hostname(), version: '0.0.0' };
+  const pairing = opts.pairing;
+  const claimLimit = new RateLimiter(opts.claimRateLimit?.max ?? 10, opts.claimRateLimit?.windowMs ?? 60_000);
+  const pollLimit = new RateLimiter(opts.pollRateLimit?.max ?? 90, opts.pollRateLimit?.windowMs ?? 60_000);
+  const isMaster = (req: IncomingMessage) => tokenMatches(opts.token, req.headers.authorization);
+  const authorized = (req: IncomingMessage) => {
+    if (isMaster(req)) return true;
+    const t = bearerOf(req.headers.authorization);
+    return !!t && !!pairing?.matchesDevice(t);
+  };
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? '/', 'http://relay.local');
     if (!url.pathname.startsWith(`${base}/`)) return false;
@@ -87,13 +155,79 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         send(res, 200, { ok: true });
         return true;
       }
-      if (path !== '/v1/providers' && path !== '/v1/transcribe' && path !== '/v1/sticker') return false;
-      if (!tokenMatches(opts.token, req.headers.authorization)) {
+      if (pairing && path === '/v1/pair/claim') {
+        if (req.method !== 'POST') { send(res, 405, { error: 'method_not_allowed' }); return true; }
+        if (!claimLimit.allow(clientIp(req))) throw new RelayError('rate_limited', 'Muitas tentativas; espere um minuto', 429);
+        const body = await readJson(req);
+        send(res, 202, pairing.claim({ secret: body.secret, device: body.device, nonce: body.nonce }));
+        return true;
+      }
+      const claimMatch = /^\/v1\/pair\/claim\/([0-9a-f]{32})$/.exec(path);
+      if (pairing && claimMatch) {
+        if (req.method !== 'GET') { send(res, 405, { error: 'method_not_allowed' }); return true; }
+        if (!pollLimit.allow(clientIp(req))) throw new RelayError('rate_limited', 'Muitas consultas; espere um minuto', 429);
+        const r = pairing.poll(claimMatch[1]!, url.searchParams.get('secret') ?? '');
+        send(res, 200, r.status === 'approved' && r.token ? { status: r.status, token: r.token, name: pair.name } : { status: r.status });
+        return true;
+      }
+      if (pairing && path.startsWith('/v1/admin/')) {
+        // só o desktop, no próprio computador, com o token mestre
+        if (!isLocalRequest(req) || !isMaster(req)) { send(res, 403, { error: 'forbidden', message: 'Só o app do computador' }); return true; }
+        const reqMatch = /^\/v1\/admin\/pair\/requests\/([0-9a-f]{32})\/(approve|deny)$/.exec(path);
+        const devMatch = /^\/v1\/admin\/devices\/([0-9a-f]{16})$/.exec(path);
+        if (path === '/v1/admin/pair/secret' && req.method === 'POST') { send(res, 200, pairing.createSecret()); return true; }
+        if (path === '/v1/admin/pair/requests' && req.method === 'GET') { send(res, 200, { requests: pairing.pending() }); return true; }
+        if (reqMatch && req.method === 'POST') {
+          if (reqMatch[2] === 'approve') send(res, 200, { device: pairing.approve(reqMatch[1]!) });
+          else { pairing.deny(reqMatch[1]!); send(res, 200, { ok: true }); }
+          return true;
+        }
+        if (path === '/v1/admin/devices' && req.method === 'GET') { send(res, 200, { devices: pairing.devices() }); return true; }
+        if (devMatch && req.method === 'DELETE') {
+          if (!pairing.revoke(devMatch[1]!)) throw new RelayError('unknown_device', 'Aparelho não encontrado', 404);
+          send(res, 200, { ok: true });
+          return true;
+        }
+        send(res, 404, { error: 'not_found' });
+        return true;
+      }
+      if (!['/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events'].includes(path)) return false;
+      if (!opts.profile && path.startsWith('/v1/profile')) return false;
+      if (!authorized(req)) {
         send(res, 401, { error: 'unauthorized', message: 'Token inválido' });
         return true;
       }
       if (path === '/v1/providers' && req.method === 'GET') {
         send(res, 200, { providers: await core.providers() });
+        return true;
+      }
+      if (opts.profile && path === '/v1/profile') {
+        if (req.method === 'GET') { send(res, 200, opts.profile.get()); return true; }
+        if (req.method === 'PUT') {
+          const len = Number(req.headers['content-length'] ?? 0);
+          if (len > PROFILE_MAX_BYTES) throw new RelayError('body_too_large', 'Perfil maior que 256 KB', 413);
+          const body = await readJson(req, PROFILE_MAX_BYTES);
+          try {
+            send(res, 200, opts.profile.put(body));
+          } catch (e) {
+            if (e instanceof ProfileConflict) { send(res, 409, { error: e.code, message: e.message, ...e.current }); return true; }
+            throw e;
+          }
+          return true;
+        }
+      }
+      if (opts.profile && path === '/v1/profile/events' && req.method === 'GET') {
+        // SSE: o estado atual na conexão e cada versão nova depois
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+        const push = (st: unknown) => res.write(`event: profile\ndata: ${JSON.stringify(st)}\n\n`);
+        push(opts.profile.get());
+        const off = opts.profile.subscribe(push);
+        const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+        res.on('close', () => { off(); clearInterval(ping); });
+        return true;
+      }
+      if (path === '/v1/pair' && req.method === 'GET') {
+        send(res, 200, { name: pair.name, version: pair.version, providers: await core.providers() });
         return true;
       }
       if (path === '/v1/transcribe' && req.method === 'POST') {

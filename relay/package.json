@@ -1,6 +1,6 @@
 {
   "name": "voice-relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Relay de transcrição que usa assinaturas (ChatGPT/Codex, Claude Code, Gemini AI Studio, modelo local).",
   "type": "module",

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gerado por scripts/gen_theme_icons.py: tema Néon 86. Escala 0,92 dentro da zona segura. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.92" android:scaleY="0.92" android:translateX="1.5">
+        <path android:fillColor="#FFFF3EA5" android:pathData="M34,36a4,4 0 0 1 4,-4a4,4 0 0 1 4,4v36a4,4 0 0 1 -4,4a4,4 0 0 1 -4,-4z" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round" android:pathData="M48.1,42.52A13,13 0 0 1 48.1,65.48" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round" android:pathData="M51.77,32.07A24,24 0 0 1 51.77,75.93" />
+    </group>
+</vector>

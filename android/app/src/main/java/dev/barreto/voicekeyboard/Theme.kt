@@ -9,11 +9,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
 
 /*
  * Identidade do Dita: "tinta e sinal".
@@ -111,6 +114,14 @@ data class KeyColors(
     val label: Color,
     val hint: Color,
     val trail: Color,
+    /** Borda de baixo das teclas (dá profundidade; some quando a tecla afunda). */
+    val edge: Color,
+    val specialEdge: Color,
+    /** Brilho no topo da face da tecla (só no escuro). */
+    val sheen: Float,
+    /** Texto e ícones sobre o fundo (barra de sugestões, abas), que pode ter cor diferente das teclas. */
+    val onBoard: Color = label,
+    val onBoardHint: Color = hint,
 )
 
 private val LightKeys = KeyColors(
@@ -121,6 +132,9 @@ private val LightKeys = KeyColors(
     label = Color(0xFF101B33),
     hint = Color(0xFF7B859C),
     trail = Brand.SignalDeep,
+    edge = Color(0xFFB9C1D0),
+    specialEdge = Color(0xFFA9B2C3),
+    sheen = 0f,
 )
 
 private val DarkKeys = KeyColors(
@@ -131,14 +145,90 @@ private val DarkKeys = KeyColors(
     label = Color(0xFFE6EAF5),
     hint = Color(0xFF8792AC),
     trail = Color(0xFFFFB938),
+    edge = Color(0xFF080D1A),
+    specialEdge = Color(0xFF070B16),
+    sheen = 0.045f,
 )
 
 val LocalKeyColors = staticCompositionLocalOf { LightKeys }
 
+/**
+ * Raios de canto do app inteiro. Regra: um elemento colado no canto de outro usa
+ * raio interno = raio externo − margem (cantos concêntricos).
+ */
+object Radii {
+    val key = 9.dp
+    val keyCompact = 8.dp
+    val control = 12.dp
+    val field = 16.dp
+    val tile = 14.dp
+    val card = 24.dp
+    val panel = 28.dp
+}
+
+/** O app de configurações com as cores do tema escolhido (mesmo fundo e destaque do teclado). */
+private fun appScheme(base: androidx.compose.material3.ColorScheme, a: Appearance, k: KeyColors, dark: Boolean): androidx.compose.material3.ColorScheme {
+    fun on(c: Color) = if (c.luminance() > 0.45f) Color(0xFF101B33) else Color(0xFFE9EDF6)
+    val bg = if (dark) lerp(Color.Black, a.baseColor, 0.62f) else lerp(Color.White, a.baseColor, 0.07f)
+    val card = if (dark) lerp(bg, a.baseColor, 0.55f).let { lerp(it, Color.White, 0.04f) } else lerp(Color.White, a.baseColor, 0.015f)
+    val text = on(bg)
+    val ready = if (dark) lerp(bg, a.baseColor, 0.9f).let { lerp(it, Color.White, 0.10f) } else a.baseColor
+    return base.copy(
+        primary = a.accentColor,
+        onPrimary = a.onAccent,
+        primaryContainer = lerp(card, a.accentColor, if (dark) 0.30f else 0.24f),
+        onPrimaryContainer = lerp(on(card), a.accentColor, 0.30f),
+        secondary = ready,
+        onSecondary = on(ready),
+        secondaryContainer = lerp(card, text, 0.10f),
+        onSecondaryContainer = text,
+        background = bg,
+        onBackground = text,
+        surface = bg,
+        onSurface = text,
+        onSurfaceVariant = lerp(text, bg, 0.32f),
+        surfaceContainerLowest = card,
+        surfaceContainerLow = lerp(card, bg, 0.5f),
+        surfaceContainer = lerp(card, text, 0.05f),
+        surfaceContainerHigh = lerp(card, text, 0.09f),
+        surfaceContainerHighest = lerp(card, text, 0.14f),
+        outline = lerp(text, bg, 0.55f),
+        outlineVariant = lerp(text, bg, 0.82f),
+    )
+}
+
+/** Visual do teclado em uso (material e se está no escuro), para teclas e fundo. */
+val LocalAppearance = staticCompositionLocalOf { Appearance.DEFAULT }
+val LocalDark = staticCompositionLocalOf { false }
+
+/**
+ * Tema do app e do teclado. [mode] vem das configurações (sistema, claro, escuro).
+ * Com [appearance], o teclado usa a cor principal e a alternativa escolhidas.
+ */
 @Composable
-fun VoiceTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    androidx.compose.runtime.CompositionLocalProvider(LocalKeyColors provides if (dark) DarkKeys else LightKeys) {
-        MaterialTheme(colorScheme = if (dark) Dark else Light, typography = AppType, content = content)
+fun VoiceTheme(mode: ThemeMode = ThemeMode.SYSTEM, appearance: Appearance? = null, forApp: Boolean = false, content: @Composable () -> Unit) {
+    val dark = when (mode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val baseScheme = if (dark) Dark else Light
+    val keys = appearance?.keyColors(dark) ?: if (dark) DarkKeys else LightKeys
+    val scheme = if (appearance != null && forApp) appScheme(baseScheme, appearance, keys, dark) else if (appearance == null) baseScheme else baseScheme.copy(
+        primary = appearance.accentColor,
+        onPrimary = appearance.onAccent,
+        primaryContainer = androidx.compose.ui.graphics.lerp(keys.key, appearance.accentColor, if (dark) 0.28f else 0.22f),
+        onPrimaryContainer = androidx.compose.ui.graphics.lerp(keys.label, appearance.accentColor, 0.35f),
+        // Chip escolhido: "negativo" da tecla.
+        secondary = keys.onBoard,
+        onSecondary = keys.board,
+        secondaryContainer = androidx.compose.ui.graphics.lerp(keys.board, keys.onBoard, 0.16f),
+    )
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalKeyColors provides keys,
+        LocalAppearance provides (appearance ?: Appearance.DEFAULT),
+        LocalDark provides dark,
+    ) {
+        MaterialTheme(colorScheme = scheme, typography = AppType, content = content)
     }
 }

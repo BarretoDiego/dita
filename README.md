@@ -9,6 +9,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
   grava WAV 16 kHz               credenciais ficam aqui      áudio em memória, nada em disco
 ```
 
+- `desktop/`: Dita Desktop (Tauri), roda o relay no seu computador e pareia o celular por QR.
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
 - `dist/dita-0.3.1.apk`: APK assinado, já configurado (URL e token do relay embutidos).
@@ -75,11 +76,13 @@ ssh homelab 'sed -i "s/^GEMINI_API_KEY=.*/GEMINI_API_KEY=SUA_CHAVE/" ~/.config/v
 ssh homelab 'cd ~/.local/share/voice-relay/app && set -a && . ~/.config/voice-relay/env && set +a && node scripts/smoke.ts /caminho/audio.wav'
 ```
 
-Variáveis em `env`: `VOICE_RELAY_TOKEN`, `VOICE_RELAY_PORT`, `VOICE_CODEX_HOME` (padrão `~/.codex`; o shell do homelab usa `~/.codex-profiles/work`, mesma conta), `VOICE_CLAUDE_CONFIG_DIR`, `LOCAL_MODEL_PATH`, `VOICE_DEFAULT_LANGUAGE`, `VOICE_DICTIONARY`, `VOICE_POSTPROCESS` (`off` desliga no servidor), `VOICE_POSTPROCESS_MODEL`, `VOICE_DISABLED_PROVIDERS`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `VOICE_FFMPEG_BIN` (ffmpeg das figurinhas; precisa de `libwebp`).
+Variáveis em `env`: `VOICE_RELAY_TOKEN`, `VOICE_RELAY_PORT`, `VOICE_CODEX_HOME` (padrão `~/.codex`; o shell do homelab usa `~/.codex-profiles/work`, mesma conta), `VOICE_CLAUDE_CONFIG_DIR`, `LOCAL_MODEL_PATH`, `VOICE_DEFAULT_LANGUAGE`, `VOICE_DICTIONARY`, `VOICE_POSTPROCESS` (`off` desliga no servidor), `VOICE_POSTPROCESS_MODEL`, `VOICE_DISABLED_PROVIDERS`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `VOICE_FFMPEG_BIN` (ffmpeg das figurinhas; precisa de `libwebp`), `VOICE_RELAY_NAME` (nome em `/v1/pair`), `VOICE_RELAY_DEVICES_FILE` (aparelhos pareados, só hashes), `VOICE_RELAY_PROFILE_FILE` (perfil do teclado), `VOICE_RELAY_TLS_CERT`/`VOICE_RELAY_TLS_KEY`/`VOICE_RELAY_TLS_PORT`/`VOICE_RELAY_TLS_HOST` (HTTPS na rede local, padrão `0.0.0.0:3141`; o HTTP continua em `127.0.0.1`).
 
 ### API
 - `GET /healthz`
 - `GET /v1/providers` → estado de cada provider (com `Authorization: Bearer <token>`)
+- `GET /v1/pair` → `{ name, version, providers }` (Bearer; confirma o pareamento). `POST /v1/pair/claim` e `GET /v1/pair/claim/<id>?secret=` são o pareamento por QR, sem Bearer e com limite por IP (ver "App de desktop e pareamento"). Tokens aceitos: o mestre (`VOICE_RELAY_TOKEN`) e os de cada aparelho pareado.
+- `GET /v1/profile`, `PUT /v1/profile` (`{baseVersion, updatedAt, profile}`; 409 com o atual se a versão mudou; até 256 KB) e `GET /v1/profile/events` (SSE): tema e preferências do teclado, sincronizados entre celular e desktop.
 - `POST /v1/transcribe?provider=chatgpt|claude|gemini|local&language=pt-BR&postprocess=0|1`: corpo é o áudio (WAV 16 kHz mono de preferência; outros formatos passam por ffmpeg); header opcional `X-Voice-Dictionary` (base64 do dicionário em UTF-8). Resposta: `{ text, raw, provider, language, postprocessed, audioMs, elapsedMs }`.
 - `POST /v1/sticker?start=0&duration=5`: corpo é uma imagem (png, jpeg, webp, gif) ou vídeo curto (mp4, webm, mov), até 25 MB; o formato vem dos bytes (o `Content-Type` só ajuda). Devolve figurinha do WhatsApp em `image/webp`: 512x512 com fundo transparente, estática < 100 KB, ou animada (GIF com vários quadros ou vídeo) < 500 KB, até 10 s e 15 fps, em loop. `start`/`duration` (segundos, `duration` ≤ 10) escolhem o trecho. Se não couber, o relay baixa qualidade, fps e duração; se mesmo assim passar, responde 422. Headers `X-Sticker-Animated: 1|0` e `X-Sticker-Bytes`. A mídia passa por uma pasta temporária apagada ao responder.
 
@@ -98,6 +101,20 @@ const handler = createHttpHandler(core, { token, basePath: '/voice' }); // (req,
 // host.http.register(...) → encaminhar para handler(req, res); ou chamar core.transcribe() direto.
 ```
 Ainda não liguei ao SDK de plugins do T3, porque a assinatura exata de `host.http.register` precisa ser conferida. O handler segue o formato `node:http` e devolve `false` quando a rota não é dele.
+
+## App de desktop e pareamento
+
+`desktop/` é o **Dita Desktop** (Tauri v2): roda o relay no seu Mac, Windows ou Linux com as contas de IA já logadas ali (Codex/ChatGPT, Claude Code), sem homelab. Telas: Início (relay e contas), Rede, Tailscale, Parear celular, Teclado (tema e preferências sincronizados com o celular) e Logs. Detalhes, build e limitações em [`desktop/README.md`](desktop/README.md).
+
+**Conexão** (pode ligar mais de uma; tudo HTTPS): Tailscale (`tailscale serve` → `https://<máquina>.<tailnet>.ts.net:8460`, recomendado), rede local (HTTPS no IP do Wi-Fi com certificado próprio que o celular fixa pelo SHA-256) e URL própria (seu proxy reverso).
+
+**Pareamento v2** (o QR não leva o token do relay):
+1. O QR traz `dita://pair?v=2&name=<nome>&pair=<segredo 32 hex, uso único, 10 min>&url=<https>&url=<...>&fp=<sha256 do certificado da rede local, opcional>`. As URLs vêm em ordem: Tailscale, rede local, próprias.
+2. O celular faz `POST <url>/v1/pair/claim` `{"secret","device","nonce"}` → `{"requestId","code"}`. O código de 6 dígitos é `uint32_be(HMAC_SHA256(hex(secret), nonce)[0..4]) % 1000000` e aparece nos dois lados.
+3. No computador: "‘Galaxy S24’ quer conectar, código 482 913" → **Aprovar** / **Recusar**.
+4. O celular consulta `GET <url>/v1/pair/claim/<requestId>?secret=<pair>`; aprovado, recebe uma única vez o **token do aparelho**, e passa a usar `Authorization: Bearer <token>`. `GET /v1/pair` confirma.
+
+Cada aparelho tem token próprio (o relay guarda só o hash) e pode ser revogado na tela Parear. O token mestre continua valendo (o homelab segue igual). O contrato completo, com códigos de erro e o vetor de teste do código, está em `desktop/README.md`.
 
 ## App Android (Dita)
 

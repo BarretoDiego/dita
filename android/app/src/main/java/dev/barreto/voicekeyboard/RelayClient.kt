@@ -15,9 +15,68 @@ data class ProviderState(val id: String, val label: String, val ok: Boolean, val
 class RelayException(message: String) : IOException(message)
 
 object RelayClient {
+    /** Último endereço que respondeu; tentado primeiro. */
+    @Volatile private var lastGood: String? = null
+
+    /** Tenta o endereço principal e os reservas do pareamento até um responder. */
+    private fun <T> anyRelay(settings: AppSettings, block: (AppSettings) -> T): T {
+        val urls = settings.allUrls
+        val order = (listOfNotNull(lastGood?.takeIf { it in urls }) + urls).distinct()
+        var last: IOException? = null
+        for (u in order) {
+            try {
+                return block(settings.copy(relayUrl = u)).also { lastGood = u }
+            } catch (e: RelayException) {
+                throw e
+            } catch (e: IOException) {
+                last = e
+            }
+        }
+        throw last ?: IOException("Nenhum endereço de relay configurado")
+    }
+
+    data class Claim(val requestId: String, val code: String)
+    data class ClaimStatus(val status: String, val token: String?, val name: String?)
+
+    private fun pairConn(url: String, path: String, fp: String?): HttpURLConnection =
+        (URL(url.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6_000
+            readTimeout = 10_000
+            setRequestProperty("Accept", "application/json")
+            Pairing.secure(this, url, fp)
+        }
+
+    /** Pede para entrar: o computador mostra o código e espera o "Aprovar". */
+    suspend fun claim(url: String, secret: String, device: String, nonce: String, fp: String?): Claim = withContext(Dispatchers.IO) {
+        val conn = pairConn(url, "/v1/pair/claim", fp)
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            val body = JSONObject().put("secret", secret).put("device", device).put("nonce", nonce).toString().toByteArray()
+            conn.outputStream.use { it.write(body) }
+            val json = conn.readJson()
+            Claim(json.getString("requestId"), json.getString("code"))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun claimStatus(url: String, requestId: String, secret: String, fp: String?): ClaimStatus = withContext(Dispatchers.IO) {
+        val conn = pairConn(url, "/v1/pair/claim/" + URLEncoder.encode(requestId, "UTF-8") + "?secret=" + secret, fp)
+        try {
+            val json = conn.readJson()
+            ClaimStatus(json.optString("status"), json.optString("token").ifBlank { null }, json.optString("name").ifBlank { null })
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun open(settings: AppSettings, path: String): HttpURLConnection {
-        val url = URL(settings.relayUrl.trim().trimEnd('/') + path)
+        val base = settings.relayUrl.trim().trimEnd('/')
+        val url = URL(base + path)
         return (url.openConnection() as HttpURLConnection).apply {
+            Pairing.secure(this, base, settings.pinFp.ifBlank { null })
             connectTimeout = 10_000
             readTimeout = 120_000
             setRequestProperty("Authorization", "Bearer ${settings.token.trim()}")
@@ -40,8 +99,8 @@ object RelayClient {
         return json ?: throw RelayException("Resposta inválida do relay")
     }
 
-    suspend fun transcribe(settings: AppSettings, provider: ProviderId, wav: ByteArray): Transcription =
-        withContext(Dispatchers.IO) {
+    suspend fun transcribe(settings0: AppSettings, provider: ProviderId, wav: ByteArray): Transcription =
+        withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
             val q = "provider=${provider.wire}" +
                 "&language=${URLEncoder.encode(settings.language, "UTF-8")}" +
                 "&postprocess=${if (settings.postprocess) 1 else 0}"
@@ -64,10 +123,10 @@ object RelayClient {
             } finally {
                 conn.disconnect()
             }
-        }
+        } }
 
     /** GIF, vídeo ou imagem -> figurinha WebP 512x512 (conversão com ffmpeg no relay). */
-    suspend fun sticker(settings: AppSettings, bytes: ByteArray, mime: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun sticker(settings0: AppSettings, bytes: ByteArray, mime: String): ByteArray = withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
         val conn = open(settings, "/v1/sticker")
         try {
             conn.requestMethod = "POST"
@@ -86,9 +145,9 @@ object RelayClient {
         } finally {
             conn.disconnect()
         }
-    }
+    } }
 
-    suspend fun providers(settings: AppSettings): List<ProviderState> = withContext(Dispatchers.IO) {
+    suspend fun providers(settings0: AppSettings): List<ProviderState> = withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
         val conn = open(settings, "/v1/providers")
         try {
             val arr = conn.readJson().getJSONArray("providers")
@@ -99,5 +158,5 @@ object RelayClient {
         } finally {
             conn.disconnect()
         }
-    }
+    } }
 }

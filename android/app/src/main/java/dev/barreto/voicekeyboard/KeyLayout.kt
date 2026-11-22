@@ -1,6 +1,6 @@
 package dev.barreto.voicekeyboard
 
-enum class KeyKind { CHAR, SHIFT, BACKSPACE, SPACE, ENTER, TO_SYMBOLS, TO_SYMBOLS2, TO_LETTERS, EMOJI }
+enum class KeyKind { CHAR, SHIFT, BACKSPACE, SPACE, ENTER, TO_SYMBOLS, TO_SYMBOLS2, TO_LETTERS, EMOJI, NONE }
 
 /** Tecla em unidades de "largura de tecla": a linha tem 10 de largura. */
 data class Key(
@@ -10,12 +10,14 @@ data class Key(
     val x: Float,
     val w: Float = 1f,
     val variants: List<String> = emptyList(),
+    /** Legenda pequena (letras do discador: 2 ABC). */
+    val sub: String? = null,
 ) {
     val cx: Float get() = x + w / 2
     val isLetter: Boolean get() = kind == KeyKind.CHAR && label.length == 1 && label[0] in 'a'..'z'
 }
 
-enum class Page { LETTERS, SYMBOLS, SYMBOLS2 }
+enum class Page { LETTERS, SYMBOLS, SYMBOLS2, NUMPAD, PHONE }
 
 object KeyLayout {
     const val COLS = 10f
@@ -104,10 +106,67 @@ object KeyLayout {
         addAll(bottomRow(Key(KeyKind.TO_LETTERS, "ABC", 4, 0f, 1.5f)).map { it.copy(row = 3) })
     }
 
-    fun keys(page: Page, numberRow: Boolean = true) = when (page) {
-        Page.LETTERS -> if (numberRow) letters else lettersNoNumbers
+    // ---- Teclados numéricos (4 colunas de 2,5 unidades, 4 linhas) ----
+
+    private fun pad(r: Int, c: Int, label: String, variants: List<String> = emptyList(), sub: String? = null, kind: KeyKind = KeyKind.CHAR) =
+        Key(kind, label, r, c * 2.5f, 2.5f, variants, sub)
+
+    /** Números, PIN, data e hora: 1-9, 0 no meio e os separadores que o campo usa. */
+    fun numpad(spec: FieldSpec): List<Key> {
+        val (left, right, side) = when (spec.kind) {
+            FieldKind.DATE -> Triple("/", "-", ".")
+            FieldKind.TIME -> Triple(":", ".", "-")
+            FieldKind.DATETIME -> Triple("/", ":", "-")
+            FieldKind.PIN -> Triple("", "", "")
+            else -> Triple(",", ".", "-")
+        }
+        return buildList {
+            "123".forEachIndexed { i, d -> add(pad(0, i, d.toString())) }
+            add(if (side.isEmpty()) pad(0, 3, "", kind = KeyKind.NONE) else pad(0, 3, side, listOf("+", "*", "/", "=", "%")))
+            "456".forEachIndexed { i, d -> add(pad(1, i, d.toString())) }
+            add(pad(1, 3, "", kind = if (spec.kind == FieldKind.PIN) KeyKind.NONE else KeyKind.SPACE))
+            "789".forEachIndexed { i, d -> add(pad(2, i, d.toString())) }
+            add(pad(2, 3, "", kind = KeyKind.BACKSPACE))
+            add(if (left.isEmpty()) pad(3, 0, "", kind = KeyKind.NONE) else pad(3, 0, left))
+            add(pad(3, 1, "0"))
+            add(if (right.isEmpty()) pad(3, 2, "", kind = KeyKind.NONE) else pad(3, 2, right))
+            add(pad(3, 3, "", kind = KeyKind.ENTER))
+        }
+    }
+
+    /** Discador: letras embaixo dos números, + no 0, pausas e símbolos no segurar. */
+    val phone: List<Key> = buildList {
+        val subs = listOf("", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ")
+        (1..9).forEach { n -> add(pad((n - 1) / 3, (n - 1) % 3, n.toString(), sub = subs[n - 1].ifEmpty { null })) }
+        add(pad(0, 3, "+", listOf("-", "(", ")")))
+        add(pad(1, 3, "", kind = KeyKind.SPACE))
+        add(pad(2, 3, "", kind = KeyKind.BACKSPACE))
+        add(pad(3, 0, "*", listOf("(", ")", ",", ";", "/", "N")))
+        add(pad(3, 1, "0", listOf("+"), sub = "+"))
+        add(pad(3, 2, "#", listOf("-", ".", ",", ";")))
+        add(pad(3, 3, "", kind = KeyKind.ENTER))
+    }
+
+    /** Linha de baixo por tipo de campo: email ganha @ e .com, URL ganha / e .com, senha perde o emoji. */
+    private fun specialBottom(keys: List<Key>, spec: FieldSpec): List<Key> {
+        val bottomRow = keys.maxOf { it.row }
+        val dotCom = Key(KeyKind.CHAR, ".com", bottomRow, 2.5f, 1f, listOf(".com.br", ".br", ".net", ".org", ".io", ".dev"))
+        val replace: List<Key> = when (spec.kind) {
+            FieldKind.EMAIL -> listOf(Key(KeyKind.CHAR, "@", bottomRow, 1.5f, 1f), dotCom)
+            FieldKind.URL -> listOf(Key(KeyKind.CHAR, "/", bottomRow, 1.5f, 1f, listOf(":", "?", "&", "=", "#")), dotCom)
+            FieldKind.PASSWORD, FieldKind.RAW -> listOf(Key(KeyKind.CHAR, ",", bottomRow, 1.5f, 1f, listOf("@", "#", ";", ":")), Key(KeyKind.CHAR, "-", bottomRow, 2.5f, 1f, listOf("_", "+", "=", "/")))
+            else -> return keys
+        }
+        // Tira o emoji e a vírgula (posições 1,5 e 2,5) e põe as teclas do campo.
+        return keys.filterNot { it.row == bottomRow && (it.kind == KeyKind.EMOJI || (it.kind == KeyKind.CHAR && it.label == ",")) } + replace
+    }
+
+    fun keys(page: Page, numberRow: Boolean = true, spec: FieldSpec = FieldSpec.DEFAULT): List<Key> = when (page) {
+        Page.LETTERS -> specialBottom(if (numberRow || spec.isSecret) letters else lettersNoNumbers, spec)
         Page.SYMBOLS -> if (numberRow) symbols else symbolsNoNumbers
         Page.SYMBOLS2 -> if (numberRow) symbols2 else symbols2NoNumbers
+        Page.NUMPAD -> numpad(spec)
+        Page.PHONE -> phone
     }
 
     fun rowCount(numberRow: Boolean) = if (numberRow) 5 else 4

@@ -1,0 +1,143 @@
+package dev.barreto.voicekeyboard
+
+import android.text.InputType.*
+import android.view.inputmethod.EditorInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FieldSpecTest {
+    private fun spec(type: Int, opts: Int = 0) = FieldSpec.from(type, opts)
+
+    @Test fun numbers() {
+        val plain = spec(TYPE_CLASS_NUMBER)
+        assertEquals(FieldKind.NUMBER, plain.kind); assertEquals(Page.NUMPAD, plain.page)
+        val dec = spec(TYPE_CLASS_NUMBER or TYPE_NUMBER_FLAG_DECIMAL or TYPE_NUMBER_FLAG_SIGNED)
+        assertTrue(dec.decimal && dec.signed)
+        val keys = KeyLayout.keys(dec.page, true, dec).map { it.label }
+        assertTrue(keys.containsAll(listOf("0", "1", "9", ",", ".", "-")))
+        val pin = spec(TYPE_CLASS_NUMBER or TYPE_NUMBER_VARIATION_PASSWORD)
+        assertEquals(FieldKind.PIN, pin.kind); assertFalse(pin.voice)
+        assertFalse(KeyLayout.keys(pin.page, true, pin).any { it.label == "," || it.label == "." })
+    }
+
+    @Test fun phoneAndDates() {
+        assertEquals(Page.PHONE, spec(TYPE_CLASS_PHONE).page)
+        assertTrue(KeyLayout.phone.any { it.label == "+" } && KeyLayout.phone.any { it.label == "*" } && KeyLayout.phone.any { it.label == "#" })
+        val date = spec(TYPE_CLASS_DATETIME or TYPE_DATETIME_VARIATION_DATE)
+        assertTrue(KeyLayout.keys(date.page, true, date).any { it.label == "/" })
+        val time = spec(TYPE_CLASS_DATETIME or TYPE_DATETIME_VARIATION_TIME)
+        assertTrue(KeyLayout.keys(time.page, true, time).any { it.label == ":" })
+    }
+
+    @Test fun textVariants() {
+        val email = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val ek = KeyLayout.keys(email.page, true, email)
+        assertTrue(ek.any { it.label == "@" } && ek.any { it.label == ".com" })
+        assertFalse(ek.any { it.kind == KeyKind.EMOJI }); assertFalse(email.learn); assertFalse(email.suggestions)
+        val url = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_URI)
+        assertTrue(KeyLayout.keys(url.page, true, url).any { it.label == "/" })
+        val pass = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PASSWORD)
+        assertFalse(pass.voice); assertFalse(pass.learn); assertFalse(pass.glide)
+        // Senha mostra os números mesmo com a linha desligada.
+        assertTrue(KeyLayout.keys(pass.page, false, pass).any { it.label == "1" })
+        val name = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PERSON_NAME)
+        assertTrue(name.capWords && name.suggestions)
+        assertEquals(FieldKind.RAW, spec(TYPE_NULL).kind)
+    }
+
+    @Test fun incognitoAndMultiline() {
+        val inc = spec(TYPE_CLASS_TEXT, EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
+        assertTrue(inc.suggestions); assertFalse(inc.learn)
+        assertTrue(spec(TYPE_CLASS_TEXT or TYPE_TEXT_FLAG_MULTI_LINE).multiLine)
+        assertFalse(spec(TYPE_CLASS_TEXT or TYPE_TEXT_FLAG_NO_SUGGESTIONS).suggestions)
+    }
+
+    @Test fun everyLayoutFillsItsRows() {
+        val specs = listOf(FieldSpec.DEFAULT, spec(TYPE_CLASS_NUMBER), spec(TYPE_CLASS_PHONE), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_EMAIL_ADDRESS), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_URI), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PASSWORD))
+        for (sp in specs) for (page in listOf(sp.page, Page.SYMBOLS, Page.SYMBOLS2)) for (nr in listOf(true, false)) {
+            val keys = KeyLayout.keys(page, nr, sp)
+            for (r in 0..keys.maxOf { it.row }) {
+                val row = keys.filter { it.row == r }.sortedBy { it.x }
+                val width = row.sumOf { it.w.toDouble() }
+                assertTrue("$sp $page nr=$nr linha $r soma $width", width <= 10.001)
+                // Sem sobreposição.
+                row.zipWithNext().forEach { (a, b) -> assertTrue("$sp $page linha $r sobrepõe ${a.label}/${b.label}", a.x + a.w <= b.x + 0.001f) }
+            }
+        }
+    }
+}
+
+class PairingTest {
+    @Test fun parsesPayload() {
+        val fp = "ab".repeat(32)
+        val p = Pairing.parse("dita://pair?v=2&name=Mac%20do%20Diego&pair=0123456789abcdef0123456789abcdef&url=https%3A%2F%2Fmac.tail1.ts.net%3A8460&url=https%3A%2F%2F192.168.0.10%3A8461&fp=$fp")!!
+        assertEquals("Mac do Diego", p.name)
+        assertEquals(listOf("https://mac.tail1.ts.net:8460", "https://192.168.0.10:8461"), p.urls)
+        assertEquals(fp, p.fingerprint)
+        assertFalse(Pairing.needsPin(p.urls[0]))
+        assertTrue(Pairing.needsPin(p.urls[1]))
+    }
+
+    @Test fun rejectsBadPayloads() {
+        assertEquals(null, Pairing.parse("https://example.com"))
+        assertEquals(null, Pairing.parse("dita://pair?v=1&token=0123456789abcdef&url=https%3A%2F%2Fa"))
+        // Sem HTTPS não pareia.
+        assertEquals(null, Pairing.parse("dita://pair?v=2&pair=0123456789abcdef0123456789abcdef&url=http%3A%2F%2F192.168.0.10"))
+    }
+
+    @Test fun confirmationCode() {
+        // HMAC-SHA256(key=00..0f x2, "nonce") conferido com a mesma conta no relay.
+        val c = Pairing.code("000102030405060708090a0b0c0d0e0f", "abcdef0123456789")
+        assertEquals("629768", c) // mesmo valor calculado em Python (hmac/hashlib)
+        assertEquals(c, Pairing.code("000102030405060708090a0b0c0d0e0f", "abcdef0123456789"))
+        assertTrue(c != Pairing.code("000102030405060708090a0b0c0d0e0f", "abcdef0123456788"))
+    }
+}
+
+class ThemesParityTest {
+    private fun hex(c: androidx.compose.ui.graphics.Color): String {
+        val argb = (c.value shr 32).toLong()
+        return String.format("#%06X", argb and 0xFFFFFF)
+    }
+
+    /** shared/themes.json (usado pelo Dita Desktop) tem que bater com Presets.all. */
+    @Test fun sharedJsonMatchesKotlin() {
+        val json = org.json.JSONObject(java.io.File("../../shared/themes.json").readText()).getJSONArray("presets")
+        assertEquals(Presets.all.size, json.length())
+        Presets.all.forEachIndexed { i, p ->
+            val o = json.getJSONObject(i)
+            assertEquals(p.id, o.getString("id"))
+            assertEquals(p.name, o.getString("name"))
+            assertEquals(p.look.mode.name, o.getString("mode"))
+            assertEquals(p.look.finish.name, o.getString("finish"))
+            assertEquals(p.id, hex(p.look.accentColor), o.getString("accent"))
+            assertEquals(p.id, hex(p.look.baseColor), o.getString("base"))
+            assertEquals(p.id, p.look.keyColor?.let(::hex), o.optString("key").ifEmpty { null })
+        }
+    }
+}
+
+class ProfileSyncTest {
+    @Test fun themeCodeRoundTrip() {
+        val look = Presets.all.first { it.id == "faixa" }.look
+        val (name, back) = Appearance.fromCode(look.toCode("Faixa"))!!
+        assertEquals("Faixa", name)
+        assertEquals(look, back)
+    }
+
+    @Test fun profileRoundTrip() {
+        val s = AppSettings(language = "en-US", glide = false, kbSize = KbSize.COMPACT, numberRow = false, toggleRight = false)
+            .withAppearance(Presets.all.first { it.id == "nevasca" }.look)
+        val json = org.json.JSONObject(ProfileSync.toJson(s).toString())
+        assertEquals("nevasca", json.getJSONObject("theme").getString("presetId"))
+        val back = ProfileSync.apply(AppSettings(), json)
+        assertEquals(s.appearance, back.appearance)
+        assertEquals("en-US", back.language)
+        assertFalse(back.glide); assertFalse(back.numberRow); assertFalse(back.toggleRight)
+        assertEquals(KbSize.COMPACT, back.kbSize)
+        // Token e endereço nunca viajam no perfil.
+        assertFalse(json.toString().contains("token"))
+    }
+}

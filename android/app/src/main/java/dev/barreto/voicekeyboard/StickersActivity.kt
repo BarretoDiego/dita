@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -86,11 +87,15 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class StickersActivity : ComponentActivity() {
+    override fun onStart() { super.onStart(); IconSwitcher.visibleScreens++ }
+    override fun onStop() { super.onStop(); IconSwitcher.visibleScreens-- }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         prefetchCutout(this)
-        setContent { VoiceTheme { StickersScreen(onBack = ::finish) } }
+        val look = Prefs(this).load().appearance
+        setContent { VoiceTheme(look.mode, look, forApp = true) { StickersScreen(onBack = ::finish) } }
     }
 }
 
@@ -244,11 +249,14 @@ private fun StickersScreen(onBack: () -> Unit) {
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp),
             )
 
-            busy?.let {
-                Spacer(Modifier.height(16.dp))
-                Text(it, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            val smooth by androidx.compose.animation.core.animateFloatAsState(progress, androidx.compose.animation.core.tween(300), label = "progress")
+            androidx.compose.animation.AnimatedVisibility(busy != null, enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()) {
+                Column {
+                    Spacer(Modifier.height(16.dp))
+                    Text(busy.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(progress = { smooth }, modifier = Modifier.fillMaxWidth())
+                }
             }
 
             SectionTitle("Criar")
@@ -262,7 +270,7 @@ private fun StickersScreen(onBack: () -> Unit) {
             }
 
             SectionTitle("Baixar pacotes")
-            Surface(color = c.surfaceContainerLowest, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(color = c.surfaceContainerLowest, shape = RoundedCornerShape(Radii.card), modifier = Modifier.fillMaxWidth()) {
                 Column {
                     SourceRow(
                         "Emojis animados do Google",
@@ -337,7 +345,7 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun BigAction(icon: ImageVector, title: String, detail: String, modifier: Modifier, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Surface(onClick = onClick, color = c.primaryContainer, contentColor = c.onPrimaryContainer, shape = RoundedCornerShape(24.dp), modifier = modifier) {
+    Surface(onClick = onClick, color = c.primaryContainer, contentColor = c.onPrimaryContainer, shape = RoundedCornerShape(Radii.card), modifier = modifier) {
         Column(Modifier.padding(18.dp)) {
             Icon(icon, null, Modifier.size(28.dp))
             Spacer(Modifier.height(14.dp))
@@ -367,11 +375,11 @@ private fun PackCard(
     val c = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
-    Surface(color = c.surfaceContainerLowest, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = c.surfaceContainerLowest, shape = RoundedCornerShape(Radii.card), modifier = Modifier.fillMaxWidth().animateContentSize(Motion.settle.let { androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 500f) })) {
         Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
                 val tray = rememberStickerThumb(store.file(pack.id, "tray.png"), 96)
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(c.surfaceContainer), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(Radii.control)).background(c.surfaceContainer), contentAlignment = Alignment.Center) {
                     if (tray != null) Image(tray, null, Modifier.size(44.dp))
                 }
                 Spacer(Modifier.width(14.dp))
@@ -388,7 +396,7 @@ private fun PackCard(
                     pack.stickers.forEach { s ->
                         val img = rememberStickerThumb(store.file(pack.id, s.file))
                         Box(
-                            Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).background(c.surfaceContainer)
+                            Modifier.size(72.dp).clip(RoundedCornerShape(Radii.control)).background(c.surfaceContainer)
                                 .combinedClickable(onClick = {}, onLongClick = { onDeleteSticker(s.file) }),
                             contentAlignment = Alignment.Center,
                         ) { if (img != null) Image(img, s.emojis.firstOrNull(), Modifier.size(64.dp)) }
@@ -401,10 +409,12 @@ private fun PackCard(
                 if (canWhatsApp) Button(onClick = onWhatsApp, enabled = pack.whatsAppReady) { Text("Adicionar ao WhatsApp") }
                 else Text("WhatsApp não instalado", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
-                if (confirm) {
-                    TextButton(onClick = onDeletePack) { Text("Apagar pacote", color = c.error) }
-                } else {
-                    IconButton(onClick = { confirm = true }) { Icon(Icons.Outlined.Delete, "Apagar pacote", tint = c.onSurfaceVariant) }
+                androidx.compose.animation.AnimatedContent(confirm, label = "del") { sure ->
+                    if (sure) {
+                        TextButton(onClick = onDeletePack) { Text("Apagar pacote", color = c.error) }
+                    } else {
+                        IconButton(onClick = { confirm = true }) { Icon(Icons.Outlined.Delete, "Apagar pacote", tint = c.onSurfaceVariant) }
+                    }
                 }
             }
         }
@@ -445,13 +455,13 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
             Text("Nova figurinha", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(12.dp))
             Box(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(24.dp)).background(c.surfaceContainerHigh),
+                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Radii.card)).background(c.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(preview, "Prévia", Modifier.fillMaxSize().padding(12.dp))
+                androidx.compose.animation.Crossfade(preview, label = "preview") { Image(it, "Prévia", Modifier.fillMaxSize().padding(12.dp)) }
                 if (working) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     androidx.compose.material3.CircularProgressIndicator()
-                    status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp).background(c.surfaceContainerHigh, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp)) }
+                    status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp).background(c.surfaceContainerHigh, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp)) }
                 }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -461,9 +471,9 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
                 }
                 Switch(checked = removeBg, onCheckedChange = { removeBg = it })
             }
-            OutlinedTextField(caption, { caption = it.take(40) }, label = { Text("Legenda (opcional)") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(caption, { caption = it.take(40) }, label = { Text("Legenda (opcional)") }, singleLine = true, shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(emoji, { emoji = it.take(8) }, label = { Text("Emoji que ela representa") }, placeholder = { Text("😂") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(emoji, { emoji = it.take(8) }, label = { Text("Emoji que ela representa") }, placeholder = { Text("😂") }, singleLine = true, shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text("Cancelar") }
                 Spacer(Modifier.width(8.dp))
@@ -490,7 +500,7 @@ private fun CatalogSheet(onDismiss: () -> Unit, onPick: (SignalStickers.CatalogP
             Text("Pacotes feitos pela comunidade. Cada um tem sua própria licença.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
-                q, { q = it }, singleLine = true, shape = RoundedCornerShape(16.dp),
+                q, { q = it }, singleLine = true, shape = RoundedCornerShape(Radii.field),
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 placeholder = { Text("gato, meme, cachorro, anime…") },
                 modifier = Modifier.fillMaxWidth(),
@@ -532,7 +542,7 @@ private fun LinkSheet(onDismiss: () -> Unit, onImport: (String, String) -> Unit)
             Text("Link de pacote", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
-                link, { link = it }, shape = RoundedCornerShape(16.dp), minLines = 2,
+                link, { link = it }, shape = RoundedCornerShape(Radii.field), minLines = 2,
                 leadingIcon = { Icon(Icons.Outlined.Link, null) },
                 placeholder = { Text("https://signal.art/addstickers/#pack_id=…") },
                 isError = link.isNotBlank() && parsed == null,

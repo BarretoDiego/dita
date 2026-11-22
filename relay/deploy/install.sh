@@ -30,6 +30,9 @@ VOICE_DICTIONARY="plugin,fork,merge,deploy,PR,nightly,pull request,branch,commit
 # Chave gratuita do Google AI Studio (https://aistudio.google.com/apikey)
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-flash-latest
+# Pareamento por QR (tokens por aparelho, só o hash) e perfil do teclado sincronizado
+VOICE_RELAY_DEVICES_FILE=$CONF/devices.json
+VOICE_RELAY_PROFILE_FILE=$CONF/profile.json
 CFG
   echo "Criado $CONF/env com token novo."
 fi

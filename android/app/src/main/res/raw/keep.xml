@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Recursos usados só por nome (troca de ícone e de abertura por tema): o shrinkResources não pode apagar. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@style/Theme.Dita.Splash.*,@drawable/ic_bg_*,@drawable/ic_fg_*,@mipmap/ic_launcher_*" />

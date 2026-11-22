@@ -21,6 +21,9 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SpaceBar
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -77,11 +83,13 @@ private data class Bubble(val key: Key, val options: List<String>, val selected:
 fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val kc = LocalKeyColors.current
     val dims = LocalKbDims.current
-    val keys = KeyLayout.keys(ime.page, ime.settings.numberRow)
+    val keys = KeyLayout.keys(ime.page, ime.settings.numberRow, ime.field)
+    val numeric = ime.page == Page.NUMPAD || ime.page == Page.PHONE
     val shift = ime.shift
     val currentShift by rememberUpdatedState(ime.shift)
     val pressed = remember { mutableStateListOf<Key>() }
     val trail = remember { mutableStateListOf<Offset>() }
+    val trailAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
     var bubble by remember { mutableStateOf<Bubble?>(null) }
     val scope = rememberCoroutineScope()
     val glideOn by rememberUpdatedState(ime.settings.glide && !ime.plainField && ime.page == Page.LETTERS && ime.emojiQuery == null)
@@ -89,8 +97,11 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     BoxWithConstraints(modifier.fillMaxWidth().height(dims.body)) {
         val density = LocalDensity.current
         val keyW = with(density) { maxWidth.toPx() } / KeyLayout.COLS
-        val rowTops = with(density) { dims.rows.indices.map { dims.rowTop(it).toPx() } }
-        val rowHs = with(density) { dims.rows.map { it.toPx() } }
+        // Layout com outro número de linhas (numérico, senha): divide a mesma altura por igual.
+        val rowCount = keys.maxOf { it.row } + 1
+        val rowDps = if (rowCount == dims.rows.size) dims.rows else List(rowCount) { dims.body / rowCount }
+        val rowTops = with(density) { rowDps.indices.map { i -> rowDps.take(i).fold(0.dp) { a, b -> a + b }.toPx() } }
+        val rowHs = with(density) { rowDps.map { it.toPx() } }
         val keyWdp = maxWidth / KeyLayout.COLS
         val compact = dims.rows.last() < 44.dp
 
@@ -109,20 +120,29 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
 
         fun cased(s: String) = if (currentShift != Shift.OFF && s.length == 1 && s[0].isLetter()) s.uppercase() else s
 
-        // Teclas
-        keys.forEach { key ->
-            KeyView(
-                key = key,
-                shift = shift,
-                enter = ime.enterAction,
-                pressed = key in pressed,
-                showDigitHint = key.row == 0 && key.variants.isNotEmpty(),
-                compact = compact,
-                modifier = Modifier
-                    .offset { IntOffset((key.x * keyW).roundToInt(), rowTops[key.row].roundToInt()) }
-                    .width(keyWdp * key.w)
-                    .height(dims.rows[key.row]),
-            )
+        // Teclas (trocar de página faz um fade curto, sem pular)
+        androidx.compose.animation.Crossfade(targetState = keys, animationSpec = tween(130), label = "page") { shown ->
+            val count = shown.maxOf { it.row } + 1
+            val dps = if (count == dims.rows.size) dims.rows else List(count) { dims.body / count }
+            Box(Modifier.fillMaxSize()) {
+                shown.forEach { key ->
+                    val top = dps.take(key.row).fold(0.dp) { a, b -> a + b }
+                    KeyView(
+                        key = key,
+                        shift = shift,
+                        enter = ime.enterAction,
+                        pressed = key in pressed,
+                        showDigitHint = key.variants.isNotEmpty(),
+                        compact = compact,
+                        big = numeric,
+                        modifier = Modifier
+                            .offset(x = keyWdp * key.x, y = top)
+                            .width(keyWdp * key.w)
+                            .height(dps[key.row]),
+                        origin = with(density) { Offset((keyWdp * key.x).toPx(), top.toPx()) },
+                    )
+                }
+            }
         }
 
         // Rastro do deslizar
@@ -132,7 +152,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                     moveTo(trail[0].x, trail[0].y)
                     for (i in 1 until trail.size) lineTo(trail[i].x, trail[i].y)
                 }
-                drawPath(path, kc.trail.copy(alpha = 0.85f), style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(path, kc.trail.copy(alpha = 0.85f * trailAlpha.value), style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
 
@@ -165,13 +185,13 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                                     t.key.kind == KeyKind.SPACE && t.state == TState.PRESS -> {
                                         t.state = TState.DONE
                                         t.deadline = Long.MAX_VALUE
-                                        ime.keyDown()
+                                        ime.feel(Haptic.LONG)
                                         ime.showPicker()
                                     }
                                     t.state == TState.PRESS && t.key.variants.isNotEmpty() -> {
                                         t.state = TState.LONG
                                         t.deadline = Long.MAX_VALUE
-                                        ime.keyDown()
+                                        ime.feel(Haptic.LONG)
                                         val opts = t.key.variants.map(::cased)
                                         bubble = bubbleFor(t.key, opts, 0)
                                     }
@@ -183,7 +203,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                             for (c in event.changes) {
                                 val t = trackers.firstOrNull { it.id == c.id }
                                 if (c.changedToDown()) {
-                                    val key = hit(c.position) ?: continue
+                                    val key = hit(c.position)?.takeIf { it.kind != KeyKind.NONE } ?: continue
                                     // Dedo novo enquanto outro ainda está numa letra: confirma a anterior (digitação rápida).
                                     trackers.filter { it.state == TState.PRESS && it.key.kind == KeyKind.CHAR }.forEach {
                                         ime.onKeyTap(it.key)
@@ -216,6 +236,8 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                                                 t.points.add(c.position)
                                                 pressed.clear()
                                                 bubble = null
+                                                ime.feel(Haptic.GESTURE_START)
+                                                scope.launch { trailAlpha.snapTo(1f) }
                                                 trail.clear()
                                                 trail.add(t.down)
                                                 trail.add(c.position)
@@ -240,7 +262,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                                         }
                                         TState.LONG -> bubble?.let { b ->
                                             val sel = ((c.position.x - b.left) / keyW).toInt().coerceIn(0, b.options.size - 1)
-                                            if (sel != b.selected) bubble = b.copy(selected = sel)
+                                            if (sel != b.selected) { bubble = b.copy(selected = sel); ime.feel(Haptic.TICK) }
                                         }
                                         else -> Unit
                                     }
@@ -251,7 +273,11 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                                         TState.GLIDE -> {
                                             val pts = t.points.map { P(it.x / keyW, it.y / keyW) }
                                             ime.onGlide(pts, centers)
-                                            scope.launch { delay(90); trail.clear() }
+                                            scope.launch {
+                                                trailAlpha.animateTo(0f, tween(220))
+                                                trail.clear()
+                                                trailAlpha.snapTo(1f)
+                                            }
                                         }
                                         TState.LONG -> bubble?.let { b -> ime.typeText(b.options[b.selected.coerceAtLeast(0)]) }
                                         else -> Unit
@@ -270,12 +296,19 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
         // Balão de prévia / acentos
         bubble?.let { b ->
             val top = rowTops[b.key.row] - with(density) { 40.dp.toPx() }
+            val pop = remember(b.key, b.options.size) { androidx.compose.animation.core.Animatable(0.6f) }
+            androidx.compose.runtime.LaunchedEffect(b.key, b.options.size) { pop.animateTo(1f, Motion.settle) }
             Row(
                 Modifier
                     .offset { IntOffset(b.left.roundToInt(), top.roundToInt()) }
+                    .graphicsLayer {
+                        scaleX = pop.value; scaleY = pop.value
+                        alpha = ((pop.value - 0.6f) / 0.4f).coerceIn(0f, 1f)
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    }
                     .height(48.dp)
-                    .shadow(6.dp, RoundedCornerShape(10.dp))
-                    .clip(RoundedCornerShape(10.dp))
+                    .shadow(6.dp, RoundedCornerShape(Radii.control))
+                    .clip(RoundedCornerShape(Radii.control))
                     .background(kc.key),
             ) {
                 b.options.forEachIndexed { i, s ->
@@ -285,7 +318,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                             .width(keyWdp)
                             .fillMaxSize()
                             .padding(3.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(Radii.control - 3.dp))
                             .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -302,45 +335,122 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun KeyView(key: Key, shift: Shift, enter: EnterAction, pressed: Boolean, showDigitHint: Boolean, compact: Boolean, modifier: Modifier) {
+internal fun KeyView(
+    key: Key, shift: Shift, enter: EnterAction, pressed: Boolean, showDigitHint: Boolean, compact: Boolean, big: Boolean, modifier: Modifier,
+    origin: Offset = Offset.Zero,
+) {
+    if (key.kind == KeyKind.NONE) return
     val kc = LocalKeyColors.current
     val c = MaterialTheme.colorScheme
     val isEnter = key.kind == KeyKind.ENTER
     val special = key.kind != KeyKind.CHAR && key.kind != KeyKind.SPACE
-    val bg = when {
-        isEnter -> if (pressed) Brand.SignalDeep else c.primary
+    val target = when {
+        isEnter -> if (pressed) androidx.compose.ui.graphics.lerp(c.primary, Color.Black, 0.12f) else c.primary
         pressed -> kc.keyPressed
         special -> kc.special
         else -> kc.key
     }
+    // Afunda rápido no toque e volta com mola; a cor volta mais devagar que entra.
+    val bg by androidx.compose.animation.animateColorAsState(target, tween(if (pressed) 30 else 180), label = "keyBg")
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.95f else 1f, Motion.press, label = "keyScale")
+    val edgeColor = when {
+        isEnter -> androidx.compose.ui.graphics.lerp(c.primary, Color.Black, 0.25f)
+        special -> kc.specialEdge
+        else -> kc.edge
+    }
+    // A face desce 1,5 dp sobre a borda quando pressionada: parece uma tecla de verdade afundando.
+    val sink by androidx.compose.animation.core.animateDpAsState(if (pressed) 1.5.dp else 0.dp, tween(if (pressed) 25 else 140), label = "sink")
+    val shape = RoundedCornerShape(if (compact) Radii.keyCompact else Radii.key)
     Box(modifier.padding(horizontal = 3.dp, vertical = if (compact) 3.dp else 4.dp)) {
-        Box(
+        Box(Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale }) {
+            Box(Modifier.fillMaxSize().padding(top = 2.dp).clip(shape).background(edgeColor))
+            Box(
             Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(9.dp))
-                .background(bg),
+                .offset(y = sink)
+                .padding(bottom = 1.5.dp)
+                .clip(shape)
+                .then(
+                    if (LocalAppearance.current.finish != Finish.FLAT) {
+                        Modifier.material(LocalAppearance.current.finish, bg, LocalDark.current, isKey = true, origin = origin, radius = if (compact) 8.dp else 9.dp)
+                    } else {
+                        Modifier.background(
+                            if (kc.sheen > 0f && !isEnter) androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(androidx.compose.ui.graphics.lerp(bg, Color.White, kc.sheen), bg),
+                            ) else androidx.compose.ui.graphics.SolidColor(bg),
+                        )
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             when (key.kind) {
                 KeyKind.CHAR -> {
                     val label = if (shift != Shift.OFF && key.isLetter) key.label.uppercase() else key.label
-                    Text(label, fontSize = if (compact) 19.sp else if (key.isLetter) 23.sp else 21.sp, color = kc.label)
-                    if (showDigitHint) {
+                    // Opção do "segurar" no canto: menor, mais transparente e com espaço reservado.
+                    // O caractere principal fica um pouco abaixo do centro, para os dois nunca se tocarem.
+                    val hint = key.variants.firstOrNull()
+                        ?.takeIf { showDigitHint && it.length <= 2 }
+                        ?.let { if (shift != Shift.OFF && it.length == 1 && it[0].isLetter()) it.uppercase() else it }
+                    // Mesma descida em todas as teclas de caractere: a linha de base fica alinhada, com ou sem dica.
+                    // 1,5 dp: o centro da altura-x fica um pouco abaixo do meio (espaço para a dica) e a perna do q, p, g ainda respira.
+                    val drop = if (big) (if (hint != null) 3.dp else 0.dp) else 1.5.dp
+                    if (big) {
+                        Column(Modifier.offset(y = drop), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(label, fontSize = if (label.length > 2) 18.sp else 26.sp, color = kc.label)
+                            key.sub?.let { Text(it, fontSize = 10.sp, color = kc.hint, letterSpacing = 1.sp) }
+                        }
+                    } else {
+                        val digitRow = key.row == 0 && label.firstOrNull()?.isDigit() == true
+                        // Linha de números: tecla mais baixa e símbolos largos (@ % &) no canto.
+                        // O número vai um pouco para baixo e para a esquerda, igual em todas, para a dica nunca encostar.
                         Text(
-                            key.variants.first(),
-                            fontSize = 10.sp,
-                            color = kc.hint,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 5.dp),
+                            label,
+                            // Sombra sutil sobre texturas (metal, vidro, couro): legível em qualquer material.
+                            style = if (LocalAppearance.current.finish != Finish.FLAT) androidx.compose.ui.text.TextStyle(
+                                shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = if (kc.label.luminance() > 0.5f) 0.45f else 0.0f), Offset(0f, 1.5f), 3f),
+                            ) else androidx.compose.ui.text.TextStyle.Default,
+                            fontSize = when {
+                                label.length > 2 -> 12.sp
+                                digitRow -> if (compact) 16.sp else 18.sp
+                                compact -> 19.sp
+                                key.isLetter -> 22.sp
+                                else -> 21.sp
+                            },
+                            color = kc.label,
+                            modifier = if (digitRow) Modifier.offset(x = (-2).dp, y = 4.dp) else Modifier.offset(y = drop),
                         )
                     }
+                    if (hint != null && key.sub == null) {
+                        val numberRow = key.row == 0 && key.label.firstOrNull()?.isDigit() == true && !big
+                        val leather = LocalAppearance.current.finish == Finish.LEATHER
+                        // Caixa fixa no canto com o glifo centralizado: "!" e "@" ficam com o mesmo respiro da borda.
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = if (big) 5.dp else if (leather) 3.dp else 2.dp, end = if (big) 6.dp else if (leather) 3.5.dp else 2.5.dp)
+                                .size(if (big) 16.dp else 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                hint,
+                                fontSize = if (big) 12.sp else 9.sp,
+                                lineHeight = if (big) 12.sp else 9.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = kc.label.copy(alpha = 0.62f),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
-                KeyKind.SPACE -> Text(key.label, fontSize = 13.sp, color = kc.hint)
-                KeyKind.SHIFT -> ShiftGlyph(shift, kc.label)
+                KeyKind.SPACE -> if (big) Icon(Icons.Filled.SpaceBar, "Espaço", tint = kc.label, modifier = Modifier.size(24.dp)) else Text(key.label, fontSize = 13.sp, color = kc.hint)
+                KeyKind.SHIFT -> androidx.compose.animation.Crossfade(shift, animationSpec = tween(120), label = "shift") { ShiftGlyph(it, kc.label) }
                 KeyKind.BACKSPACE -> Icon(Icons.AutoMirrored.Outlined.Backspace, "Apagar", tint = kc.label, modifier = Modifier.size(22.dp))
                 KeyKind.ENTER -> Icon(enterIcon(enter), enterLabel(enter), tint = c.onPrimary, modifier = Modifier.size(24.dp))
                 KeyKind.EMOJI -> Icon(Icons.Outlined.EmojiEmotions, "Emojis e figurinhas", tint = kc.label, modifier = Modifier.size(22.dp))
                 else -> Text(key.label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = kc.label)
             }
+        }
         }
     }
 }
@@ -349,6 +459,7 @@ private fun enterIcon(a: EnterAction): ImageVector = when (a) {
     EnterAction.SEARCH -> Icons.Filled.Search
     EnterAction.SEND -> Icons.AutoMirrored.Filled.Send
     EnterAction.GO, EnterAction.NEXT -> Icons.AutoMirrored.Filled.ArrowForward
+    EnterAction.PREVIOUS -> Icons.AutoMirrored.Filled.ArrowBack
     EnterAction.DONE -> Icons.Filled.Check
     EnterAction.RETURN -> Icons.AutoMirrored.Filled.KeyboardReturn
 }
@@ -358,6 +469,7 @@ private fun enterLabel(a: EnterAction) = when (a) {
     EnterAction.SEND -> "Enviar"
     EnterAction.GO -> "Ir"
     EnterAction.NEXT -> "Próximo"
+    EnterAction.PREVIOUS -> "Anterior"
     EnterAction.DONE -> "Concluir"
     EnterAction.RETURN -> "Nova linha"
 }

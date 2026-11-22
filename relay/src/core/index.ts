@@ -22,6 +22,8 @@ export interface VoiceCoreConfig {
   codexBin?: string;
   claudeConfigDir?: string;
   claudeBin?: string;
+  /** Lê o login do Claude no Keychain do macOS quando não há arquivo (padrão: ligado no macOS). */
+  claudeKeychain?: boolean;
   geminiApiKey?: string;
   geminiModel?: string;
   localModelPath?: string;
@@ -90,7 +92,7 @@ export const createVoiceCoreFrom = (
 export const createVoiceCore = (config: VoiceCoreConfig = {}): VoiceCore => {
   const logger = config.logger ?? silentLogger;
   const codex = new CodexAuth({ codexHome: config.codexHome, codexBin: config.codexBin, logger });
-  const claude = new ClaudeAuth({ configDir: config.claudeConfigDir, claudeBin: config.claudeBin, logger });
+  const claude = new ClaudeAuth({ configDir: config.claudeConfigDir, claudeBin: config.claudeBin, keychain: config.claudeKeychain === false ? false : undefined, logger });
   const disabled = new Set(config.disabled ?? []);
   const all: Provider[] = [
     new ChatGptProvider(codex),

@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gerado por scripts/gen_theme_icons.py: abertura no tema escolhido. -->
+<resources>
+    <style name="Theme.Dita.Splash.tinta" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF0E172B</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_tinta</item>
+    </style>
+    <style name="Theme.Dita.Splash.neon86" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF180B2C</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_neon86</item>
+    </style>
+    <style name="Theme.Dita.Splash.faixa" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF0A0A0A</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_faixa</item>
+    </style>
+    <style name="Theme.Dita.Splash.nevasca" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF291B13</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_nevasca</item>
+    </style>
+    <style name="Theme.Dita.Splash.pulp" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FFF7F1EB</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_pulp</item>
+    </style>
+    <style name="Theme.Dita.Splash.aluminio" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FFF9F9FA</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_aluminio</item>
+    </style>
+    <style name="Theme.Dita.Splash.galaxia" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF081229</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_galaxia</item>
+    </style>
+    <style name="Theme.Dita.Splash.obsidiana" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF0C0C0E</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_obsidiana</item>
+    </style>
+    <style name="Theme.Dita.Splash.caramelo" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF553419</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_caramelo</item>
+    </style>
+    <style name="Theme.Dita.Splash.linho" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FFF9F7F4</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_linho</item>
+    </style>
+    <style name="Theme.Dita.Splash.titanio" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF4D5156</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_titanio</item>
+    </style>
+    <style name="Theme.Dita.Splash.cromo" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF1E2227</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_cromo</item>
+    </style>
+    <style name="Theme.Dita.Splash.anodizado" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF163762</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_anodizado</item>
+    </style>
+    <style name="Theme.Dita.Splash.verniz" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF0F0F0F</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_verniz</item>
+    </style>
+    <style name="Theme.Dita.Splash.gelo" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FFF5F8FB</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_gelo</item>
+    </style>
+    <style name="Theme.Dita.Splash.grafite" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FF141416</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_grafite</item>
+    </style>
+    <style name="Theme.Dita.Splash.doce" parent="Theme.VoiceKeyboard">
+        <item name="android:windowSplashScreenBackground">#FFFCF4F8</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_doce</item>
+    </style>
+</resources>

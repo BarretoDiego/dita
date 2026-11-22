@@ -19,7 +19,21 @@ export interface ClaudeAuthOptions {
   claudeBin?: string;
   refreshBeforeMs?: number;
   logger?: Logger;
+  /**
+   * No macOS o Claude Code guarda o login no Keychain (item "Claude Code-credentials"), não em arquivo.
+   * Quando o arquivo não existe, o relay lê de lá (só leitura). Padrão: ligado no macOS.
+   */
+  keychain?: boolean;
+  /** Para testes: devolve o JSON guardado no Keychain. */
+  readKeychain?: () => Promise<string>;
 }
+
+const KEYCHAIN_SERVICE = 'Claude Code-credentials';
+
+const readMacKeychain = async (): Promise<string> => {
+  const { stdout } = await execFileAsync('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'], { timeout: 15_000 });
+  return stdout.trim();
+};
 
 /**
  * Lê o login claude.ai do Claude Code (.credentials.json) sem escrever nele.
@@ -34,20 +48,35 @@ export class ClaudeAuth {
   readonly #log: Logger;
   #refreshing: Promise<void> | null = null;
   #version: string | null = null;
+  readonly #keychain: boolean;
+  readonly #readKeychain: () => Promise<string>;
 
   constructor(opts: ClaudeAuthOptions = {}) {
     this.configDir = opts.configDir ?? join(homedir(), '.claude');
     this.#bin = opts.claudeBin ?? 'claude';
     this.#refreshBeforeMs = opts.refreshBeforeMs ?? 5 * 60_000;
     this.#log = opts.logger ?? silentLogger;
+    // O item do Keychain é o do diretório padrão; com CLAUDE_CONFIG_DIR próprio o Claude Code usa outro nome.
+    this.#keychain = (opts.keychain ?? process.platform === 'darwin') && (!!opts.readKeychain || this.configDir === join(homedir(), '.claude'));
+    this.#readKeychain = opts.readKeychain ?? readMacKeychain;
+  }
+
+  async #readRaw(): Promise<string> {
+    try {
+      return await readFile(join(this.configDir, '.credentials.json'), 'utf8');
+    } catch (e) {
+      if (!this.#keychain || (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      return await this.#readKeychain();
+    }
   }
 
   async read(): Promise<ClaudeCredentials> {
     let parsed: { claudeAiOauth?: { accessToken?: string; expiresAt?: number } };
     try {
-      parsed = JSON.parse(await readFile(join(this.configDir, '.credentials.json'), 'utf8'));
+      parsed = JSON.parse(await this.#readRaw());
     } catch (e) {
-      throw new RelayError('claude_auth_unreadable', `Não consegui ler ${this.configDir}/.credentials.json. Rode 'claude' e faça login.`, 503, { cause: e });
+      const where = this.#keychain ? `${this.configDir}/.credentials.json nem o Keychain` : `${this.configDir}/.credentials.json`;
+      throw new RelayError('claude_auth_unreadable', `Não consegui ler ${where}. Rode 'claude auth login'.`, 503, { cause: e });
     }
     const o = parsed.claudeAiOauth;
     if (!o?.accessToken) throw new RelayError('claude_auth_missing', 'Claude Code sem login claude.ai (OAuth).', 503);
@@ -60,7 +89,7 @@ export class ClaudeAuth {
     this.#log.info('claude token perto de expirar; pedindo refresh ao Claude Code');
     await this.refresh();
     const next = await this.read();
-    if (next.expiresAt <= Date.now()) throw new RelayError('claude_auth_expired', 'Login do Claude Code expirou; rode `claude` no homelab.', 503);
+    if (next.expiresAt <= Date.now()) throw new RelayError('claude_auth_expired', 'Login do Claude Code expirou; rode `claude auth login`.', 503);
     return next;
   }
 

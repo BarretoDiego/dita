@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material.icons.outlined.Keyboard
@@ -96,11 +99,12 @@ private const val MIC_KEY = "mic"
  */
 @Composable
 fun KeyboardScreen(ime: VoiceImeService) {
-    VoiceTheme {
+    VoiceTheme(ime.settings.themeMode, ime.settings.appearance) {
         val kc = LocalKeyColors.current
         val dims = rememberKbDims(ime.settings)
-        androidx.compose.runtime.CompositionLocalProvider(LocalKbDims provides dims) {
-        Surface(color = kc.board, modifier = Modifier.fillMaxWidth()) {
+        val light = if (ime.settings.lightMotion) ime.tiltLight else lightVector(ime.settings.lightAngle)
+        androidx.compose.runtime.CompositionLocalProvider(LocalKbDims provides dims, LocalLight provides light) {
+        Surface(color = Color.Transparent, modifier = Modifier.fillMaxWidth().material(LocalAppearance.current.finish, kc.board, LocalDark.current, isKey = false)) {
             val navInset = with(androidx.compose.ui.platform.LocalDensity.current) { ime.navInsetPx.toDp() }
             Box(Modifier.fillMaxWidth().padding(bottom = navInset + 6.dp)) {
                 SharedTransitionLayout {
@@ -159,17 +163,25 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                     }
                 }
                 val gear: @Composable () -> Unit = { StripIcon(Icons.Outlined.Settings, "Configurações do Dita", onClick = ime::openSettings) }
-                if (right) gear() else mic()
+                val micOrSpacer: @Composable () -> Unit = { if (ime.field.voice) mic() else Spacer(Modifier.width(44.dp)) }
+                if (right) gear() else micOrSpacer()
                 Suggestions(ime, Modifier.weight(1f))
-                ime.emojiSuggestion?.let { e ->
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = ime.emojiSuggestion != null,
+                    enter = scaleIn(Motion.settle, initialScale = 0.4f) + fadeIn(tween(120)),
+                    exit = scaleOut(tween(120), targetScale = 0.6f) + fadeOut(tween(100)),
+                ) {
+                    val e = ime.emojiSuggestion ?: ""
+                    Row {
                     Box(
                         Modifier.size(40.dp).clip(CircleShape).background(LocalKeyColors.current.key)
-                            .combinedClickable(onClickLabel = "Inserir $e") { ime.pickEmojiSuggestion(e) },
+                            .pressable("Inserir $e", 0.85f) { ime.pickEmojiSuggestion(e) },
                         contentAlignment = Alignment.Center,
                     ) { Text(e, fontSize = 22.sp) }
                     androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
+                    }
                 }
-                if (right) mic() else gear()
+                if (right) micOrSpacer() else gear()
             }
         }
         with(anim) {
@@ -202,22 +214,29 @@ private fun Suggestions(ime: VoiceImeService, modifier: Modifier) {
                     .weight(1f)
                     .fillMaxHeight()
                     .padding(vertical = 6.dp, horizontal = 2.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .then(if (word != null) Modifier.combinedClickable(onClickLabel = "Usar $word") { ime.pickSuggestion(word) } else Modifier),
+                    .clip(RoundedCornerShape(Radii.control))
+                    .then(if (word != null) Modifier.pressable("Usar $word", 0.94f) { ime.pickSuggestion(word) } else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                if (word != null) {
-                    Text(
-                        word,
-                        fontSize = 16.sp,
-                        fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Normal,
-                        color = kc.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                // Cada palavra nova sobe de leve no lugar da anterior.
+                AnimatedContent(
+                    targetState = word,
+                    transitionSpec = { (fadeIn(tween(120)) + slideInVertically(tween(160)) { it / 3 }) togetherWith fadeOut(tween(80)) },
+                    label = "sug$i",
+                ) { w ->
+                    if (w != null) {
+                        Text(
+                            w,
+                            fontSize = 16.sp,
+                            fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Normal,
+                            color = kc.onBoard,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-            if (i < 2) Box(Modifier.width(1.dp).height(18.dp).background(kc.hint.copy(alpha = if (list.size > i + 1) 0.3f else 0f)))
+            if (i < 2) Box(Modifier.width(1.dp).height(18.dp).background(kc.onBoardHint.copy(alpha = if (list.size > i + 1) 0.3f else 0f)))
         }
     }
 }
@@ -268,13 +287,13 @@ private fun ProviderChip(p: ProviderId, selected: Boolean, onClick: () -> Unit) 
     val c = MaterialTheme.colorScheme
     val kc = LocalKeyColors.current
     val bg by animateColorAsState(if (selected) c.secondary else Color.Transparent, label = "chipBg")
-    val fg by animateColorAsState(if (selected) c.onSecondary else kc.label, label = "chipFg")
+    val fg by animateColorAsState(if (selected) c.onSecondary else kc.onBoard, label = "chipFg")
     Box(
         Modifier
             .height(32.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(CircleShape)
             .background(bg)
-            .combinedClickable(onClickLabel = "Usar ${p.title}", onClick = onClick)
+            .pressable("Usar ${p.title}", 0.92f, onClick = onClick)
             .semantics { contentDescription = p.title; this.selected = selected }
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
@@ -299,34 +318,45 @@ private fun Hint(ime: VoiceImeService, height: androidx.compose.ui.unit.Dp, modi
         is Phase.Recording -> {
             val secs = ((now - phase.startedAt) / 1000).coerceAtLeast(0)
             val action = if (phase.tapMode) "toque para terminar" else "solte para terminar"
-            "Ouvindo %d:%02d, %s".format(secs / 60, secs % 60, action) to kc.label
+            "Ouvindo %d:%02d, %s".format(secs / 60, secs % 60, action) to kc.onBoard
         }
-        is Phase.Transcribing -> "Escrevendo com ${phase.provider.short}…" to kc.hint
-        is Phase.Done -> "“${phase.text}”" to kc.hint
-        is Phase.Message -> phase.text to (if (phase.isError) c.error else kc.hint)
-        Phase.Idle -> "Toque para falar ou segure enquanto fala" to kc.hint
+        is Phase.Transcribing -> "Escrevendo com ${phase.provider.short}…" to kc.onBoardHint
+        is Phase.Done -> "“${phase.text}”" to kc.onBoardHint
+        is Phase.Message -> phase.text to (if (phase.isError) c.error else kc.onBoardHint)
+        Phase.Idle -> "Toque para falar ou segure enquanto fala" to kc.onBoardHint
     }
-    Text(
-        text,
-        color = color,
-        fontFamily = BrandFont,
-        fontWeight = FontWeight(600),
-        fontSize = 17.sp,
-        lineHeight = 22.sp,
-        textAlign = TextAlign.Center,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-            .then(if (phase is Phase.Message && phase.openSettings) Modifier.combinedClickable(onClick = ime::openSettings) else Modifier),
-    )
+    val animColor by animateColorAsState(color, tween(220), label = "hintColor")
+    // Troca de estado (ouvindo → escrevendo → texto) desliza de leve; o cronômetro só atualiza o número.
+    AnimatedContent(
+        targetState = phase::class to ((phase as? Phase.Message)?.text ?: (phase as? Phase.Done)?.text),
+        transitionSpec = { (fadeIn(tween(180, delayMillis = 40)) + slideInVertically(tween(220)) { it / 4 }) togetherWith (fadeOut(tween(100)) + slideOutVertically(tween(160)) { -it / 6 }) },
+        label = "hint",
+        modifier = modifier.fillMaxWidth().height(height),
+    ) { _ ->
+        Text(
+            text,
+            color = animColor,
+            fontFamily = BrandFont,
+            fontWeight = FontWeight(600),
+            fontSize = 17.sp,
+            lineHeight = 22.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .then(if (phase is Phase.Message && phase.openSettings) Modifier.combinedClickable(onClick = ime::openSettings) else Modifier),
+        )
+    }
 }
 
 @Composable
 private fun MicRow(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope, micBox: androidx.compose.ui.unit.Dp) {
-    val side = (micBox * 0.4f).coerceIn(40.dp, 54.dp)
+    // Cada lado tem 2 botões redondos: o tamanho sai da largura que sobra, para nunca virarem ovais em telas estreitas.
+    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val perSide = (screenW - 24.dp - micBox) / 2
+    val side = minOf((micBox * 0.4f).coerceIn(40.dp, 54.dp), (perSide - 10.dp) / 2)
     val scope = rememberCoroutineScope()
     val busy = ime.phase is Phase.Recording || ime.phase is Phase.Transcribing
     val sides = with(anim) {
@@ -353,7 +383,7 @@ private fun MicRow(ime: VoiceImeService, shared: SharedTransitionScope, anim: An
                 Modifier
                     .size(side)
                     .clip(CircleShape)
-                    .background(kc.key)
+                    .material(LocalAppearance.current.finish, kc.key, LocalDark.current, isKey = true, radius = side / 2)
                     .semantics { contentDescription = "Apagar"; role = Role.Button }
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -385,6 +415,12 @@ private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim:
     val ring = MaterialTheme.colorScheme.primary
 
     val level by animateFloatAsState(if (recording) ime.level else 0f, spring(stiffness = 300f), label = "level")
+    var held by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val pressScale by animateFloatAsState(if (held) 0.92f else 1f, Motion.press, label = "micPress")
+    var flash by remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(phase) {
+        if (phase is Phase.Done) { flash = true; delay(1100); flash = false } else flash = false
+    }
     val breathe = rememberInfiniteTransition(label = "breathe")
     val pulse by breathe.animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart), label = "pulse")
 
@@ -403,8 +439,10 @@ private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim:
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    held = true
                     ime.onMicPress()
                     waitForUpOrCancellation()
+                    held = false
                     ime.onMicRelease()
                 }
             },
@@ -429,8 +467,10 @@ private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim:
                         resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
                         boundsTransform = { _, _ -> spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow) },
                     )
-                    .size(box * 0.57f),
+                    .size(box * 0.57f)
+                    .graphicsLayer { scaleX = pressScale; scaleY = pressScale },
                 iconSize = (box * 0.25f).coerceAtMost(38.dp),
+                done = flash,
             )
         }
     }
@@ -438,16 +478,23 @@ private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim:
 
 /** O disco do microfone: o mesmo nos dois modos, só muda de tamanho e de lugar. */
 @Composable
-private fun MicDisc(recording: Boolean, transcribing: Boolean, modifier: Modifier, iconSize: androidx.compose.ui.unit.Dp) {
+private fun MicDisc(recording: Boolean, transcribing: Boolean, modifier: Modifier, iconSize: androidx.compose.ui.unit.Dp, done: Boolean = false) {
     val c = MaterialTheme.colorScheme
-    val active = recording || transcribing
-    val fill by animateColorAsState(if (active) c.primary else c.primaryContainer, label = "fill")
-    val tint by animateColorAsState(if (active) c.onPrimary else c.onPrimaryContainer, label = "tint")
+    val active = recording || transcribing || done
+    val fill by animateColorAsState(if (active) c.primary else c.primaryContainer, tween(220), label = "fill")
+    val tint by animateColorAsState(if (active) c.onPrimary else c.onPrimaryContainer, tween(220), label = "tint")
     Box(modifier.clip(CircleShape).background(fill), contentAlignment = Alignment.Center) {
-        if (transcribing) {
-            CircularProgressIndicator(Modifier.size(iconSize * 0.9f), color = tint, strokeWidth = 3.dp)
-        } else {
-            Icon(Icons.Filled.Mic, null, tint = tint, modifier = Modifier.size(iconSize))
+        // Microfone → girando enquanto escreve → ✓ quando o texto entra → microfone de novo.
+        AnimatedContent(
+            targetState = when { transcribing -> 1; done -> 2; else -> 0 },
+            transitionSpec = { (scaleIn(Motion.settle, initialScale = 0.5f) + fadeIn(tween(120))) togetherWith (scaleOut(tween(120), targetScale = 0.6f) + fadeOut(tween(90))) },
+            label = "micIcon",
+        ) { state ->
+            when (state) {
+                1 -> CircularProgressIndicator(Modifier.size(iconSize * 0.9f), color = tint, strokeWidth = 3.dp)
+                2 -> Icon(Icons.Filled.Check, null, tint = tint, modifier = Modifier.size(iconSize))
+                else -> Icon(Icons.Filled.Mic, null, tint = tint, modifier = Modifier.size(iconSize))
+            }
         }
     }
 }
@@ -459,8 +506,8 @@ private fun RoundKey(icon: ImageVector, label: String, modifier: Modifier = Modi
         modifier
             .size(size)
             .clip(CircleShape)
-            .background(kc.key)
-            .combinedClickable(onClickLabel = label, onClick = onClick)
+            .material(LocalAppearance.current.finish, kc.key, LocalDark.current, isKey = true, radius = size / 2)
+            .pressable(label, 0.88f, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, null, tint = kc.label, modifier = Modifier.size(22.dp)) }
@@ -479,8 +526,8 @@ private fun StripIcon(
         modifier
             .size(44.dp)
             .clip(CircleShape)
-            .combinedClickable(onClickLabel = label, onClick = onClick, onLongClick = onLongClick)
+            .pressable(label, 0.86f, onLongClick, onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, null, tint = kc.hint, modifier = Modifier.size(22.dp)) }
+    ) { Icon(icon, null, tint = kc.onBoardHint, modifier = Modifier.size(22.dp)) }
 }

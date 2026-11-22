@@ -43,7 +43,7 @@ sealed interface Phase {
 }
 
 enum class Shift { OFF, ONCE, LOCK }
-enum class EnterAction { RETURN, SEARCH, SEND, GO, NEXT, DONE }
+enum class EnterAction { RETURN, SEARCH, SEND, GO, NEXT, PREVIOUS, DONE }
 
 class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -79,6 +79,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Campo de senha, número etc.: sem sugestões nem deslizar. */
     var plainField by mutableStateOf(false)
         private set
+    /** Tipo do campo atual: layout e o que fica ligado. */
+    var field by mutableStateOf(FieldSpec.DEFAULT)
+        private set
 
     /** Altura da barra de navegação (px): a janela do teclado desenha por baixo dela. */
     var navInsetPx by androidx.compose.runtime.mutableIntStateOf(0)
@@ -100,6 +103,41 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Muda quando figurinhas são criadas/baixadas, para o painel reler. */
     var stickerTick by mutableStateOf(0)
         private set
+
+    private var lastProfilePull = 0L
+
+    // ---- Luz que segue o movimento (só com o teclado aberto e acabamento brilhante) ----
+    var tiltLight by mutableStateOf(lightVector(315))
+        private set
+    private var sensorOn = false
+    private var gx = 0f
+    private var gy = 0f
+    private val gravityListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            // Filtro passa-baixa: a luz desliza em vez de tremer.
+            gx += (e.values[0] / 9.81f - gx) * 0.12f
+            gy += (e.values[1] / 9.81f - gy) * 0.12f
+            val base = lightVector(settings.lightAngle)
+            // Inclinar para a direita leva o brilho para a esquerda, como uma luz parada no ambiente.
+            val v = androidx.compose.ui.geometry.Offset(base.x + gx * 1.4f, base.y - (gy - 0.6f) * 1.2f)
+            val len = kotlin.math.sqrt(v.x * v.x + v.y * v.y).coerceAtLeast(0.001f)
+            tiltLight = androidx.compose.ui.geometry.Offset(v.x / len, v.y / len)
+        }
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+    }
+
+    private fun updateSensor(visible: Boolean) {
+        val want = visible && settings.lightMotion && settings.finish.glossy && shadersSupported
+        if (want == sensorOn) return
+        val sm = getSystemService(SENSOR_SERVICE) as android.hardware.SensorManager
+        if (want) {
+            val g = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY) ?: sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return
+            sm.registerListener(gravityListener, g, android.hardware.SensorManager.SENSOR_DELAY_UI)
+        } else {
+            sm.unregisterListener(gravityListener)
+        }
+        sensorOn = want
+    }
 
     private var lexicon: Lexicon? = null
     private var lexiconDict: String? = null
@@ -154,7 +192,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun learn(word: String, delta: Int = 1) {
         val lex = lexicon ?: return
-        if (!settings.learn || plainField) return
+        if (!settings.learn || !field.learn) return
         lex.learn(word, delta)
         saveJob?.cancel()
         saveJob = scope.launch {
@@ -186,7 +224,13 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             setViewTreeSavedStateRegistryOwner(this@VoiceImeService)
             setContent { KeyboardScreen(this@VoiceImeService) }
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-                navInsetPx = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom
+                val nav = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom
+                val tap = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.tappableElement()).bottom
+                val frameId = resources.getIdentifier("navigation_bar_frame_height", "dimen", "android")
+                val frame = if (frameId != 0) resources.getDimensionPixelSize(frameId) else 0
+                // Android 15+ com navegação por gestos: o sistema desenha os botões "trocar teclado" e
+                // "esconder" numa faixa mais alta que a barra de navegação. Reserva a faixa inteira.
+                navInsetPx = if (nav > 0) maxOf(nav, tap, frame) else maxOf(nav, tap)
                 insets
             }
         }.also { composeView = it }
@@ -223,6 +267,27 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             phase = Phase.Message("Configure o servidor no app Dita", isError = true, openSettings = true)
         }
         configureForField(info)
+        pullProfile()
+        updateSensor(true)
+        // Ícone do app no tema: troca quando o teclado abre em OUTRO app. O launcher fecha a tarefa
+        // do app quando o ícone muda; assim a tela do Dita nunca fecha na frente do usuário.
+        if (info?.packageName != null && info.packageName != packageName) {
+            runCatching { IconSwitcher.applyIfHidden(this, settings.appearance) }
+        }
+    }
+
+    /** Mudanças feitas no Dita Desktop chegam quando o teclado abre (no máximo a cada 30 s). */
+    private fun pullProfile() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastProfilePull < 30_000) return
+        lastProfilePull = now
+        scope.launch {
+            ProfileSync.pull(this@VoiceImeService, settings)?.let { fresh ->
+                prefs.save(fresh)
+                settings = prefs.load()
+                loadLexicon()
+            }
+        }
     }
 
     private fun currentInputMethodSubtypeIsVoice(): Boolean =
@@ -230,23 +295,19 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun configureForField(info: EditorInfo?) {
         val type = info?.inputType ?: 0
-        val cls = type and InputType.TYPE_MASK_CLASS
-        val variation = type and InputType.TYPE_MASK_VARIATION
-        val password = cls == InputType.TYPE_CLASS_TEXT && variation in setOf(
-            InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-        )
-        val noSuggest = type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0
-        plainField = password || noSuggest || cls != InputType.TYPE_CLASS_TEXT
-        page = if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME) Page.SYMBOLS else Page.LETTERS
         val opts = info?.imeOptions ?: 0
-        val multiLine = type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
-        enterAction = if (opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0 || multiLine) EnterAction.RETURN else when (opts and EditorInfo.IME_MASK_ACTION) {
+        field = FieldSpec.from(type, opts)
+        plainField = !field.suggestions
+        page = field.page
+        // Senha nunca vai para a nuvem: sai do ditado.
+        if (!field.voice && mode == KbMode.VOICE) mode = KbMode.KEYS
+        if (!field.emoji && mode == KbMode.EMOJI) mode = KbMode.KEYS
+        enterAction = if (opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0 || field.multiLine) EnterAction.RETURN else when (opts and EditorInfo.IME_MASK_ACTION) {
             EditorInfo.IME_ACTION_SEARCH -> EnterAction.SEARCH
             EditorInfo.IME_ACTION_SEND -> EnterAction.SEND
             EditorInfo.IME_ACTION_GO -> EnterAction.GO
             EditorInfo.IME_ACTION_NEXT -> EnterAction.NEXT
+            EditorInfo.IME_ACTION_PREVIOUS -> EnterAction.PREVIOUS
             EditorInfo.IME_ACTION_DONE -> EnterAction.DONE
             else -> EnterAction.RETURN
         }
@@ -273,10 +334,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             phase = Phase.Idle
         }
         level = 0f
+        updateSensor(false)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
     }
 
     override fun onDestroy() {
+        updateSensor(false)
         recorder.cancel()
         scope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
@@ -344,10 +407,14 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     fun sendSticker(pack: StickerPack, item: StickerItem) {
-        haptic()
         val err = StickerSender.send(this, currentInputConnection, currentInputEditorInfo, stickers.file(pack.id, item.file))
-        if (err != null) android.widget.Toast.makeText(this, err, android.widget.Toast.LENGTH_SHORT).show()
-        else stickers.markRecent("${pack.id}/${item.file}")
+        if (err != null) {
+            feel(Haptic.REJECT)
+            android.widget.Toast.makeText(this, err, android.widget.Toast.LENGTH_SHORT).show()
+        } else {
+            feel(Haptic.CONFIRM)
+            stickers.markRecent("${pack.id}/${item.file}")
+        }
     }
 
     fun openStickers() {
@@ -356,6 +423,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     /** Mic da barra: abre o ditado já ouvindo (toque no mic grande termina). */
     fun startDictationFromKeys() {
+        if (!field.voice) return
         haptic()
         setModeInternal(KbMode.VOICE)
         if (phase is Phase.Recording || phase is Phase.Transcribing) return
@@ -451,11 +519,13 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     phase = Phase.Message("Nada reconhecido. Tente falar mais perto.", isError = false)
                 } else {
                     insertDictation(result.text)
+                    feel(Haptic.CONFIRM)
                     phase = Phase.Done(result.text, provider, result.elapsedMs)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                feel(Haptic.REJECT)
                 phase = Phase.Message(e.message ?: "Falha ao transcrever", isError = true)
             }
         }
@@ -538,7 +608,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 KeyKind.TO_SYMBOLS -> page = Page.SYMBOLS
                 KeyKind.TO_SYMBOLS2 -> page = Page.SYMBOLS2
                 KeyKind.TO_LETTERS -> page = Page.LETTERS
-                KeyKind.SHIFT -> Unit
+                KeyKind.SHIFT, KeyKind.NONE -> Unit
             }
             return
         }
@@ -552,6 +622,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             KeyKind.TO_SYMBOLS -> page = Page.SYMBOLS
             KeyKind.TO_SYMBOLS2 -> page = Page.SYMBOLS2
             KeyKind.TO_LETTERS -> { page = Page.LETTERS; autoShift() }
+            KeyKind.NONE -> Unit
         }
     }
 
@@ -569,6 +640,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun typeText(s: String) {
         emojiQuery?.let { emojiQuery = it + s; return }
         val ic = currentInputConnection ?: return
+        if (field.kind == FieldKind.RAW && s.length == 1) {
+            // Terminal e afins: manda como tecla, não como texto.
+            sendKeyChar(if (shift != Shift.OFF) s[0].uppercaseChar() else s[0])
+            if (shift == Shift.ONCE) shift = Shift.OFF
+            return
+        }
         var text = if (s.length == 1 && s[0].isLetter() && shift != Shift.OFF) s.uppercase() else s
         val punct = text.length == 1 && text[0] in ".,!?;:…"
         if (punct) learnTypedWord()
@@ -595,7 +672,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         lastInserted = null
         lastGlide = null
         // Dois espaços seguidos viram ". "
-        if (now - lastSpaceAt < 450 && b.length == 2 && b[1] == ' ' && b[0].isLetterOrDigit()) {
+        if (field.kind == FieldKind.RAW) {
+            sendKeyChar(' ')
+        } else if (field.isTextLike && now - lastSpaceAt < 450 && b.length == 2 && b[1] == ' ' && b[0].isLetterOrDigit()) {
             ic.beginBatchEdit()
             ic.deleteSurroundingText(1, 0)
             ic.commitText(". ", 1)
@@ -606,7 +685,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             lastSpaceAt = now
         }
         autoSpaced = false
-        if (page != Page.LETTERS) page = Page.LETTERS
+        if (page == Page.SYMBOLS || page == Page.SYMBOLS2) page = Page.LETTERS
         autoShift()
         refreshSuggestions()
     }
@@ -616,6 +695,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (steps == 0) return
         lastGlide = null
         autoSpaced = false
+        feel(Haptic.TICK)
         val code = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         repeat(kotlin.math.abs(steps)) { sendDownUpKeyEvents(code) }
     }
@@ -624,7 +704,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun onGlide(points: List<P>, centers: Map<Char, P>) {
         val lex = lexicon ?: return
         val results = lex.decodeGesture(points, centers, 1f)
-        if (results.isEmpty()) return
+        if (results.isEmpty()) { feel(Haptic.REJECT); return }
+        feel(Haptic.GESTURE_END)
         val ic = currentInputConnection ?: return
         val word = applyCase(lex.display(results[0]))
         val b = before(1)
@@ -667,10 +748,10 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val current = currentWord()
         val cased = if (current.firstOrNull()?.isUpperCase() == true) word.replaceFirstChar { it.uppercaseChar() } else word
         ic.deleteSurroundingText(current.length, 0)
-        ic.commitText("$cased ", 1)
+        ic.commitText(if (field.autoSpace) "$cased " else cased, 1)
         learn(cased)
         ic.endBatchEdit()
-        autoSpaced = true
+        autoSpaced = field.autoSpace
         lastGlide = null
         if (shift == Shift.ONCE) shift = Shift.OFF
         autoShift()
@@ -708,7 +789,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private fun autoShift() {
         if (shift == Shift.LOCK || page != Page.LETTERS) return
         val info = currentInputEditorInfo ?: return
-        val caps = currentInputConnection?.getCursorCapsMode(info.inputType) ?: 0
+        val flags = if (field.capWords) info.inputType or InputType.TYPE_TEXT_FLAG_CAP_WORDS else info.inputType
+        val caps = currentInputConnection?.getCursorCapsMode(flags) ?: 0
         shift = if (caps != 0) Shift.ONCE else Shift.OFF
     }
 
@@ -736,8 +818,10 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
     }
 
-    private fun haptic() {
-        if (settings.haptics) composeView?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+    private fun haptic() = feel(Haptic.TAP)
+
+    fun feel(kind: Haptic) {
+        if (settings.haptics) composeView?.haptic(kind)
     }
 
     companion object {

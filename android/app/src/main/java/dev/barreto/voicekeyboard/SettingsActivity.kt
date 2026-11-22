@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,6 +88,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -95,25 +97,63 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
 
 class SettingsActivity : ComponentActivity() {
+    override fun onStart() { super.onStart(); IconSwitcher.visibleScreens++ }
+    override fun onStop() { super.onStop(); IconSwitcher.visibleScreens-- }
+
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val prefs = Prefs(this)
+        applyThemeLink(intent, prefs)
         prefetchCutout(this)
-        setContent { VoiceTheme { SettingsScreen(prefs) } }
+        setContent {
+            // O app inteiro acompanha o tema escolhido, ao vivo.
+            var look by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.load().appearance) }
+            VoiceTheme(look.mode, look, forApp = true) { SettingsScreen(prefs) { look = it } }
+        }
     }
+}
+
+/** Aplica um tema vindo de link (dita://tema?c=código ou ?preset=id). */
+private fun android.app.Activity.applyThemeLink(intent: Intent?, prefs: Prefs) {
+    val data = intent?.data ?: return
+    if (data.scheme != "dita" || data.host != "tema") return
+    val current = prefs.load()
+    val preset = data.getQueryParameter("preset")?.let { id -> Presets.all.firstOrNull { it.id == id } }
+    val code = data.getQueryParameter("c")?.let { Appearance.fromCode(Appearance.CODE_PREFIX + it.removePrefix(Appearance.CODE_PREFIX)) }
+    val (name, look) = when {
+        preset != null -> preset.name to preset.look
+        code != null -> code
+        else -> {
+            android.widget.Toast.makeText(this, "Link de tema inválido", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+    }
+    prefs.save(current.withAppearance(look))
+    android.widget.Toast.makeText(this, "Tema \"$name\" aplicado", android.widget.Toast.LENGTH_SHORT).show()
 }
 
 private fun Context.isImeEnabled(): Boolean =
     getSystemService(InputMethodManager::class.java).enabledInputMethodList.any { it.packageName == packageName }
 
-private fun Context.isImeSelected(): Boolean =
-    Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$packageName/") == true
+/** No Android 14+ a configuração do sistema não é mais legível pelo app: usa a API própria. */
+private fun Context.isImeSelected(): Boolean {
+    if (android.os.Build.VERSION.SDK_INT >= 34) {
+        return getSystemService(InputMethodManager::class.java).currentInputMethodInfo?.packageName == packageName
+    }
+    return Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$packageName/") == true
+}
 
 private fun Context.hasMic(): Boolean =
     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -132,7 +172,7 @@ private sealed interface Server {
 }
 
 @Composable
-private fun SettingsScreen(prefs: Prefs) {
+private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var s by remember { mutableStateOf(prefs.load()) }
@@ -143,9 +183,103 @@ private fun SettingsScreen(prefs: Prefs) {
     var checkTick by remember { mutableIntStateOf(0) }
     var sheet by remember { mutableStateOf<String?>(null) }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { mic = it }
+    var pairing by remember { mutableStateOf<String?>(null) }
+    var pasting by remember { mutableStateOf(false) }
+
+    var confirmCode by remember { mutableStateOf<String?>(null) }
+    var pairJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    /**
+     * Lê o QR (ou código colado), pede para entrar no primeiro endereço que responde,
+     * mostra o código de 6 dígitos e espera o "Aprovar" no computador.
+     */
+    fun pairWith(raw: String) {
+        val info = Pairing.parse(raw)
+        if (info == null) {
+            android.widget.Toast.makeText(ctx, "Esse QR não é de um Dita Desktop (ou é de uma versão antiga)", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        pairJob = scope.launch {
+            pairing = "Conectando a ${info.name}…"
+            val device = (android.os.Build.MODEL ?: "Android").take(40)
+            val nonce = Pairing.newNonce()
+            val expected = Pairing.code(info.secret, nonce)
+            var url: String? = null
+            var claim: RelayClient.Claim? = null
+            var lastError: String? = null
+            for (u in info.urls) {
+                try {
+                    claim = RelayClient.claim(u, info.secret, device, nonce, info.fingerprint)
+                    url = u
+                    break
+                } catch (e: Exception) {
+                    lastError = e.message
+                }
+            }
+            if (url == null || claim == null) {
+                pairing = null
+                android.widget.Toast.makeText(ctx, "Nenhum endereço respondeu (${lastError ?: "sem conexão"}). Confira o Tailscale ou a mesma rede Wi-Fi.", android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (claim.code != expected) {
+                pairing = null
+                android.widget.Toast.makeText(ctx, "O código do computador não confere. Pareamento cancelado por segurança.", android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            confirmCode = expected
+            pairing = "Confirme o código no computador"
+            val deadline = System.currentTimeMillis() + 120_000
+            var result: RelayClient.ClaimStatus? = null
+            while (System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(1500)
+                result = runCatching { RelayClient.claimStatus(url, claim.requestId, info.secret, info.fingerprint) }.getOrNull() ?: continue
+                if (result.status != "pending") break
+            }
+            confirmCode = null
+            pairing = null
+            when {
+                result?.status == "approved" && result.token != null -> {
+                    s = s.copy(
+                        relayUrl = url,
+                        relayFallbacks = info.urls.filter { it != url }.joinToString("\n"),
+                        token = result.token,
+                        pinFp = info.fingerprint.orEmpty(),
+                        pairedName = result.name ?: info.name,
+                    )
+                    checkTick++
+                    sheet = null
+                    android.widget.Toast.makeText(ctx, "Conectado a ${result.name ?: info.name}", android.widget.Toast.LENGTH_LONG).show()
+                }
+                result?.status == "denied" -> android.widget.Toast.makeText(ctx, "O computador recusou o pareamento", android.widget.Toast.LENGTH_LONG).show()
+                else -> android.widget.Toast.makeText(ctx, "O pareamento expirou. Gere um novo QR no computador.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun scanQr() {
+        val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+            .build()
+        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(ctx, options).startScan()
+            .addOnSuccessListener { b -> b.rawValue?.let(::pairWith) }
+            .addOnFailureListener { e -> android.widget.Toast.makeText(ctx, "Leitor de QR indisponível: ${e.message}. Use \"Colar código\".", android.widget.Toast.LENGTH_LONG).show() }
+    }
 
     // Salva a cada mudança: o teclado relê as preferências quando aparece.
-    LaunchedEffect(s) { prefs.save(s) }
+    LaunchedEffect(s) { prefs.save(s); onAppearance(s.appearance) }
+    LaunchedEffect(s.appearance) { (ctx as? android.app.Activity)?.let { IconSwitcher.applySplash(it, s.appearance) } }
+
+    // Sincroniza com o Dita Desktop: traz ao abrir, envia ~1 s depois de cada mudança.
+    var synced by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        ProfileSync.pull(ctx, s)?.let { s = it }
+        synced = true
+    }
+    LaunchedEffect(s, synced) {
+        if (!synced) return@LaunchedEffect
+        kotlinx.coroutines.delay(1200)
+        ProfileSync.push(ctx, s)
+    }
     LifecycleResumeEffect(Unit) {
         mic = ctx.hasMic(); enabled = ctx.isImeEnabled(); selected = ctx.isImeSelected()
         onPauseOrDispose { }
@@ -176,12 +310,16 @@ private fun SettingsScreen(prefs: Prefs) {
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(28.dp))
+            // Um único momento de entrada: marca e painel de estado sobem juntos ao abrir.
+            val enter = remember { androidx.compose.animation.core.Animatable(0f) }
+            LaunchedEffect(Unit) { enter.animateTo(1f, androidx.compose.animation.core.tween(420, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
+            Column(Modifier.graphicsLayer { alpha = enter.value; translationY = (1f - enter.value) * 24.dp.toPx() }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                BrandMark(Modifier.size(56.dp))
+                BrandMark(Modifier.size(56.dp), s.appearance)
                 Spacer(Modifier.width(16.dp))
                 Column {
                     Text("Dita", style = MaterialTheme.typography.displaySmall, color = c.onBackground)
-                    Text("Ditado em português, com o inglês do seu trabalho.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                    Text("Você fala. O Dita escreve.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -193,6 +331,7 @@ private fun SettingsScreen(prefs: Prefs) {
                 onSelect = { ctx.getSystemService(InputMethodManager::class.java).showInputMethodPicker() },
                 onRetry = { checkTick++ },
             )
+            }
 
             Spacer(Modifier.height(16.dp))
             var trial by remember { mutableStateOf("") }
@@ -201,7 +340,7 @@ private fun SettingsScreen(prefs: Prefs) {
                 onValueChange = { trial = it },
                 placeholder = { Text("Experimente aqui: toque no microfone e fale") },
                 minLines = 2,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(Radii.field),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -235,6 +374,10 @@ private fun SettingsScreen(prefs: Prefs) {
                 ) { s = s.copy(postprocess = it) }
                 Divider()
                 NavRow(Icons.Outlined.MenuBook, "Dicionário", "${s.dictionaryCount} termos que o Dita deve escrever certo") { sheet = "dictionary" }
+            }
+
+            Section("Aparência") {
+                AppearanceSection(s) { s = it }
             }
 
             Section("Teclado") {
@@ -313,7 +456,7 @@ private fun SettingsScreen(prefs: Prefs) {
             }
 
             Section("Servidor") {
-                val host = runCatching { java.net.URI(s.relayUrl).host }.getOrNull() ?: s.relayUrl
+                val host = s.pairedName.ifBlank { runCatching { java.net.URI(s.relayUrl).host }.getOrNull() ?: s.relayUrl }
                 val detail = when (server) {
                     is Server.Online -> "$host · conectado"
                     is Server.Offline -> "$host · sem conexão"
@@ -331,10 +474,39 @@ private fun SettingsScreen(prefs: Prefs) {
         }
     }
 
+    confirmCode?.let { code ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Confirme no computador") },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text("O Dita Desktop está mostrando um código. Aprove lá só se for este:", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(16.dp))
+                    Text(code.chunked(3).joinToString(" "), style = MaterialTheme.typography.displaySmall, letterSpacing = 4.sp)
+                    Spacer(Modifier.height(16.dp))
+                    androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pairJob?.cancel(); confirmCode = null; pairing = null }) { Text("Cancelar") } },
+        )
+    }
+
+    if (pasting) {
+        var code by remember { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pasting = false },
+            title = { Text("Colar código de pareamento") },
+            text = { OutlinedTextField(code, { code = it }, placeholder = { Text("dita://pair?…") }, shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(enabled = code.isNotBlank(), onClick = { pasting = false; pairWith(code) }) { Text("Parear") } },
+            dismissButton = { TextButton(onClick = { pasting = false }) { Text("Cancelar") } },
+        )
+    }
+
     when (sheet) {
         "language" -> LanguageSheet(s.language, onDismiss = { sheet = null }) { s = s.copy(language = it); sheet = null }
         "dictionary" -> DictionarySheet(s.dictionary, onDismiss = { sheet = null }) { s = s.copy(dictionary = it); sheet = null }
-        "server" -> ServerSheet(s, onDismiss = { sheet = null }) { url, token ->
+        "server" -> ServerSheet(s, onDismiss = { sheet = null }, onScan = ::scanQr, onPaste = { pasting = true }, pairing = pairing) { url, token ->
             s = s.copy(relayUrl = url, token = token)
             sheet = null
             scope.launch { checkTick++ }
@@ -346,20 +518,35 @@ private fun SettingsScreen(prefs: Prefs) {
 
 /** O símbolo do Dita desenhado em Compose (o ícone adaptativo não vira Painter). */
 @Composable
-fun BrandMark(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
+fun BrandMark(modifier: Modifier = Modifier, look: Appearance? = null) {
+    // Com tema: fundo da cor alternativa, cursor da cor principal, ondas da cor das teclas (ou branco/tinta).
+    val base = look?.baseColor
+    val top = base?.let { androidx.compose.ui.graphics.lerp(it, Color.White, 0.10f) } ?: Color(0xFF22356A)
+    val bottom = base?.let { androidx.compose.ui.graphics.lerp(it, Color.Black, 0.25f) } ?: Color(0xFF101A36)
+    val cursor = look?.accentColor ?: Brand.Signal
+    val wave = look?.keyColor ?: if (base != null && base.luminance() > 0.45f) Color(0xFF14213D) else Color.White
+    // Fundo no material do tema (couro, metal, vidro…) com o mesmo shader do teclado.
+    val finish = look?.finish ?: Finish.FLAT
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+    val corner = maxWidth * (30f / 108f)
+    Box(
+        Modifier.matchParentSize().clip(RoundedCornerShape(corner))
+            .then(if (finish != Finish.FLAT && base != null) Modifier.material(finish, base, base.luminance() < 0.45f, isKey = true, radius = corner) else Modifier),
+    )
+    Canvas(Modifier.matchParentSize()) {
         val u = size.width / 108f
-        drawRoundRect(
-            Brush.linearGradient(listOf(Color(0xFF22356A), Color(0xFF101A36)), Offset(18 * u, 0f), Offset(90 * u, 108 * u)),
+        if (finish == Finish.FLAT || base == null) drawRoundRect(
+            Brush.linearGradient(listOf(top, bottom), Offset(18 * u, 0f), Offset(90 * u, 108 * u)),
             cornerRadius = CornerRadius(30 * u),
         )
         fun tx(x: Float) = ((x - 54) * 1.15f + 56) * u
         fun ty(y: Float) = ((y - 54) * 1.15f + 54) * u
         val stroke = Stroke(width = 7 * 1.15f * u, cap = StrokeCap.Round)
-        drawRoundRect(Brand.Signal, Offset(tx(34f), ty(32f)), Size(8 * 1.15f * u, 44 * 1.15f * u), CornerRadius(4 * 1.15f * u))
+        drawRoundRect(cursor, Offset(tx(34f), ty(32f)), Size(8 * 1.15f * u, 44 * 1.15f * u), CornerRadius(4 * 1.15f * u))
         val cx = tx(42f); val cy = ty(54f)
-        drawArc(Color.White, -62f, 124f, false, Offset(cx - 13 * 1.15f * u, cy - 13 * 1.15f * u), Size(26 * 1.15f * u, 26 * 1.15f * u), style = stroke)
-        drawArc(Color.White, -66f, 132f, false, Offset(cx - 24 * 1.15f * u, cy - 24 * 1.15f * u), Size(48 * 1.15f * u, 48 * 1.15f * u), style = stroke)
+        drawArc(wave, -62f, 124f, false, Offset(cx - 13 * 1.15f * u, cy - 13 * 1.15f * u), Size(26 * 1.15f * u, 26 * 1.15f * u), style = stroke)
+        drawArc(wave, -66f, 132f, false, Offset(cx - 24 * 1.15f * u, cy - 24 * 1.15f * u), Size(48 * 1.15f * u, 48 * 1.15f * u), style = stroke)
+    }
     }
 }
 
@@ -375,7 +562,7 @@ private fun StatusPanel(
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val bg = if (!ready) c.surfaceContainerLowest else if (dark) c.secondaryContainer else c.secondary
     val fg = if (!ready) c.onSurface else if (dark) c.onSecondaryContainer else c.onSecondary
-    Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().animateContentSize()) {
+    Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(Radii.panel), modifier = Modifier.fillMaxWidth().animateContentSize()) {
         Column(Modifier.padding(20.dp)) {
             if (ready) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -410,11 +597,14 @@ private fun StatusPanel(
 private fun StepRow(label: String, done: Boolean, action: String?, onClick: () -> Unit, enabledAction: Boolean = true) {
     val c = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val circle by androidx.compose.animation.animateColorAsState(if (done) c.tertiary else c.surfaceContainerHigh, label = "step")
         Box(
-            Modifier.size(22.dp).clip(CircleShape).background(if (done) c.tertiary else c.surfaceContainerHigh),
+            Modifier.size(22.dp).clip(CircleShape).background(circle),
             contentAlignment = Alignment.Center,
         ) {
-            if (done) Text("✓", color = c.onTertiary, style = MaterialTheme.typography.labelMedium)
+            androidx.compose.animation.AnimatedVisibility(visible = done, enter = androidx.compose.animation.scaleIn(Motion.settle, initialScale = 0.3f) + androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+                Icon(Icons.Filled.Check, null, tint = c.onTertiary, modifier = Modifier.size(14.dp))
+            }
         }
         Spacer(Modifier.width(12.dp))
         Text(
@@ -438,7 +628,7 @@ private fun StepRow(label: String, done: Boolean, action: String?, onClick: () -
 private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     Spacer(Modifier.height(28.dp))
     Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = RoundedCornerShape(Radii.card), modifier = Modifier.fillMaxWidth()) {
         Column(content = content)
     }
 }
@@ -503,11 +693,18 @@ private fun ProviderRow(
     onDefault: () -> Unit, onShown: (Boolean) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    val dot = when {
-        checking -> c.outlineVariant
+    val dotTarget = when {
+        checking -> c.outline
         state?.ok == true -> c.tertiary
         else -> c.error
     }
+    val dot by androidx.compose.animation.animateColorAsState(dotTarget, label = "dot")
+    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "check")
+    val pulseAlpha by pulse.animateFloat(
+        0.35f, 1f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(700), androidx.compose.animation.core.RepeatMode.Reverse),
+        label = "pulse",
+    )
     Row(
         Modifier.fillMaxWidth().selectable(selected = isDefault, role = Role.RadioButton, onClick = onDefault).padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -517,7 +714,7 @@ private fun ProviderRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(p.title, style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
                 Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                Box(Modifier.size(8.dp).graphicsLayer { alpha = if (checking) pulseAlpha else 1f }.clip(CircleShape).background(dot))
             }
             Text(
                 if (state != null && !state.ok && p != ProviderId.GEMINI) "Fora do ar agora" else providerSource(p),
@@ -525,15 +722,21 @@ private fun ProviderRow(
             )
         }
         Spacer(Modifier.width(12.dp))
-        if (isDefault) {
-            Text(
-                "Padrão",
-                style = MaterialTheme.typography.labelLarge,
-                color = c.onPrimaryContainer,
-                modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(c.primaryContainer).padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-        } else {
-            Switch(checked = shown, onCheckedChange = onShown)
+        androidx.compose.animation.AnimatedContent(
+            isDefault,
+            transitionSpec = { (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.scaleIn(Motion.settle, initialScale = 0.8f)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)) },
+            label = "default",
+        ) { def ->
+            if (def) {
+                Text(
+                    "Padrão",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = c.onPrimaryContainer,
+                    modifier = Modifier.clip(CircleShape).background(c.primaryContainer).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            } else {
+                Switch(checked = shown, onCheckedChange = onShown)
+            }
         }
     }
 }
@@ -575,7 +778,7 @@ private fun DictionarySheet(current: String, onDismiss: () -> Unit, onSave: (Str
         OutlinedTextField(
             value = text, onValueChange = { text = it },
             minLines = 8, maxLines = 14,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(Radii.field),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         )
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.End) {
@@ -588,7 +791,10 @@ private fun DictionarySheet(current: String, onDismiss: () -> Unit, onSave: (Str
 }
 
 @Composable
-private fun ServerSheet(s: AppSettings, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+private fun ServerSheet(
+    s: AppSettings, onDismiss: () -> Unit, onScan: () -> Unit, onPaste: () -> Unit, pairing: String?,
+    onSave: (String, String) -> Unit,
+) {
     var url by remember { mutableStateOf(s.relayUrl) }
     var token by remember { mutableStateOf(s.token) }
     var show by remember { mutableStateOf(false) }
@@ -596,18 +802,36 @@ private fun ServerSheet(s: AppSettings, onDismiss: () -> Unit, onSave: (String, 
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        SheetTitle("Relay de transcrição", "Já vem configurado. Só mexa aqui se trocar de servidor ou de token.")
+        SheetTitle("Relay de transcrição", "Use o Dita Desktop no seu computador e leia o QR dele, ou ajuste à mão.")
+        Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = onScan, enabled = pairing == null) {
+                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Parear com computador")
+            }
+            TextButton(onClick = onPaste, enabled = pairing == null) { Text("Colar código") }
+        }
+        AnimatedVisibility(pairing != null) {
+            Text(pairing.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+        }
+        if (s.pairedName.isNotBlank()) {
+            Text(
+                "Pareado com ${s.pairedName}" + if (s.allUrls.size > 1) " · ${s.allUrls.size} endereços" else "",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+        }
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
                 value = url, onValueChange = { url = it }, label = { Text("Endereço") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = token, onValueChange = { token = it }, label = { Text("Token") }, singleLine = true,
                 visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = { TextButton(onClick = { show = !show }) { Text(if (show) "Ocultar" else "Mostrar") } },
-                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth(),
             )
             AnimatedVisibility(result != null) {
                 Text(result.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -32,8 +32,8 @@ android {
         applicationId = "dev.barreto.voicekeyboard"
         minSdk = 31
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4.0"
         buildConfigField("String", "RELAY_URL", quoted(relayProps.getProperty("relayUrl", "https://homelab.sua-tailnet.ts.net:8460")))
         buildConfigField("String", "RELAY_TOKEN", quoted(relayProps.getProperty("relayToken", "")))
     }
@@ -87,6 +87,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     // Recorte de fundo das figurinhas (no aparelho, via Google Play services).
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    // Leitor de QR do pareamento (Google code scanner: sem permissão de câmera no app).
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

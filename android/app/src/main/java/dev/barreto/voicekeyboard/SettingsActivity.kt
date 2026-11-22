@@ -104,9 +104,19 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 
 class SettingsActivity : ComponentActivity() {
+    /** Link de tema com o app já aberto: aplica e recria a tela para mostrar o tema novo. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.data?.scheme == "dita") {
+            applyThemeLink(intent, Prefs(this))
+            recreate()
+        }
+    }
+
     override fun onStart() { super.onStart(); IconSwitcher.visibleScreens++ }
     override fun onStop() { super.onStop(); IconSwitcher.visibleScreens-- }
 
@@ -163,6 +173,9 @@ private val LANGUAGES = listOf(
     "pt-PT" to "Português (Portugal)",
     "en-US" to "Inglês",
     "es-ES" to "Espanhol",
+    "fr-FR" to "Francês",
+    "de-DE" to "Alemão",
+    "it-IT" to "Italiano",
 )
 
 private sealed interface Server {
@@ -230,15 +243,25 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
             pairing = "Confirme o código no computador"
             val deadline = System.currentTimeMillis() + 120_000
             var result: RelayClient.ClaimStatus? = null
+            // "approved" sem token (resposta perdida no caminho): o relay reentrega por um tempo curto.
+            var approvedAt = 0L
             while (System.currentTimeMillis() < deadline) {
                 kotlinx.coroutines.delay(1500)
                 result = runCatching { RelayClient.claimStatus(url, claim.requestId, info.secret, info.fingerprint) }.getOrNull() ?: continue
+                if (result.status == "approved" && result.token == null) {
+                    val now = System.currentTimeMillis()
+                    if (approvedAt == 0L) approvedAt = now
+                    if (now - approvedAt > 20_000) break
+                    continue
+                }
                 if (result.status != "pending") break
             }
             confirmCode = null
             pairing = null
             when {
                 result?.status == "approved" && result.token != null -> {
+                    RelayClient.forgetRoutes()
+                    ProfileSync.reset(ctx)
                     s = s.copy(
                         relayUrl = url,
                         relayFallbacks = info.urls.filter { it != url }.joinToString("\n"),
@@ -248,8 +271,12 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
                     )
                     checkTick++
                     sheet = null
+                    // Token guardado: avisa o relay para não reentregar (relay antigo ignora).
+                    prefs.save(s)
+                    RelayClient.claimAck(url, claim.requestId, info.secret, info.fingerprint)
                     android.widget.Toast.makeText(ctx, "Conectado a ${result.name ?: info.name}", android.widget.Toast.LENGTH_LONG).show()
                 }
+                result?.status == "approved" -> android.widget.Toast.makeText(ctx, "O computador aprovou, mas a resposta não chegou. Gere um novo QR e tente de novo.", android.widget.Toast.LENGTH_LONG).show()
                 result?.status == "denied" -> android.widget.Toast.makeText(ctx, "O computador recusou o pareamento", android.widget.Toast.LENGTH_LONG).show()
                 else -> android.widget.Toast.makeText(ctx, "O pareamento expirou. Gere um novo QR no computador.", android.widget.Toast.LENGTH_LONG).show()
             }
@@ -278,17 +305,25 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
     LaunchedEffect(s, synced) {
         if (!synced) return@LaunchedEffect
         kotlinx.coroutines.delay(1200)
-        ProfileSync.push(ctx, s)
+        ProfileSync.push(ctx, s)?.let { if (it != s) s = it }
     }
+    // Ao voltar para a tela: relê permissões, teclado e contadores (palavras aprendidas, figurinhas).
+    var resumeTick by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
         mic = ctx.hasMic(); enabled = ctx.isImeEnabled(); selected = ctx.isImeSelected()
+        resumeTick++
         onPauseOrDispose { }
     }
-    // O seletor de teclado não pausa a tela: confere de novo quando a janela volta ao foco.
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(1500)
-            selected = ctx.isImeSelected(); enabled = ctx.isImeEnabled()
+    // O seletor de teclado não pausa a tela: enquanto falta ligar/escolher o teclado, confere a cada 1,5 s,
+    // só com a tela em primeiro plano.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(enabled, selected) {
+        if (enabled && selected) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                kotlinx.coroutines.delay(1500)
+                selected = ctx.isImeSelected(); enabled = ctx.isImeEnabled()
+            }
         }
     }
     LaunchedEffect(s.relayUrl, s.token, checkTick) {
@@ -428,6 +463,7 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
                 SwitchRow(Icons.Outlined.Vibration, "Vibrar ao tocar", null, s.haptics) { s = s.copy(haptics = it) }
                 Divider()
                 var learnedWords by remember { mutableIntStateOf(learnedWordCount(ctx.filesDir)) }
+                LaunchedEffect(resumeTick) { learnedWords = learnedWordCount(ctx.filesDir) }
                 SwitchRow(
                     Icons.Outlined.Psychology, "Aprender com o uso",
                     "Palavras que você digita, desliza ou dita passam a vir primeiro. Fica só neste celular.",
@@ -450,7 +486,7 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
             Section("Senhas") { PasswordsSection(s) { s = it } }
 
             Section("Figurinhas") {
-                val count = remember { StickerStore(ctx).packs().size }
+                val count = remember(resumeTick) { StickerStore(ctx).packs().size }
                 NavRow(
                     Icons.Outlined.EmojiEmotions, "Figurinhas do WhatsApp",
                     if (count == 0) "Crie de fotos e GIFs ou baixe pacotes prontos" else "${if (count == 1) "1 pacote" else "$count pacotes"} · criar, baixar e enviar ao WhatsApp",
@@ -509,7 +545,12 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
         "language" -> LanguageSheet(s.language, onDismiss = { sheet = null }) { s = s.copy(language = it); sheet = null }
         "dictionary" -> DictionarySheet(s.dictionary, onDismiss = { sheet = null }) { s = s.copy(dictionary = it); sheet = null }
         "server" -> ServerSheet(s, onDismiss = { sheet = null }, onScan = ::scanQr, onPaste = { pasting = true }, pairing = pairing) { url, token ->
-            s = s.copy(relayUrl = url, token = token)
+            if (url.trimEnd('/') != s.relayUrl.trimEnd('/') || token != s.token) {
+                // Servidor manual: os reservas, o pino e o nome eram do pareamento anterior.
+                RelayClient.forgetRoutes()
+                ProfileSync.reset(ctx)
+                s = s.copy(relayUrl = url, token = token, relayFallbacks = "", pinFp = "", pairedName = "")
+            }
             sheet = null
             scope.launch { checkTick++ }
         }
@@ -526,7 +567,9 @@ fun BrandMark(modifier: Modifier = Modifier, look: Appearance? = null) {
     val top = base?.let { androidx.compose.ui.graphics.lerp(it, Color.White, 0.10f) } ?: Color(0xFF22356A)
     val bottom = base?.let { androidx.compose.ui.graphics.lerp(it, Color.Black, 0.25f) } ?: Color(0xFF101A36)
     val cursor = look?.accentColor ?: Brand.Signal
-    val wave = look?.keyColor ?: if (base != null && base.luminance() > 0.45f) Color(0xFF14213D) else Color.White
+    // Ondas na cor das teclas só quando contrastam com o fundo (≥3:1); senão tinta ou branco.
+    val wave = look?.keyColor?.takeIf { base != null && contrastRatio(it, base) >= 3f }
+        ?: if (base != null) bestOn(base, Color(0xFF14213D), Color.White) else Color.White
     // Fundo no material do tema (couro, metal, vidro…) com o mesmo shader do teclado.
     val finish = look?.finish ?: Finish.FLAT
     androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
@@ -561,14 +604,14 @@ private fun StatusPanel(
 ) {
     val c = MaterialTheme.colorScheme
     val ready = mic && enabled && selected && server is Server.Online
-    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = LocalDark.current
     val bg = if (!ready) c.surfaceContainerLowest else if (dark) c.secondaryContainer else c.secondary
     val fg = if (!ready) c.onSurface else if (dark) c.onSecondaryContainer else c.onSecondary
     Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(Radii.panel), modifier = Modifier.fillMaxWidth().animateContentSize()) {
         Column(Modifier.padding(20.dp)) {
             if (ready) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(Brand.Signal))
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(c.primary))
                     Spacer(Modifier.width(10.dp))
                     Text("Pronto para ditar", style = MaterialTheme.typography.titleLarge)
                 }
@@ -587,7 +630,7 @@ private fun StatusPanel(
                 StepRow("Permitir o microfone", mic, "Permitir", onMic)
                 when (server) {
                     Server.Checking -> StepRow("Conectando ao relay…", false, null, {})
-                    is Server.Offline -> StepRow("Relay fora do ar: ${server.reason}. Confira se o Tailscale está ligado.", false, "Tentar", onRetry)
+                    is Server.Offline -> StepRow("Relay fora do ar: ${server.reason}. Confira se o computador ou servidor está ligado e na mesma rede.", false, "Tentar", onRetry)
                     is Server.Online -> StepRow("Relay conectado", true, null, {})
                 }
             }
@@ -685,7 +728,7 @@ private fun providerSource(p: ProviderId) = when (p) {
     ProviderId.CHATGPT -> "Seu login do Codex"
     ProviderId.CLAUDE -> "Ditado do Claude Code"
     ProviderId.GEMINI -> "Precisa de chave do AI Studio"
-    ProviderId.LOCAL -> "Qwen3-ASR no homelab, sem sair de casa"
+    ProviderId.LOCAL -> "Qwen3-ASR no seu servidor, sem sair da rede"
 }
 
 @Composable
@@ -844,7 +887,11 @@ private fun ServerSheet(
                 testing = true
                 scope.launch {
                     result = try {
-                        RelayClient.providers(s.copy(relayUrl = url.trim(), token = token.trim()))
+                        val manual = url.trim().trimEnd('/') != s.relayUrl.trimEnd('/') || token.trim() != s.token
+                        RelayClient.providers(
+                            if (manual) s.copy(relayUrl = url.trim(), token = token.trim(), relayFallbacks = "", pinFp = "")
+                            else s,
+                        )
                             .joinToString("\n") { p -> "${if (p.ok) "✓" else "✗"} ${p.label}: ${p.detail}" }
                     } catch (e: Exception) {
                         "✗ ${e.message ?: e.javaClass.simpleName}"

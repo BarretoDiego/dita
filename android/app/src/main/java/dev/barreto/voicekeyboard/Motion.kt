@@ -17,9 +17,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 
-/** Curvas do app: rápidas na entrada, elásticas no toque. Compose já respeita "remover animações" do sistema. */
+/**
+ * Curvas do app: rápidas na entrada, molas firmes no toque (sem quicar demais).
+ * Compose já respeita "remover animações" do sistema.
+ */
 object Motion {
-    val press = spring<Float>(dampingRatio = 0.55f, stiffness = 900f)
+    val press = spring<Float>(dampingRatio = 0.8f, stiffness = 1400f)
+    /** Escala ao pressionar: pílulas e cartões afundam pouco, ícones um pouco mais. */
+    const val PILL = 0.97f
+    const val ICON = 0.92f
     val settle = spring<Float>(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
     fun quick(ms: Int = 140) = tween<Float>(ms)
 }
@@ -30,7 +36,7 @@ object Motion {
  */
 fun Modifier.pressable(
     label: String? = null,
-    pressedScale: Float = 0.9f,
+    pressedScale: Float = Motion.PILL,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {

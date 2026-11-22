@@ -12,11 +12,17 @@ import java.net.URLEncoder
 data class Transcription(val text: String, val raw: String, val elapsedMs: Long)
 data class ProviderState(val id: String, val label: String, val ok: Boolean, val detail: String)
 
-class RelayException(message: String) : IOException(message)
+class RelayException(message: String, val status: Int = 0) : IOException(message)
 
 object RelayClient {
     /** Último endereço que respondeu; tentado primeiro. */
     @Volatile private var lastGood: String? = null
+
+    /** Trocou de servidor (pareamento novo ou endereço manual): esquece o último endereço que respondeu. */
+    fun forgetRoutes() { lastGood = null }
+
+    /** Relay antigo só lê o segredo na URL; depois de um 404 com o cabeçalho, este processo usa a URL. */
+    @Volatile private var secretInQuery = false
 
     /** Tenta o endereço principal e os reservas do pareamento até um responder. */
     private fun <T> anyRelay(settings: AppSettings, block: (AppSettings) -> T): T {
@@ -62,14 +68,47 @@ object RelayClient {
         }
     }
 
+    /**
+     * Estado do pedido. O segredo vai no cabeçalho X-Pair-Secret (fora da URL e dos logs de proxy);
+     * relay antigo responde 404 sem ele, e aí tenta uma vez com ?secret= (compatível com o contrato v2 original).
+     */
     suspend fun claimStatus(url: String, requestId: String, secret: String, fp: String?): ClaimStatus = withContext(Dispatchers.IO) {
-        val conn = pairConn(url, "/v1/pair/claim/" + URLEncoder.encode(requestId, "UTF-8") + "?secret=" + secret, fp)
-        try {
-            val json = conn.readJson()
-            ClaimStatus(json.optString("status"), json.optString("token").ifBlank { null }, json.optString("name").ifBlank { null })
-        } finally {
-            conn.disconnect()
+        val path = "/v1/pair/claim/" + URLEncoder.encode(requestId, "UTF-8")
+        fun once(inQuery: Boolean): ClaimStatus {
+            val conn = pairConn(url, if (inQuery) "$path?secret=$secret" else path, fp)
+            try {
+                if (!inQuery) conn.setRequestProperty("X-Pair-Secret", secret)
+                val json = conn.readJson()
+                return ClaimStatus(json.optString("status"), json.optString("token").ifBlank { null }, json.optString("name").ifBlank { null })
+            } finally {
+                conn.disconnect()
+            }
         }
+        if (secretInQuery) return@withContext once(true)
+        try {
+            once(false)
+        } catch (e: RelayException) {
+            if (e.status != 404) throw e
+            once(true).also { secretInQuery = true }
+        }
+    }
+
+    /** Token guardado: o relay pode apagar a cópia de reentrega. Relay antigo não tem a rota; falha é ignorada. */
+    suspend fun claimAck(url: String, requestId: String, secret: String, fp: String?) = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = pairConn(url, "/v1/pair/claim/" + URLEncoder.encode(requestId, "UTF-8") + "/ack", fp)
+            try {
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("X-Pair-Secret", secret)
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(0)
+                conn.outputStream.close()
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        }
+        Unit
     }
 
     private fun open(settings: AppSettings, path: String): HttpURLConnection {
@@ -94,9 +133,9 @@ object RelayClient {
                     401 -> "Token inválido (confira nas configurações)"
                     else -> "HTTP $code"
                 }
-            throw RelayException(msg)
+            throw RelayException(msg, code)
         }
-        return json ?: throw RelayException("Resposta inválida do relay")
+        return json ?: throw RelayException("Resposta inválida do relay", code)
     }
 
     suspend fun transcribe(settings0: AppSettings, provider: ProviderId, wav: ByteArray): Transcription =

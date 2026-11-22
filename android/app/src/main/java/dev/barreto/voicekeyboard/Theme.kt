@@ -86,8 +86,8 @@ private val Dark = darkColorScheme(
 )
 
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-/** Bricolage Grotesque (OFL): só nos títulos e na marca. O resto usa a fonte do sistema. */
-private fun bricolage(weight: Int) = Font(
+/** Bricolage Grotesque (OFL): títulos e marca (e, se o usuário escolher, as teclas). */
+internal fun bricolage(weight: Int) = Font(
     R.font.bricolage,
     FontWeight(weight),
     variationSettings = FontVariation.Settings(FontVariation.weight(weight), FontVariation.Setting("opsz", 36f)),
@@ -122,7 +122,36 @@ data class KeyColors(
     /** Texto e ícones sobre o fundo (barra de sugestões, abas), que pode ter cor diferente das teclas. */
     val onBoard: Color = label,
     val onBoardHint: Color = hint,
+    /** Texto e ícones das teclas especiais (shift, apagar, ?123, ABC), que podem ter outra cor de fundo. */
+    val specialLabel: Color = label,
 )
+
+/** Tinta e papel: as duas cores de texto do app, escolhidas por contraste. */
+val InkText = Color(0xFF101B33)
+val PaperText = Color(0xFFE9EDF6)
+
+/** Razão de contraste WCAG entre duas cores (1..21). */
+fun contrastRatio(a: Color, b: Color): Float {
+    val la = a.copy(alpha = 1f).luminance()
+    val lb = b.copy(alpha = 1f).luminance()
+    return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+}
+
+/** A cor de texto com mais contraste sobre [bg]. */
+fun bestOn(bg: Color, dark: Color = InkText, light: Color = PaperText): Color =
+    if (contrastRatio(dark, bg) >= contrastRatio(light, bg)) dark else light
+
+/** Puxa [fg] na direção de [toward] só o necessário para chegar a [min]:1 sobre [bg]. */
+fun ensureContrast(fg: Color, bg: Color, min: Float, toward: Color = bestOn(bg)): Color {
+    if (contrastRatio(fg, bg) >= min) return fg
+    var t = 0.08f
+    while (t < 1f) {
+        val c = lerp(fg, toward, t)
+        if (contrastRatio(c, bg) >= min) return c
+        t += 0.08f
+    }
+    return toward
+}
 
 private val LightKeys = KeyColors(
     board = Color(0xFFE3E8F0),
@@ -135,6 +164,7 @@ private val LightKeys = KeyColors(
     edge = Color(0xFFB9C1D0),
     specialEdge = Color(0xFFA9B2C3),
     sheen = 0f,
+    specialLabel = Color(0xFF101B33),
 )
 
 private val DarkKeys = KeyColors(
@@ -168,7 +198,7 @@ object Radii {
 
 /** O app de configurações com as cores do tema escolhido (mesmo fundo e destaque do teclado). */
 private fun appScheme(base: androidx.compose.material3.ColorScheme, a: Appearance, k: KeyColors, dark: Boolean): androidx.compose.material3.ColorScheme {
-    fun on(c: Color) = if (c.luminance() > 0.45f) Color(0xFF101B33) else Color(0xFFE9EDF6)
+    fun on(c: Color) = bestOn(c)
     val bg = if (dark) lerp(Color.Black, a.baseColor, 0.62f) else lerp(Color.White, a.baseColor, 0.07f)
     val card = if (dark) lerp(bg, a.baseColor, 0.55f).let { lerp(it, Color.White, 0.04f) } else lerp(Color.White, a.baseColor, 0.015f)
     val text = on(bg)
@@ -224,6 +254,7 @@ fun VoiceTheme(mode: ThemeMode = ThemeMode.SYSTEM, appearance: Appearance? = nul
         onSecondary = keys.board,
         secondaryContainer = androidx.compose.ui.graphics.lerp(keys.board, keys.onBoard, 0.16f),
     )
+    if (forApp) AppSystemBars(dark)
     androidx.compose.runtime.CompositionLocalProvider(
         LocalKeyColors provides keys,
         LocalAppearance provides (appearance ?: Appearance.DEFAULT),
@@ -231,4 +262,35 @@ fun VoiceTheme(mode: ThemeMode = ThemeMode.SYSTEM, appearance: Appearance? = nul
     ) {
         MaterialTheme(colorScheme = scheme, typography = AppType, content = content)
     }
+}
+
+/**
+ * Ícones das barras de status e navegação legíveis no tema do app (claros no escuro, escuros no claro),
+ * sem o véu que o Android põe sobre a barra de navegação de 3 botões.
+ */
+@Composable
+private fun AppSystemBars(dark: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (view.isInEditMode) return
+    androidx.compose.runtime.SideEffect {
+        val window = view.context.findActivity()?.window ?: return@SideEffect
+        applySystemBars(window, lightBars = !dark)
+    }
+}
+
+/** [lightBars] = fundo claro atrás das barras, ícones escuros. */
+fun applySystemBars(window: android.view.Window, lightBars: Boolean) {
+    androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).run {
+        isAppearanceLightStatusBars = lightBars
+        isAppearanceLightNavigationBars = lightBars
+    }
+    window.isNavigationBarContrastEnforced = false
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+}
+
+private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

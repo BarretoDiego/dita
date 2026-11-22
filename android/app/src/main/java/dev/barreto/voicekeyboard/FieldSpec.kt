@@ -63,6 +63,9 @@ data class FieldSpec(
                     incognito = true,
                 )
                 InputType.TYPE_CLASS_TEXT -> when (variation) {
+                    // VISIBLE_PASSWORD conta como senha de propósito: apps usam para senha com "mostrar",
+                    // código de verificação e chaves. O campo mostra o texto, mas o conteúdo continua
+                    // secreto: sem ditado (não vai para a nuvem), sem aprender, sem sugestões nem prévia.
                     InputType.TYPE_TEXT_VARIATION_PASSWORD,
                     InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
                     InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD -> FieldSpec(FieldKind.PASSWORD, incognito = true, noSuggestionsFlag = true)

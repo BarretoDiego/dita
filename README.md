@@ -12,7 +12,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 - `desktop/`: Dita Desktop (Tauri), roda o relay no seu computador e pareia o celular por QR.
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/dita-0.3.1.apk`: APK assinado, já configurado (URL e token do relay embutidos).
+- `dist/dita-0.3.1.apk`: APK pessoal do dono (URL e token do relay embutidos, build com `-Pdita.personal=true`). Builds de release comuns saem sem token e pedem o QR do Dita Desktop na primeira abertura.
 - `docs/brand/`: ícone (SVG e PNG 512) e imagem de divulgação.
 
 ## Providers: o que cada um usa
@@ -81,9 +81,9 @@ Variáveis em `env`: `VOICE_RELAY_TOKEN`, `VOICE_RELAY_PORT`, `VOICE_CODEX_HOME`
 ### API
 - `GET /healthz`
 - `GET /v1/providers` → estado de cada provider (com `Authorization: Bearer <token>`)
-- `GET /v1/pair` → `{ name, version, providers }` (Bearer; confirma o pareamento). `POST /v1/pair/claim` e `GET /v1/pair/claim/<id>?secret=` são o pareamento por QR, sem Bearer e com limite por IP (ver "App de desktop e pareamento"). Tokens aceitos: o mestre (`VOICE_RELAY_TOKEN`) e os de cada aparelho pareado.
+- `GET /v1/pair` → `{ name, version, providers }` (Bearer; confirma o pareamento). `POST /v1/pair/claim`, `GET /v1/pair/claim/<id>` (segredo no header `X-Pair-Secret`; `?secret=` continua aceito para apps antigos) e `POST /v1/pair/claim/<id>/ack` são o pareamento por QR, sem Bearer e com limite por IP (atrás do `tailscale serve`, vale o último salto do `X-Forwarded-For`) (ver "App de desktop e pareamento"). Tokens aceitos: o mestre (`VOICE_RELAY_TOKEN`) e os de cada aparelho pareado.
 - `GET /v1/profile`, `PUT /v1/profile` (`{baseVersion, updatedAt, profile}`; 409 com o atual se a versão mudou; até 256 KB) e `GET /v1/profile/events` (SSE): tema e preferências do teclado, sincronizados entre celular e desktop.
-- `POST /v1/transcribe?provider=chatgpt|claude|gemini|local&language=pt-BR&postprocess=0|1`: corpo é o áudio (WAV 16 kHz mono de preferência; outros formatos passam por ffmpeg); header opcional `X-Voice-Dictionary` (base64 do dicionário em UTF-8). Resposta: `{ text, raw, provider, language, postprocessed, audioMs, elapsedMs }`.
+- `POST /v1/transcribe?provider=chatgpt|claude|gemini|local&language=pt-BR&postprocess=0|1`: corpo é o áudio (WAV 16 kHz mono de preferência; outros formatos passam por ffmpeg); header opcional `X-Voice-Dictionary` (base64 do dicionário em UTF-8). Resposta: `{ text, raw, provider, language, postprocessed, audioMs, elapsedMs }`. Com `provider=local` o relay ignora `postprocess=1` (o texto do motor local nunca vai para a correção na nuvem).
 - `POST /v1/sticker?start=0&duration=5`: corpo é uma imagem (png, jpeg, webp, gif) ou vídeo curto (mp4, webm, mov), até 25 MB; o formato vem dos bytes (o `Content-Type` só ajuda). Devolve figurinha do WhatsApp em `image/webp`: 512x512 com fundo transparente, estática < 100 KB, ou animada (GIF com vários quadros ou vídeo) < 500 KB, até 10 s e 15 fps, em loop. `start`/`duration` (segundos, `duration` ≤ 10) escolhem o trecho. Se não couber, o relay baixa qualidade, fps e duração; se mesmo assim passar, responde 422. Headers `X-Sticker-Animated: 1|0` e `X-Sticker-Bytes`. A mídia passa por uma pasta temporária apagada ao responder.
 
 ### Desenvolvimento
@@ -112,7 +112,10 @@ Ainda não liguei ao SDK de plugins do T3, porque a assinatura exata de `host.ht
 1. O QR traz `dita://pair?v=2&name=<nome>&pair=<segredo 32 hex, uso único, 10 min>&url=<https>&url=<...>&fp=<sha256 do certificado da rede local, opcional>`. As URLs vêm em ordem: Tailscale, rede local, próprias.
 2. O celular faz `POST <url>/v1/pair/claim` `{"secret","device","nonce"}` → `{"requestId","code"}`. O código de 6 dígitos é `uint32_be(HMAC_SHA256(hex(secret), nonce)[0..4]) % 1000000` e aparece nos dois lados.
 3. No computador: "‘Galaxy S24’ quer conectar, código 482 913" → **Aprovar** / **Recusar**.
-4. O celular consulta `GET <url>/v1/pair/claim/<requestId>?secret=<pair>`; aprovado, recebe uma única vez o **token do aparelho**, e passa a usar `Authorization: Bearer <token>`. `GET /v1/pair` confirma.
+4. O celular consulta `GET <url>/v1/pair/claim/<requestId>` com o segredo no header `X-Pair-Secret: <pair>` (o relay ainda aceita `?secret=<pair>` dos apps antigos); aprovado, recebe o **token do aparelho**, e passa a usar `Authorization: Bearer <token>`. Se a resposta se perder, o mesmo pedido recebe o mesmo token de novo por até 60 s depois da primeira entrega; ao guardar o token, o celular chama `POST <url>/v1/pair/claim/<requestId>/ack` (mesmo header) e o relay apaga a cópia. `GET /v1/pair` confirma.
+5. Certificado: endereço da rede local (IP privado, `.local`, link-local, CGNAT) só vale com o certificado do `fp`; Tailscale (`*.ts.net`) e URL própria usam a cadeia do sistema e o nome do host, sem pino.
+
+Revogar um aparelho só responde 200 depois de gravar o `devices.json` (gravação atômica); se o disco falhar, responde 500 e o aparelho continua valendo.
 
 Cada aparelho tem token próprio (o relay guarda só o hash) e pode ser revogado na tela Parear. O token mestre continua valendo (o homelab segue igual). O contrato completo, com códigos de erro e o vetor de teste do código, está em `desktop/README.md`.
 
@@ -150,6 +153,11 @@ Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
   - *Link de pacote*: cole um `signal.art/addstickers/#pack_id=…&pack_key=…`.
 - **Adicionar ao WhatsApp**: botão em cada pacote com 3 ou mais figurinhas. Usa o contrato oficial dos apps de figurinhas do WhatsApp (ContentProvider `dev.barreto.voicekeyboard.stickercontentprovider`). Estáticas e animadas ficam em pacotes separados, como o WhatsApp exige.
 
+### Campos sensíveis e ditado
+- Senha (inclusive `VISIBLE_PASSWORD`, que apps usam para "mostrar senha", códigos de verificação e chaves) e PIN contam como secretos: sem ditado, sem aprender, sem sugestões, sem emoji e sem o balão de prévia das teclas. Focar um campo desses cancela a gravação ou a transcrição em andamento.
+- O ditado fica preso ao campo em que começou: se o foco muda de campo (ou o campo termina) antes do texto chegar, o resultado é descartado em vez de cair em outro lugar.
+- Teclado numérico: separador decimal do idioma do aparelho (pt-BR: vírgula; o outro no segurar) só em campo decimal, `-` só em campo com sinal, sem espaço em número e PIN; data e hora só com os próprios separadores.
+
 ### Senhas (Bitwarden)
 O Dita mostra os logins do Bitwarden na barra do teclado, como o Gboard. O teclado **nunca lê nem guarda senhas**: usa a API de sugestões em linha do Android 11+ (`onCreateInlineSuggestionsRequest`), e cada chip é uma janela desenhada pelo sistema com as cores das teclas do tema. Tocar num chip preenche o campo direto pelo Android.
 - **Configurações > Senhas** mostra o estado ao vivo (Bitwarden instalado? é o serviço de preenchimento?) e os passos com botões: instalar, entrar na conta, usar como preenchimento automático e mostrar no teclado.
@@ -162,8 +170,10 @@ O Dita mostra os logins do Bitwarden na barra do teclado, como o Gboard. O tecla
 ```bash
 cd android
 export JAVA_HOME=$(mise where java)   # android/mise.toml fixa o JDK 17 (AGP 8.11; o Java 27 do sistema é novo demais)
-./gradlew testDebugUnitTest assembleRelease   # → app/build/outputs/apk/release/app-release.apk
+./gradlew testDebugUnitTest assembleRelease   # → app/build/outputs/apk/release/app-release.apk (sem URL nem token)
+./gradlew assembleRelease -Pdita.personal=true # APK pessoal: embute URL e token de relay.properties
 ```
+O `assembleRelease` falha se `relay.properties` tiver `relayToken` e faltar `-Pdita.personal=true`: um APK de release com token embutido dá acesso ao relay a quem tiver o arquivo. Sem a flag, o release também não leva a URL; a primeira abertura pede o QR (ou endereço e token à mão em Servidor). Builds de debug continuam lendo os dois.
 SDK em `/opt/homebrew/share/android-commandlinetools` (`android/local.properties`, fora do git). Assinatura: `~/.config/voice-keyboard/keystore.properties` + `release.jks`, fora do repo (**guarde um backup**: sem ela, atualizações exigem desinstalar). Sem esse arquivo, o build assina com a chave de debug.
 
 Testes na JVM (`app/src/test`): decodificador do deslizar, sugestões, aprendizado, busca de emoji e decifragem de um pacote real do Signal (pulado sem rede).
@@ -178,7 +188,7 @@ O pacote continua `dev.barreto.voicekeyboard`: a 0.3.1 instala **por cima** da v
 Download pela tailnet: `https://homelab.sua-tailnet.ts.net:8461/voice-keyboard.apk` (servidor temporário `vk-download` no homelab; some ao reiniciar). Ou por adb: `adb install -r dist/dita-0.3.1.apk`. O APK contém o token do relay: não compartilhe fora da sua tailnet.
 
 ### Zero configuração
-O build embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:
+O build pessoal (`-Pdita.personal=true`) embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:
 1. Tailscale ligado (mesma tailnet do homelab).
 2. Ligar o teclado: Configurações > Gerenciamento geral > Lista de teclados e padrão > ligar **Dita** (o app mostra o passo com o botão **Abrir**) e escolher o Dita como teclado (botão **Escolher**).
 3. No primeiro toque no microfone, aceitar a permissão.

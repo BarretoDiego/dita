@@ -15,11 +15,19 @@ class FieldSpecTest {
         assertEquals(FieldKind.NUMBER, plain.kind); assertEquals(Page.NUMPAD, plain.page)
         val dec = spec(TYPE_CLASS_NUMBER or TYPE_NUMBER_FLAG_DECIMAL or TYPE_NUMBER_FLAG_SIGNED)
         assertTrue(dec.decimal && dec.signed)
-        val keys = KeyLayout.keys(dec.page, true, dec).map { it.label }
-        assertTrue(keys.containsAll(listOf("0", "1", "9", ",", ".", "-")))
+        // pt-BR: vírgula na tecla, ponto no segurar; "-" porque o campo tem sinal.
+        val keys = KeyLayout.keys(dec.page, true, dec, ',')
+        assertTrue(keys.map { it.label }.containsAll(listOf("0", "1", "9", ",", "-")))
+        assertEquals(listOf("."), keys.first { it.label == "," }.variants)
+        assertEquals(",", KeyLayout.keys(dec.page, true, dec, '.').first { it.label == "." }.variants.single())
+        assertEquals(',', KeyLayout.localeDecimalSeparator(java.util.Locale.forLanguageTag("pt-BR")))
+        // Sem sinal nem decimal: só dígitos, sem espaço.
+        val plainKeys = KeyLayout.keys(plain.page, true, plain, ',')
+        assertFalse(plainKeys.any { it.label == "-" || it.label == "," || it.label == "." })
+        assertFalse(plainKeys.any { it.kind == KeyKind.SPACE })
         val pin = spec(TYPE_CLASS_NUMBER or TYPE_NUMBER_VARIATION_PASSWORD)
         assertEquals(FieldKind.PIN, pin.kind); assertFalse(pin.voice)
-        assertFalse(KeyLayout.keys(pin.page, true, pin).any { it.label == "," || it.label == "." })
+        assertFalse(KeyLayout.keys(pin.page, true, pin).any { it.label == "," || it.label == "." || it.kind == KeyKind.SPACE })
     }
 
     @Test fun phoneAndDates() {
@@ -29,6 +37,11 @@ class FieldSpecTest {
         assertTrue(KeyLayout.keys(date.page, true, date).any { it.label == "/" })
         val time = spec(TYPE_CLASS_DATETIME or TYPE_DATETIME_VARIATION_TIME)
         assertTrue(KeyLayout.keys(time.page, true, time).any { it.label == ":" })
+        // Data e hora: sem operadores matemáticos em lugar nenhum.
+        for (sp in listOf(date, time, spec(TYPE_CLASS_DATETIME))) {
+            val all = KeyLayout.keys(sp.page, true, sp).flatMap { listOf(it.label) + it.variants }
+            assertFalse("$sp", all.any { it in setOf("+", "*", "=", "%") })
+        }
     }
 
     @Test fun textVariants() {
@@ -40,8 +53,17 @@ class FieldSpecTest {
         assertTrue(KeyLayout.keys(url.page, true, url).any { it.label == "/" })
         val pass = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PASSWORD)
         assertFalse(pass.voice); assertFalse(pass.learn); assertFalse(pass.glide)
-        // Senha mostra os números mesmo com a linha desligada.
+        // Senha mostra os números mesmo com a linha desligada, também nos símbolos (mesma altura).
+        for (page in listOf(Page.LETTERS, Page.SYMBOLS, Page.SYMBOLS2)) {
+            assertEquals("$page", 4, KeyLayout.keys(page, false, pass).maxOf { it.row })
+        }
         assertTrue(KeyLayout.keys(pass.page, false, pass).any { it.label == "1" })
+        // Sem emoji nas páginas de símbolos em senha, e-mail, URL e terminal.
+        for (sp in listOf(pass, email, url, spec(TYPE_NULL))) for (page in listOf(Page.SYMBOLS, Page.SYMBOLS2)) {
+            assertFalse("$sp $page", KeyLayout.keys(page, true, sp).any { it.kind == KeyKind.EMOJI })
+        }
+        assertTrue(KeyLayout.keys(Page.SYMBOLS, true).any { it.kind == KeyKind.EMOJI })
+        assertTrue(spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_VISIBLE_PASSWORD).isSecret)
         val name = spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PERSON_NAME)
         assertTrue(name.capWords && name.suggestions)
         assertEquals(FieldKind.RAW, spec(TYPE_NULL).kind)
@@ -55,7 +77,7 @@ class FieldSpecTest {
     }
 
     @Test fun everyLayoutFillsItsRows() {
-        val specs = listOf(FieldSpec.DEFAULT, spec(TYPE_CLASS_NUMBER), spec(TYPE_CLASS_PHONE), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_EMAIL_ADDRESS), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_URI), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PASSWORD))
+        val specs = listOf(FieldSpec.DEFAULT, spec(TYPE_CLASS_NUMBER), spec(TYPE_CLASS_NUMBER or TYPE_NUMBER_FLAG_DECIMAL or TYPE_NUMBER_FLAG_SIGNED), spec(TYPE_CLASS_DATETIME), spec(TYPE_CLASS_PHONE), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_EMAIL_ADDRESS), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_URI), spec(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_PASSWORD))
         for (sp in specs) for (page in listOf(sp.page, Page.SYMBOLS, Page.SYMBOLS2)) for (nr in listOf(true, false)) {
             val keys = KeyLayout.keys(page, nr, sp)
             for (r in 0..keys.maxOf { it.row }) {
@@ -78,6 +100,14 @@ class PairingTest {
         assertEquals(fp, p.fingerprint)
         assertFalse(Pairing.needsPin(p.urls[0]))
         assertTrue(Pairing.needsPin(p.urls[1]))
+    }
+
+    @Test fun routeByHost() {
+        for (u in listOf("https://192.168.0.10:8461", "https://10.0.0.2", "https://172.20.1.1", "https://100.101.102.103:8461", "https://mac.local:8461", "https://[fd12::1]:8461", "https://127.0.0.1:3141"))
+            assertEquals(u, Pairing.Route.LAN, Pairing.route(u))
+        // Tailscale e URL própria: cadeia do sistema + nome do host, sem pino.
+        for (u in listOf("https://mac.tail1.ts.net:8460", "https://dita.example.com", "https://8.8.8.8", "https://172.32.0.1"))
+            assertEquals(u, Pairing.Route.PUBLIC, Pairing.route(u))
     }
 
     @Test fun rejectsBadPayloads() {
@@ -139,6 +169,30 @@ class ProfileSyncTest {
         assertEquals(KbSize.COMPACT, back.kbSize)
         // Token e endereço nunca viajam no perfil.
         assertFalse(json.toString().contains("token"))
+    }
+
+    @Test fun keyFontTravels() {
+        val json = ProfileSync.toJson(AppSettings(keyFont = "inter"))
+        assertEquals("inter", ProfileSync.apply(AppSettings(), json).keyFont)
+        assertEquals("system", ProfileSync.apply(AppSettings(), org.json.JSONObject()).keyFont)
+    }
+
+    @Test fun mergeKeepsOnlyEditedFields() {
+        val base = ProfileSync.toJson(AppSettings())
+        // Nada mudou: nada a enviar (ordem de chaves e presetId não contam).
+        assertTrue(ProfileSync.dirtyKeys(ProfileSync.toJson(AppSettings()), base).isEmpty())
+        val reordered = org.json.JSONObject(base.toString()).apply { put("theme", org.json.JSONObject(getJSONObject("theme").toString()).apply { remove("presetId"); put("key", org.json.JSONObject.NULL) }) }
+        assertTrue(ProfileSync.dirtyKeys(base, reordered).isEmpty())
+        // Aqui mudou o idioma; no desktop, a vibração e um campo que este app não conhece.
+        val local = ProfileSync.toJson(AppSettings(language = "en-US"))
+        val dirty = ProfileSync.dirtyKeys(local, base)
+        assertEquals(setOf("language"), dirty)
+        val remote = org.json.JSONObject(base.toString()).put("haptics", false).put("futuro", 1)
+        val merged = ProfileSync.overlay(remote, local, dirty)
+        assertEquals("en-US", merged.getString("language"))
+        assertFalse(merged.getBoolean("haptics"))
+        assertEquals(1, merged.getInt("futuro"))
+        assertEquals(ProfileSync.dirtyKeys(local, null), local.keys().asSequence().toSet())
     }
 }
 

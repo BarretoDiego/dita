@@ -235,6 +235,14 @@ object StickerSender {
 
     fun authority(ctx: Context) = "${ctx.packageName}.files"
 
+    /** O campo aceita alguma imagem que o Dita sabe mandar (figurinha, GIF, WebP ou PNG)? */
+    fun accepts(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        return EditorInfoCompat.getContentMimeTypes(info).any { m ->
+            m == WA_STICKER || listOf("image/gif", "image/webp", "image/png").any { ClipDescription.compareMimeTypes(it, m) }
+        }
+    }
+
     /** Devolve null se deu certo, ou a mensagem para mostrar. */
     fun send(ctx: Context, ic: InputConnection?, info: EditorInfo?, file: File): String? {
         if (ic == null || info == null) return "Abra uma conversa primeiro"

@@ -51,8 +51,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.EmojiFlags
+import androidx.compose.material.icons.outlined.EmojiFoodBeverage
+import androidx.compose.material.icons.outlined.EmojiNature
+import androidx.compose.material.icons.outlined.EmojiObjects
+import androidx.compose.material.icons.outlined.EmojiPeople
+import androidx.compose.material.icons.outlined.EmojiSymbols
+import androidx.compose.material.icons.outlined.EmojiTransportation
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,60 +84,71 @@ private sealed interface Cell {
     data class E(val emoji: Emoji?, val char: String) : Cell
 }
 
-/** Painel de emojis e figurinhas: mesma altura das teclas, para a troca não pular. */
+/** Painel de emojis e figurinhas: mesma altura das teclas, para a troca não pular. As abas ficam na faixa de cima. */
 @Composable
 fun EmojiPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
-    val kc = LocalKeyColors.current
-    val c = MaterialTheme.colorScheme
-    val tight = LocalKbDims.current.body < 190.dp
     Column(modifier.fillMaxWidth().height(LocalKbDims.current.body)) {
-        // Abas
-        Row(Modifier.fillMaxWidth().height(if (tight) 32.dp else 40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("Emojis", "Figurinhas").forEachIndexed { i, t ->
-                val sel = ime.emojiTab == i
-                val tabBg by androidx.compose.animation.animateColorAsState(if (sel) c.secondary else Color.Transparent, androidx.compose.animation.core.tween(200), label = "tab")
-                val tabFg by androidx.compose.animation.animateColorAsState(if (sel) c.onSecondary else kc.onBoard, androidx.compose.animation.core.tween(200), label = "tabFg")
-                Box(
-                    Modifier
-                        .height(if (tight) 28.dp else 32.dp)
-                        .clip(CircleShape)
-                        .background(tabBg)
-                        .pressable(t, 0.94f) { ime.emojiTab = i }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text(t, fontSize = 14.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium, color = tabFg) }
-                Spacer(Modifier.width(4.dp))
-            }
-            Spacer(Modifier.weight(1f))
-            if (ime.emojiTab == 0) {
-                Row(
-                    Modifier.height(32.dp).clip(CircleShape).background(kc.key)
-                        .pressable("Buscar emoji", 0.94f, onClick = ime::startEmojiSearch)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Search, null, tint = kc.hint, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Buscar", fontSize = 14.sp, color = kc.hint)
-                }
-            } else {
-                Row(
-                    Modifier.height(32.dp).clip(CircleShape).background(kc.key)
-                        .pressable("Criar ou baixar figurinhas", 0.94f, onClick = ime::openStickers)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Add, null, tint = kc.hint, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Criar", fontSize = 14.sp, color = kc.hint)
-                }
-            }
-        }
         androidx.compose.animation.Crossfade(ime.emojiTab, Modifier.weight(1f), androidx.compose.animation.core.tween(160), label = "emojiTab") { tab ->
             if (tab == 0) EmojiGrid(ime, Modifier.fillMaxSize()) else StickerGrid(ime, Modifier.fillMaxSize())
         }
     }
 }
+
+/** Abas "Emojis | Figurinhas" e a ação da aba (buscar ou criar), na faixa de cima do teclado. */
+@Composable
+fun EmojiTabs(ime: VoiceImeService, modifier: Modifier = Modifier) {
+    val kc = LocalKeyColors.current
+    val c = MaterialTheme.colorScheme
+    Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+        listOf("Emojis", "Figurinhas").forEachIndexed { i, t ->
+            val sel = ime.emojiTab == i
+            val tabBg by androidx.compose.animation.animateColorAsState(if (sel) c.secondary else Color.Transparent, androidx.compose.animation.core.tween(200), label = "tab")
+            val tabFg by androidx.compose.animation.animateColorAsState(if (sel) c.onSecondary else kc.onBoard, androidx.compose.animation.core.tween(200), label = "tabFg")
+            // Alvo de 44 dp de altura; a pílula visível tem 32.
+            Box(
+                Modifier
+                    .height(44.dp)
+                    .pressable(t, Motion.PILL) { ime.emojiTab = i }
+                    .semantics { role = Role.Tab; selected = sel },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.height(32.dp).clip(CircleShape).background(tabBg).padding(horizontal = 13.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(t, fontSize = 14.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium, color = tabFg, maxLines = 1) }
+            }
+            Spacer(Modifier.width(2.dp))
+        }
+        Spacer(Modifier.weight(1f))
+        val search = ime.emojiTab == 0
+        Box(
+            Modifier.height(44.dp).pressable(if (search) "Buscar emoji" else "Criar ou baixar figurinhas", Motion.PILL, onClick = if (search) ime::startEmojiSearch else ime::openStickers),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier.height(32.dp).clip(CircleShape).background(kc.key).padding(start = 10.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(if (search) Icons.Outlined.Search else Icons.Outlined.Add, null, tint = kc.hint, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(if (search) "Buscar" else "Criar", fontSize = 14.sp, color = kc.hint, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** Ícones das categorias: todos do mesmo desenho (contorno), na cor do texto; a ativa na cor principal. */
+private val groupIcons: List<ImageVector> = listOf(
+    Icons.Outlined.EmojiEmotions,
+    Icons.Outlined.EmojiPeople,
+    Icons.Outlined.EmojiNature,
+    Icons.Outlined.EmojiFoodBeverage,
+    Icons.Outlined.EmojiTransportation,
+    Icons.Outlined.EmojiEvents,
+    Icons.Outlined.EmojiObjects,
+    Icons.Outlined.EmojiSymbols,
+    Icons.Outlined.EmojiFlags,
+)
 
 @Composable
 private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
@@ -161,7 +192,7 @@ private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
                                 .clip(RoundedCornerShape(Radii.control))
                                 .pressable(
                                     label = cell.emoji?.name ?: cell.char,
-                                    pressedScale = 0.78f,
+                                    pressedScale = Motion.ICON,
                                     onLongClick = { cell.emoji?.takeIf { it.tones.isNotEmpty() }?.let { ime.feel(Haptic.LONG); tonesFor = it } },
                                     onClick = { ime.typeEmoji(cell.char) },
                                 ),
@@ -186,10 +217,11 @@ private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
             ) {
             val e = lastTones ?: return@AnimatedVisibility
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)).combinedClickable(onClick = { tonesFor = null }), contentAlignment = Alignment.Center) {
-                    Row(Modifier.clip(RoundedCornerShape(18.dp)).background(kc.key).padding(6.dp)) {
+                    // Cantos concêntricos: célula (control) + margem 6.
+                    Row(Modifier.clip(RoundedCornerShape(Radii.control + 6.dp)).background(kc.key).padding(6.dp)) {
                         (listOf(e.char) + e.tones).forEach { t ->
                             Box(
-                                Modifier.size(48.dp).clip(RoundedCornerShape(Radii.control)).pressable(t, 0.8f) { ime.typeEmoji(t); tonesFor = null },
+                                Modifier.size(48.dp).clip(RoundedCornerShape(Radii.control)).pressable(t, Motion.ICON) { ime.typeEmoji(t); tonesFor = null },
                                 contentAlignment = Alignment.Center,
                             ) { Text(t, fontSize = 28.sp) }
                         }
@@ -198,32 +230,43 @@ private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
             }
         }
         // Categorias + ABC + apagar
-        Row(Modifier.fillMaxWidth().height(if (LocalKbDims.current.body < 190.dp) 36.dp else 44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FooterDivider()
+        Row(Modifier.fillMaxWidth().height(footerHeight()).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             BottomKey("ABC", "Voltar às letras") { ime.showKeys() }
             Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val icons = (if (hasRecents) listOf("🕘") else emptyList()) + EmojiData.GROUP_ICONS
+                val icons: List<ImageVector> = (if (hasRecents) listOf(Icons.Outlined.History) else emptyList()) + groupIcons
                 icons.forEachIndexed { i, icon ->
                     val sel = i == currentHeader
-                    val catBg by androidx.compose.animation.animateColorAsState(if (sel) c.secondaryContainer else Color.Transparent, androidx.compose.animation.core.tween(200), label = "cat")
+                    val catBg by androidx.compose.animation.animateColorAsState(if (sel) c.primary.copy(alpha = 0.16f) else Color.Transparent, androidx.compose.animation.core.tween(200), label = "cat")
+                    val catFg by androidx.compose.animation.animateColorAsState(if (sel) ensureContrast(c.primary, kc.board, 3f, kc.onBoard) else kc.onBoardHint, androidx.compose.animation.core.tween(200), label = "catFg")
+                    val name = if (hasRecents && i == 0) "Recentes" else EmojiData.GROUPS[i - if (hasRecents) 1 else 0]
+                    // Alvo de 40×44; o círculo visível tem 32.
                     Box(
-                        Modifier.size(32.dp).clip(CircleShape).background(catBg)
-                            .pressable(if (hasRecents && i == 0) "Recentes" else EmojiData.GROUPS[i - if (hasRecents) 1 else 0], 0.85f) {
-                                headerIndex.getOrNull(i)?.let { scope.launch { state.scrollToItem(it) } }
-                            },
+                        Modifier.width(40.dp).fillMaxHeight()
+                            .pressable(name, Motion.ICON) { headerIndex.getOrNull(i)?.let { scope.launch { state.scrollToItem(it) } } }
+                            .semantics { contentDescription = name; role = Role.Tab; selected = sel },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (icon == "🕘") Icon(Icons.Outlined.History, null, tint = kc.label, modifier = Modifier.size(18.dp))
-                        else Text(icon, fontSize = 17.sp, modifier = Modifier.then(if (sel) Modifier else Modifier))
+                        Box(Modifier.size(32.dp).clip(CircleShape).background(catBg), contentAlignment = Alignment.Center) {
+                            Icon(icon, null, tint = catFg, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
             RepeatBackspace(ime)
         }
     }
+}
+
+@Composable
+private fun footerHeight() = if (LocalKbDims.current.body < 190.dp) 40.dp else 44.dp
+
+@Composable
+private fun FooterDivider() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(LocalKeyColors.current.onBoardHint.copy(alpha = 0.18f)))
 }
 
 @Composable
@@ -239,8 +282,21 @@ private fun StickerGrid(ime: VoiceImeService, modifier: Modifier) {
         }
     }
     var selected by remember(tick) { mutableStateOf(if (recents.isNotEmpty()) "recent" else packs.firstOrNull()?.id) }
+    // Avisa antes do toque: este campo não recebe imagem (o envio só ia falhar).
+    val accepts = remember(tick, ime.currentInputEditorInfo) { StickerSender.accepts(ime.currentInputEditorInfo) }
 
     Column(modifier) {
+        if (!accepts && packs.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clip(RoundedCornerShape(Radii.control))
+                    .background(kc.key.copy(alpha = 0.7f)).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Info, null, tint = kc.hint, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Este campo não aceita figurinhas. Use em conversas que aceitam imagens.", fontSize = 13.sp, color = kc.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
         val items: List<Pair<StickerPack, StickerItem>> = when (selected) {
             "recent" -> recents
             null -> emptyList()
@@ -251,7 +307,7 @@ private fun StickerGrid(ime: VoiceImeService, modifier: Modifier) {
                 Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Nenhuma figurinha ainda", fontFamily = BrandFont, fontWeight = FontWeight(600), fontSize = 17.sp, color = kc.onBoard)
                     Spacer(Modifier.height(4.dp))
-                    Text("Crie a partir de fotos e GIFs ou baixe pacotes prontos.", fontSize = 14.sp, color = kc.onBoardHint)
+                    Text("Crie a partir de fotos e GIFs ou baixe pacotes prontos.", fontSize = 14.sp, color = kc.onBoardHint, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     Spacer(Modifier.height(12.dp))
                     Box(
                         Modifier.clip(CircleShape).background(c.primary).pressable("Abrir figurinhas", 0.94f, onClick = ime::openStickers).padding(horizontal = 18.dp, vertical = 10.dp),
@@ -263,18 +319,19 @@ private fun StickerGrid(ime: VoiceImeService, modifier: Modifier) {
                         val img = rememberStickerThumb(ime.stickers.file(p.id, s.file))
                         Box(
                             Modifier.aspectRatio(1f).padding(4.dp).clip(RoundedCornerShape(Radii.control))
-                                .pressable("Enviar figurinha ${s.emojis.firstOrNull().orEmpty()}", 0.86f) { ime.sendSticker(p, s) },
+                                .pressable("Enviar figurinha ${s.emojis.firstOrNull().orEmpty()}", Motion.ICON) { ime.sendSticker(p, s) },
                             contentAlignment = Alignment.Center,
-                        ) { if (img != null) Image(img, s.emojis.firstOrNull(), Modifier.fillMaxSize()) }
+                        ) { if (img != null) Image(img, s.emojis.firstOrNull(), Modifier.fillMaxSize().alpha(if (accepts) 1f else 0.45f)) }
                     }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().height(if (LocalKbDims.current.body < 190.dp) 36.dp else 44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FooterDivider()
+        Row(Modifier.fillMaxWidth().height(footerHeight()).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             BottomKey("ABC", "Voltar às letras") { ime.showKeys() }
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
                 if (recents.isNotEmpty()) item {
-                    PackTab(selected == "recent", "Recentes", { selected = "recent" }) { Icon(Icons.Outlined.History, null, tint = kc.label, modifier = Modifier.size(20.dp)) }
+                    PackTab(selected == "recent", "Recentes", { selected = "recent" }) { Icon(Icons.Outlined.History, null, tint = if (selected == "recent") ensureContrast(c.primary, kc.board, 3f, kc.onBoard) else kc.onBoardHint, modifier = Modifier.size(20.dp)) }
                 }
                 items(packs, key = { it.id }) { p ->
                     PackTab(selected == p.id, p.name, { selected = p.id }) {
@@ -290,44 +347,66 @@ private fun StickerGrid(ime: VoiceImeService, modifier: Modifier) {
 
 @Composable
 private fun PackTab(selected: Boolean, label: String, onClick: () -> Unit, content: @Composable () -> Unit) {
+    val bg by androidx.compose.animation.animateColorAsState(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent, androidx.compose.animation.core.tween(200), label = "pack")
     Box(
-        Modifier.size(36.dp).clip(RoundedCornerShape(Radii.control))
-            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-            .pressable(label, 0.88f, onClick = onClick)
-            .semantics { contentDescription = label },
+        Modifier.size(44.dp).pressable(label, Motion.ICON, onClick = onClick).semantics { contentDescription = label; role = Role.Tab; this.selected = selected },
         contentAlignment = Alignment.Center,
-    ) { content() }
+    ) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(Radii.control)).background(bg), contentAlignment = Alignment.Center) { content() }
+    }
 }
 
+/** Tecla especial do rodapé: alvo de 52×44, visual de 48×32 igual às especiais do teclado. */
 @Composable
 private fun BottomKey(label: String, description: String, onClick: () -> Unit) {
     val kc = LocalKeyColors.current
     Box(
-        Modifier.height(32.dp).width(50.dp).clip(RoundedCornerShape(Radii.key)).background(kc.special)
-            .pressable(description, 0.92f, onClick = onClick),
+        Modifier.width(52.dp).fillMaxHeight().pressable(description, Motion.PILL, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = kc.label, maxLines = 1, overflow = TextOverflow.Clip) }
+    ) {
+        Box(
+            Modifier.height(32.dp).width(48.dp).clip(RoundedCornerShape(Radii.key)).background(kc.special),
+            contentAlignment = Alignment.Center,
+        ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = LocalKeyFont.current, color = kc.specialLabel, maxLines = 1, overflow = TextOverflow.Clip) }
+    }
 }
 
 @Composable
 private fun RepeatBackspace(ime: VoiceImeService) {
     val kc = LocalKeyColors.current
     val scope = rememberCoroutineScope()
+    var held by remember { mutableStateOf(false) }
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (held) Motion.ICON else 1f, Motion.press, label = "delScale")
+    val bg by androidx.compose.animation.animateColorAsState(
+        if (held) androidx.compose.ui.graphics.lerp(kc.special, kc.specialLabel, 0.12f) else kc.special,
+        androidx.compose.animation.core.tween(if (held) 30 else 180), label = "delBg",
+    )
     Box(
-        Modifier.height(32.dp).width(50.dp).clip(RoundedCornerShape(Radii.key)).background(kc.special)
-            .semantics { contentDescription = "Apagar" }
+        Modifier.width(52.dp).fillMaxHeight()
+            .semantics {
+                contentDescription = "Apagar"
+                role = Role.Button
+                onClick { ime.backspace(); true }
+            }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown()
+                    held = true
                     var pressed = true
                     val job = scope.launch { ime.repeatBackspace { pressed } }
                     waitForUpOrCancellation()
                     pressed = false
+                    held = false
                     job.cancel()
                 }
             },
         contentAlignment = Alignment.Center,
-    ) { Icon(Icons.AutoMirrored.Outlined.Backspace, null, tint = kc.label, modifier = Modifier.size(20.dp)) }
+    ) {
+        Box(
+            Modifier.height(32.dp).width(48.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(Radii.key)).background(bg),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.AutoMirrored.Outlined.Backspace, null, tint = kc.specialLabel, modifier = Modifier.size(20.dp)) }
+    }
 }
 
 /** Barra do topo durante a busca de emoji: o que você digitou + resultados para tocar. */
@@ -338,23 +417,44 @@ fun EmojiSearchStrip(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val results = remember(q, ime.emojiData) { ime.emojiData?.search(q, 40).orEmpty() }
     Row(modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier.size(40.dp).clip(CircleShape).pressable("Fechar busca", 0.86f, onClick = ime::closeEmojiSearch),
+            Modifier.size(44.dp).clip(CircleShape).pressable("Fechar busca", Motion.ICON, onClick = ime::closeEmojiSearch),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = kc.onBoardHint) }
         Row(
             Modifier.weight(1f).height(38.dp).clip(CircleShape).background(kc.key).padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(if (q.isEmpty()) "Buscar emoji" else q, fontSize = 15.sp, color = if (q.isEmpty()) kc.hint else kc.label, maxLines = 1)
+            Text(
+                if (q.isEmpty()) "Buscar emoji" else q, fontSize = 15.sp, fontFamily = LocalKeyFont.current,
+                color = if (q.isEmpty()) kc.hint else kc.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 120.dp),
+            )
             Box(Modifier.padding(start = 1.dp).width(2.dp).height(18.dp).background(MaterialTheme.colorScheme.primary))
             Spacer(Modifier.width(8.dp))
-            LazyRow(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                items(results, key = { it.char }) { e ->
-                    Box(
-                        Modifier.size(38.dp).clip(CircleShape).pressable(e.name, 0.8f) { ime.typeEmoji(e.char) },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(e.char, fontSize = 24.sp) }
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                if (q.isNotBlank() && results.isEmpty()) {
+                    Text("Nenhum emoji encontrado", fontSize = 13.sp, color = kc.hint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                    LazyRow(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                        items(results, key = { it.char }) { e ->
+                            Box(
+                                Modifier.size(38.dp).clip(CircleShape).pressable(e.name, Motion.ICON) { ime.typeEmoji(e.char) },
+                                contentAlignment = Alignment.Center,
+                            ) { Text(e.char, fontSize = 24.sp) }
+                        }
+                    }
                 }
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = q.isNotEmpty(),
+                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)) + androidx.compose.animation.scaleIn(Motion.settle, initialScale = 0.6f),
+                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(100)),
+            ) {
+                // Limpa tudo de uma vez (cada apagar da busca tira um caractere).
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).pressable("Limpar busca", Motion.ICON) { repeat(q.length) { ime.backspace() } },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Filled.Close, null, tint = kc.hint, modifier = Modifier.size(18.dp)) }
             }
         }
     }

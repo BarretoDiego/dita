@@ -49,28 +49,46 @@ object Pairing {
 
     fun newNonce(): String = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
-    /** Endereço com certificado público (Tailscale) não precisa de pino. */
-    fun needsPin(url: String): Boolean {
-        val host = runCatching { URI(url).host }.getOrNull() ?: return true
-        return !host.endsWith(".ts.net")
+    /**
+     * Rota de um endereço, que decide como o certificado é conferido:
+     *  - LAN (IP privado, link-local, CGNAT, loopback ou nome .local): certificado autoassinado do Dita Desktop,
+     *    só vale com a impressão digital do QR (sem ela, não conecta);
+     *  - PUBLIC (Tailscale *.ts.net e URLs próprias): cadeia do sistema + nome do host, sem pino.
+     */
+    enum class Route { LAN, PUBLIC }
+
+    fun route(url: String): Route {
+        val host = runCatching { URI(url).host }.getOrNull()?.trim('[', ']')?.lowercase() ?: return Route.LAN
+        if (host.endsWith(".local") || host == "localhost") return Route.LAN
+        val v4 = host.split('.').takeIf { it.size == 4 }?.mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }?.takeIf { it.size == 4 }
+        if (v4 != null) {
+            val (a, b) = v4
+            return when {
+                a == 10 || a == 127 -> Route.LAN
+                a == 172 && b in 16..31 -> Route.LAN
+                a == 192 && b == 168 -> Route.LAN
+                a == 169 && b == 254 -> Route.LAN
+                a == 100 && b in 64..127 -> Route.LAN // CGNAT (IPs da tailnet sem o nome .ts.net)
+                else -> Route.PUBLIC
+            }
+        }
+        if (':' in host) {
+            // IPv6: loopback, ULA (fc00::/7) e link-local (fe80::/10)
+            return if (host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb")) Route.LAN else Route.PUBLIC
+        }
+        return Route.PUBLIC
     }
+
+    /** Só a rede local usa o pino do QR. */
+    fun needsPin(url: String): Boolean = route(url) == Route.LAN
 
     fun sha256Hex(der: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }
 
-    /**
-     * Aceita só o certificado com a impressão digital do QR (rede local, autoassinado).
-     * O nome do host não é checado: o pino já identifica o servidor.
-     */
+    /** Aceita só o certificado com a impressão digital do QR (rede local, autoassinado). */
     fun pinnedSocketFactory(fingerprint: String): SSLSocketFactory {
-        // Primeiro a confiança normal do sistema (URL personalizada com certificado público);
-        // se falhar, só aceita o certificado com a impressão digital do QR.
-        val system = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
-            .apply { init(null as java.security.KeyStore?) }
-            .trustManagers.filterIsInstance<X509TrustManager>().first()
         val tm = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = throw java.security.cert.CertificateException("cliente")
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                if (runCatching { system.checkServerTrusted(chain, authType) }.isSuccess) return
                 val leaf = chain?.firstOrNull() ?: throw java.security.cert.CertificateException("Sem certificado")
                 if (sha256Hex(leaf.encoded) != fingerprint) throw java.security.cert.CertificateException("Certificado não confere com o pareamento")
             }
@@ -79,16 +97,16 @@ object Pairing {
         return SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }.socketFactory
     }
 
-    /** Aplica o pino na conexão quando o endereço é da rede local. */
+    /**
+     * Rede local com pino: só o certificado do QR, e o pino identifica o servidor (o IP muda, o nome não importa).
+     * Rede local sem pino: fica a confiança padrão (autoassinado falha, como deve).
+     * Tailscale e URL própria: confiança padrão do sistema, com checagem do nome do host.
+     */
     fun secure(conn: java.net.HttpURLConnection, url: String, fingerprint: String?) {
-        if (conn is HttpsURLConnection && fingerprint != null && needsPin(url)) {
+        if (conn is HttpsURLConnection && fingerprint != null && route(url) == Route.LAN) {
             conn.sslSocketFactory = pinnedSocketFactory(fingerprint)
-            // Com certificado público, o nome do host continua sendo checado; com o pino, o pino identifica o servidor.
-            val default = HttpsURLConnection.getDefaultHostnameVerifier()
-            conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { host, session ->
-                default.verify(host, session) || runCatching {
-                    sha256Hex((session.peerCertificates.first() as X509Certificate).encoded) == fingerprint
-                }.getOrDefault(false)
+            conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+                runCatching { sha256Hex((session.peerCertificates.first() as X509Certificate).encoded) == fingerprint }.getOrDefault(false)
             }
         }
     }

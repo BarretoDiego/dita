@@ -42,7 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Gif
+import androidx.compose.material.icons.outlined.GifBox
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
@@ -244,7 +244,7 @@ private fun StickersScreen(onBack: () -> Unit) {
                 Text("Figurinhas", style = MaterialTheme.typography.headlineMedium)
             }
             Text(
-                "Use pelo teclado em qualquer conversa, ou adicione os pacotes direto no WhatsApp.",
+                "Use pelo teclado em conversas que aceitam imagens, ou adicione os pacotes direto no WhatsApp.",
                 style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp),
             )
@@ -264,7 +264,7 @@ private fun StickersScreen(onBack: () -> Unit) {
                 BigAction(Icons.Outlined.AddPhotoAlternate, "De uma foto", "Recorte o fundo e escreva uma legenda", Modifier.weight(1f)) {
                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                BigAction(Icons.Outlined.Gif, "De GIF ou vídeo", "Vira figurinha animada de até 10 s", Modifier.weight(1f)) {
+                BigAction(Icons.Outlined.GifBox, "De GIF ou vídeo", "Vira figurinha animada de até 10 s", Modifier.weight(1f)) {
                     motionPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                 }
             }
@@ -379,7 +379,8 @@ private fun PackCard(
         Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
                 val tray = rememberStickerThumb(store.file(pack.id, "tray.png"), 96)
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(Radii.control)).background(c.surfaceContainer), contentAlignment = Alignment.Center) {
+                // Colada no canto do cartão: raio = cartão (24) − margem (16).
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(Radii.card - 16.dp)).background(c.surfaceContainer), contentAlignment = Alignment.Center) {
                     if (tray != null) Image(tray, null, Modifier.size(44.dp))
                 }
                 Spacer(Modifier.width(14.dp))
@@ -448,7 +449,11 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
         }
     }
     val src = if (removeBg) cut ?: original else original
-    val preview = remember(src, caption) { StickerImages.compose(src, caption).asImageBitmap() }
+    // A legenda é desenhada fora da thread principal (e espera a digitação parar um instante).
+    val preview by produceState<ImageBitmap?>(null, src, caption) {
+        if (value != null) kotlinx.coroutines.delay(120)
+        value = withContext(Dispatchers.Default) { StickerImages.compose(src, caption).asImageBitmap() }
+    }
     val c = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
@@ -458,7 +463,7 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
                 Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Radii.card)).background(c.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                androidx.compose.animation.Crossfade(preview, label = "preview") { Image(it, "Prévia", Modifier.fillMaxSize().padding(12.dp)) }
+                androidx.compose.animation.Crossfade(preview, label = "preview") { img -> if (img != null) Image(img, "Prévia", Modifier.fillMaxSize().padding(12.dp)) }
                 if (working) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     androidx.compose.material3.CircularProgressIndicator()
                     status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp).background(c.surfaceContainerHigh, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp)) }

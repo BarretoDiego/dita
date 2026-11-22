@@ -56,8 +56,17 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -122,27 +131,17 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
 
         // Teclas (trocar de página faz um fade curto, sem pular)
         androidx.compose.animation.Crossfade(targetState = keys, animationSpec = tween(130), label = "page") { shown ->
-            val count = shown.maxOf { it.row } + 1
-            val dps = if (count == dims.rows.size) dims.rows else List(count) { dims.body / count }
-            Box(Modifier.fillMaxSize()) {
-                shown.forEach { key ->
-                    val top = dps.take(key.row).fold(0.dp) { a, b -> a + b }
-                    KeyView(
-                        key = key,
-                        shift = shift,
-                        enter = ime.enterAction,
-                        pressed = key in pressed,
-                        showDigitHint = key.variants.isNotEmpty(),
-                        compact = compact,
-                        big = numeric,
-                        modifier = Modifier
-                            .offset(x = keyWdp * key.x, y = top)
-                            .width(keyWdp * key.w)
-                            .height(dps[key.row]),
-                        origin = with(density) { Offset((keyWdp * key.x).toPx(), top.toPx()) },
-                    )
-                }
-            }
+            KeyGrid(
+                keys = shown,
+                rows = dims.rows,
+                body = dims.body,
+                shift = shift,
+                enter = ime.enterAction,
+                isPressed = { it in pressed },
+                compact = compact,
+                big = numeric,
+                keyModifier = { key -> Modifier.keyA11y(ime, key, shift) },
+            )
         }
 
         // Rastro do deslizar
@@ -160,7 +159,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
         Box(
             Modifier
                 .fillMaxSize()
-                .semantics { contentDescription = "Teclado" }
+                // Sem nó de acessibilidade aqui: o TalkBack acha cada tecla por baixo (keyA11y).
                 .pointerInput(keys, keyW, rowTops) {
                     val trackers = ArrayList<Tracker>()
                     awaitPointerEventScope {
@@ -220,7 +219,8 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                                     }
                                     trackers.add(nt)
                                     pressed.add(key)
-                                    bubble = if (key.kind == KeyKind.CHAR && trackers.size == 1) bubbleFor(key, listOf(cased(key.label)), -1) else null
+                                    // Campo secreto (senha, PIN): nada de balão mostrando o caractere para quem olha de lado.
+                                    bubble = if (key.kind == KeyKind.CHAR && trackers.size == 1 && ime.showKeyPreview) bubbleFor(key, listOf(cased(key.label)), -1) else null
                                     c.consume()
                                     continue
                                 }
@@ -325,6 +325,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                         Text(
                             s,
                             fontSize = 24.sp,
+                            fontFamily = LocalKeyFont.current,
                             color = if (sel) MaterialTheme.colorScheme.onPrimary else kc.label,
                         )
                     }
@@ -334,6 +335,95 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     }
 }
 
+/** As teclas de uma página, cada uma no seu lugar; usado pelo teclado e pela prévia das configurações. */
+@Composable
+internal fun KeyGrid(
+    keys: List<Key>,
+    rows: List<Dp>,
+    body: Dp,
+    shift: Shift,
+    enter: EnterAction,
+    isPressed: (Key) -> Boolean,
+    compact: Boolean,
+    big: Boolean,
+    keyModifier: (Key) -> Modifier = { Modifier },
+) {
+    val count = keys.maxOf { it.row } + 1
+    // Layout com outro número de linhas (numérico, senha): divide a mesma altura por igual.
+    val dps = if (count == rows.size) rows else List(count) { body / count }
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth().height(body)) {
+        val keyWdp = maxWidth / KeyLayout.COLS
+        keys.forEach { key ->
+            val top = dps.take(key.row).fold(0.dp) { a, b -> a + b }
+            KeyView(
+                key = key,
+                shift = shift,
+                enter = enter,
+                pressed = isPressed(key),
+                showDigitHint = key.variants.isNotEmpty(),
+                compact = compact,
+                big = big,
+                modifier = Modifier
+                    .offset(x = keyWdp * key.x, y = top)
+                    .width(keyWdp * key.w)
+                    .height(dps[key.row])
+                    .then(keyModifier(key)),
+                origin = with(density) { Offset((keyWdp * key.x).toPx(), top.toPx()) },
+            )
+        }
+    }
+}
+
+/**
+ * Cada tecla vira um botão para o TalkBack: tocar duas vezes digita; "segurar" (acentos, símbolos,
+ * trocar de teclado) vira ação nomeada no menu de ações.
+ */
+private fun Modifier.keyA11y(ime: VoiceImeService, key: Key, shift: Shift): Modifier = clearAndSetSemantics {
+    if (key.kind == KeyKind.NONE) return@clearAndSetSemantics
+    contentDescription = keyDescription(key, shift, ime.enterAction)
+    role = Role.Button
+    onClick(label = if (key.kind == KeyKind.CHAR) "Digitar" else null) {
+        if (key.kind == KeyKind.BACKSPACE) ime.backspace() else ime.onKeyTap(key)
+        true
+    }
+    val up = shift != Shift.OFF
+    val holds = when {
+        key.kind == KeyKind.SPACE -> listOf(CustomAccessibilityAction("Trocar de teclado") { ime.showPicker(); true })
+        key.variants.isNotEmpty() -> key.variants.map { v ->
+            val t = if (up && v.length == 1 && v[0].isLetter()) v.uppercase() else v
+            CustomAccessibilityAction("Digitar ${spoken(t)}") { ime.typeText(t); true }
+        }
+        else -> emptyList()
+    }
+    if (holds.isNotEmpty()) customActions = holds
+}
+
+private fun spoken(s: String): String = when (s) {
+    "," -> "vírgula"; "." -> "ponto"; "?" -> "interrogação"; "!" -> "exclamação"; ":" -> "dois-pontos"; ";" -> "ponto e vírgula"
+    "@" -> "arroba"; "#" -> "cerquilha"; "-" -> "hífen"; "_" -> "sublinhado"; "/" -> "barra"; "…" -> "reticências"; "\"" -> "aspas"; "'" -> "apóstrofo"
+    else -> s
+}
+
+private fun keyDescription(key: Key, shift: Shift, enter: EnterAction): String = when (key.kind) {
+    KeyKind.CHAR -> {
+        val l = if (shift != Shift.OFF && key.isLetter) key.label.uppercase() else key.label
+        spoken(l) + (key.sub?.let { " $it" } ?: "")
+    }
+    KeyKind.SHIFT -> when (shift) { Shift.OFF -> "Maiúscula"; Shift.ONCE -> "Maiúscula ligada"; Shift.LOCK -> "Caps lock ligado" }
+    KeyKind.BACKSPACE -> "Apagar"
+    KeyKind.SPACE -> "Espaço"
+    KeyKind.ENTER -> enterLabel(enter)
+    KeyKind.TO_SYMBOLS -> "Números e símbolos"
+    KeyKind.TO_SYMBOLS2 -> "Mais símbolos"
+    KeyKind.TO_LETTERS -> "Letras"
+    KeyKind.EMOJI -> "Emojis e figurinhas"
+    KeyKind.NONE -> ""
+}
+
+/** Pontuação que senta na linha de base: não desce como as letras (a vírgula já fica embaixo). */
+private val lowPunct = setOf(",", ".", ";", ":", "_")
+
 @Composable
 internal fun KeyView(
     key: Key, shift: Shift, enter: EnterAction, pressed: Boolean, showDigitHint: Boolean, compact: Boolean, big: Boolean, modifier: Modifier,
@@ -342,17 +432,21 @@ internal fun KeyView(
     if (key.kind == KeyKind.NONE) return
     val kc = LocalKeyColors.current
     val c = MaterialTheme.colorScheme
+    val finish = LocalAppearance.current.finish
+    val textured = finish != Finish.FLAT && shadersSupported
+    val keyFont = LocalKeyFont.current
     val isEnter = key.kind == KeyKind.ENTER
     val special = key.kind != KeyKind.CHAR && key.kind != KeyKind.SPACE
+    val ink = if (special && !isEnter) kc.specialLabel else kc.label
     val target = when {
         isEnter -> if (pressed) androidx.compose.ui.graphics.lerp(c.primary, Color.Black, 0.12f) else c.primary
-        pressed -> kc.keyPressed
+        pressed -> if (special) androidx.compose.ui.graphics.lerp(kc.special, kc.specialLabel, 0.12f) else kc.keyPressed
         special -> kc.special
         else -> kc.key
     }
     // Afunda rápido no toque e volta com mola; a cor volta mais devagar que entra.
     val bg by androidx.compose.animation.animateColorAsState(target, tween(if (pressed) 30 else 180), label = "keyBg")
-    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.95f else 1f, Motion.press, label = "keyScale")
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.98f else 1f, Motion.press, label = "keyScale")
     val edgeColor = when {
         isEnter -> androidx.compose.ui.graphics.lerp(c.primary, Color.Black, 0.25f)
         special -> kc.specialEdge
@@ -360,19 +454,41 @@ internal fun KeyView(
     }
     // A face desce 1,5 dp sobre a borda quando pressionada: parece uma tecla de verdade afundando.
     val sink by androidx.compose.animation.core.animateDpAsState(if (pressed) 1.5.dp else 0.dp, tween(if (pressed) 25 else 140), label = "sink")
-    val shape = RoundedCornerShape(if (compact) Radii.keyCompact else Radii.key)
+    val radius = if (compact) Radii.keyCompact else Radii.key
+    val shape = RoundedCornerShape(radius)
+    // Sombra só sob texto claro em material com textura (metal, vidro, couro): some no liso.
+    val shadowed: (Color) -> androidx.compose.ui.text.TextStyle = { col ->
+        if (textured && col.luminance() > 0.5f) androidx.compose.ui.text.TextStyle(
+            shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 1.5f), 3f),
+        ) else androidx.compose.ui.text.TextStyle.Default
+    }
     Box(modifier.padding(horizontal = 3.dp, vertical = if (compact) 3.dp else 4.dp)) {
         Box(Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale }) {
-            Box(Modifier.fillMaxSize().padding(top = 2.dp).clip(shape).background(edgeColor))
+            // Borda de baixo: só a faixa que aparece abaixo da face (nunca por trás dela),
+            // assim o vidro translúcido não mostra uma sombra escura atravessando a tecla.
+            val edgePath = remember { Path() }
+            val facePath = remember { Path() }
+            val crescent = remember { Path() }
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    val r = androidx.compose.ui.geometry.CornerRadius(radius.toPx())
+                    val s = sink.toPx()
+                    edgePath.reset(); facePath.reset(); crescent.reset()
+                    edgePath.addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 2.dp.toPx(), size.width, size.height, r))
+                    facePath.addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, s, size.width, size.height - 1.5.dp.toPx() + s, r))
+                    crescent.op(edgePath, facePath, androidx.compose.ui.graphics.PathOperation.Difference)
+                    drawPath(crescent, edgeColor)
+                },
+            )
             Box(
             Modifier
                 .fillMaxSize()
-                .offset(y = sink)
+                .offset { IntOffset(0, sink.roundToPx()) }
                 .padding(bottom = 1.5.dp)
                 .clip(shape)
                 .then(
-                    if (LocalAppearance.current.finish != Finish.FLAT) {
-                        Modifier.material(LocalAppearance.current.finish, bg, LocalDark.current, isKey = true, origin = origin, radius = if (compact) 8.dp else 9.dp)
+                    if (textured) {
+                        Modifier.material(finish, bg, LocalDark.current, isKey = true, origin = origin, radius = radius)
                     } else {
                         Modifier.background(
                             if (kc.sheen > 0f && !isEnter) androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -383,52 +499,64 @@ internal fun KeyView(
                 ),
             contentAlignment = Alignment.Center,
         ) {
+          BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // Altura real da face: deitado, a linha de números tem ~18 dp e não cabe o mesmo texto nem o mesmo deslocamento.
+            val faceH = maxHeight
             when (key.kind) {
                 KeyKind.CHAR -> {
                     val label = if (shift != Shift.OFF && key.isLetter) key.label.uppercase() else key.label
-                    // Opção do "segurar" no canto: menor, mais transparente e com espaço reservado.
+                    // Opção do "segurar" no canto: menor, mais suave e com espaço reservado.
                     // O caractere principal fica um pouco abaixo do centro, para os dois nunca se tocarem.
-                    val hint = key.variants.firstOrNull()
-                        ?.takeIf { showDigitHint && it.length <= 2 }
+                    val first = key.variants.firstOrNull()?.takeIf { showDigitHint }
+                    val hint = first?.takeIf { it.length <= 2 }
                         ?.let { if (shift != Shift.OFF && it.length == 1 && it[0].isLetter()) it.uppercase() else it }
-                    // Mesma descida em todas as teclas de caractere: a linha de base fica alinhada, com ou sem dica.
+                    // Opção longa demais para o canto (.com → .com.br, .net…): só um ponto indicando "segure".
+                    val holdDot = first != null && hint == null
+                    // Mesma descida em todas as letras: a linha de base fica alinhada, com ou sem dica.
                     // 1,5 dp: o centro da altura-x fica um pouco abaixo do meio (espaço para a dica) e a perna do q, p, g ainda respira.
-                    val drop = if (big) (if (hint != null) 3.dp else 0.dp) else 1.5.dp
+                    val drop = when {
+                        big -> if (hint != null) 3.dp else 0.dp
+                        label in lowPunct -> 0.dp
+                        else -> 1.5.dp
+                    }
                     if (big) {
                         Column(Modifier.offset(y = drop), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(label, fontSize = if (label.length > 2) 18.sp else 26.sp, color = kc.label)
-                            key.sub?.let { Text(it, fontSize = 10.sp, color = kc.hint, letterSpacing = 1.sp) }
+                            Text(label, fontSize = if (label.length > 2) 18.sp else 26.sp, fontFamily = keyFont, color = kc.label, style = shadowed(kc.label))
+                            key.sub?.let { Text(it, fontSize = 10.sp, fontFamily = keyFont, color = kc.hint, letterSpacing = 1.sp) }
                         }
                     } else {
                         val digitRow = key.row == 0 && label.firstOrNull()?.isDigit() == true
                         // Linha de números: tecla mais baixa e símbolos largos (@ % &) no canto.
-                        // O número vai um pouco para baixo e para a esquerda, igual em todas, para a dica nunca encostar.
+                        // O número vai um pouco para baixo e para a esquerda, igual em todas, para a dica nunca encostar;
+                        // tecla baixa (deitado) encolhe o número e o deslocamento na mesma proporção.
+                        val digitDy = ((faceH - 22.dp) / 2).coerceIn(0.dp, 4.dp)
+                        val fit = (faceH.value * 0.62f).sp
                         Text(
                             label,
-                            // Sombra sutil sobre texturas (metal, vidro, couro): legível em qualquer material.
-                            style = if (LocalAppearance.current.finish != Finish.FLAT) androidx.compose.ui.text.TextStyle(
-                                shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = if (kc.label.luminance() > 0.5f) 0.45f else 0.0f), Offset(0f, 1.5f), 3f),
-                            ) else androidx.compose.ui.text.TextStyle.Default,
+                            style = shadowed(kc.label),
+                            fontFamily = keyFont,
                             fontSize = when {
                                 label.length > 2 -> 12.sp
-                                digitRow -> if (compact) 16.sp else 18.sp
-                                compact -> 19.sp
+                                digitRow -> minOf(if (compact) 16f else 18f, fit.value).sp
+                                compact -> minOf(19f, (faceH.value * 0.72f)).sp
                                 key.isLetter -> 22.sp
                                 else -> 21.sp
                             },
                             color = kc.label,
-                            modifier = if (digitRow) Modifier.offset(x = (-2).dp, y = 4.dp) else Modifier.offset(y = drop),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = if (digitRow) Modifier.offset(x = (-2).dp, y = digitDy) else Modifier.offset(y = drop),
                         )
                     }
+                    val stitched = finish == Finish.LEATHER || finish == Finish.LEATHER_GLOSS
                     if (hint != null && key.sub == null) {
-                        val numberRow = key.row == 0 && key.label.firstOrNull()?.isDigit() == true && !big
-                        val leather = LocalAppearance.current.finish == Finish.LEATHER
-                        // Caixa fixa no canto com o glifo centralizado: "!" e "@" ficam com o mesmo respiro da borda.
+                        // Caixa no canto com o glifo centralizado: "!" e "@" ficam com o mesmo respiro da borda.
+                        // Tamanho mínimo fixo (não corta glifos largos) e afastada da costura no couro.
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = if (big) 5.dp else if (leather) 3.dp else 2.dp, end = if (big) 6.dp else if (leather) 3.5.dp else 2.5.dp)
-                                .size(if (big) 16.dp else 10.dp),
+                                .padding(top = if (big) 5.dp else if (stitched) 3.dp else 2.dp, end = if (big) 6.dp else if (stitched) 3.5.dp else 2.5.dp)
+                                .defaultMinSize(if (big) 16.dp else 10.dp, if (big) 16.dp else 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -436,26 +564,39 @@ internal fun KeyView(
                                 fontSize = if (big) 12.sp else 9.sp,
                                 lineHeight = if (big) 12.sp else 9.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = kc.label.copy(alpha = 0.62f),
+                                fontFamily = keyFont,
+                                color = kc.hint,
+                                style = shadowed(kc.hint),
                                 maxLines = 1,
                                 softWrap = false,
                             )
                         }
+                    } else if (holdDot) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = if (stitched) 5.dp else 4.5.dp, end = if (stitched) 5.dp else 4.5.dp)
+                                .size(3.5.dp)
+                                .clip(CircleShape)
+                                .background(kc.hint),
+                        )
                     }
                 }
-                KeyKind.SPACE -> if (big) Icon(Icons.Filled.SpaceBar, "Espaço", tint = kc.label, modifier = Modifier.size(24.dp)) else Text(key.label, fontSize = 13.sp, color = kc.hint)
-                KeyKind.SHIFT -> androidx.compose.animation.Crossfade(shift, animationSpec = tween(120), label = "shift") { ShiftGlyph(it, kc.label) }
-                KeyKind.BACKSPACE -> Icon(Icons.AutoMirrored.Outlined.Backspace, "Apagar", tint = kc.label, modifier = Modifier.size(22.dp))
-                KeyKind.ENTER -> Icon(enterIcon(enter), enterLabel(enter), tint = c.onPrimary, modifier = Modifier.size(24.dp))
-                KeyKind.EMOJI -> Icon(Icons.Outlined.EmojiEmotions, "Emojis e figurinhas", tint = kc.label, modifier = Modifier.size(22.dp))
-                else -> Text(key.label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = kc.label)
+                KeyKind.SPACE -> if (big) Icon(Icons.Filled.SpaceBar, null, tint = kc.label, modifier = Modifier.size(24.dp))
+                    else Text(key.label, fontSize = 13.sp, fontFamily = keyFont, color = kc.hint, style = shadowed(kc.hint), maxLines = 1)
+                KeyKind.SHIFT -> androidx.compose.animation.Crossfade(shift, animationSpec = tween(120), label = "shift") { ShiftGlyph(it, ink) }
+                KeyKind.BACKSPACE -> Icon(Icons.AutoMirrored.Outlined.Backspace, null, tint = ink, modifier = Modifier.size(22.dp))
+                KeyKind.ENTER -> Icon(enterIcon(enter), null, tint = c.onPrimary, modifier = Modifier.size(24.dp))
+                KeyKind.EMOJI -> Icon(Icons.Outlined.EmojiEmotions, null, tint = ink, modifier = Modifier.size(22.dp))
+                else -> Text(key.label, fontSize = 15.sp, fontWeight = FontWeight.Medium, fontFamily = keyFont, color = ink, style = shadowed(ink), maxLines = 1, softWrap = false)
             }
+          }
         }
         }
     }
 }
 
-private fun enterIcon(a: EnterAction): ImageVector = when (a) {
+internal fun enterIcon(a: EnterAction): ImageVector = when (a) {
     EnterAction.SEARCH -> Icons.Filled.Search
     EnterAction.SEND -> Icons.AutoMirrored.Filled.Send
     EnterAction.GO, EnterAction.NEXT -> Icons.AutoMirrored.Filled.ArrowForward
@@ -464,7 +605,7 @@ private fun enterIcon(a: EnterAction): ImageVector = when (a) {
     EnterAction.RETURN -> Icons.AutoMirrored.Filled.KeyboardReturn
 }
 
-private fun enterLabel(a: EnterAction) = when (a) {
+internal fun enterLabel(a: EnterAction) = when (a) {
     EnterAction.SEARCH -> "Buscar"
     EnterAction.SEND -> "Enviar"
     EnterAction.GO -> "Ir"
@@ -477,9 +618,7 @@ private fun enterLabel(a: EnterAction) = when (a) {
 /** Seta de shift: vazada (desligado), cheia (próxima maiúscula), cheia com traço (caps lock). */
 @Composable
 private fun ShiftGlyph(shift: Shift, color: Color) {
-    Canvas(Modifier.size(24.dp).semantics {
-        contentDescription = when (shift) { Shift.OFF -> "Maiúscula"; Shift.ONCE -> "Maiúscula ligada"; Shift.LOCK -> "Caps lock" }
-    }) {
+    Canvas(Modifier.size(24.dp)) {
         val w = size.width
         val h = size.height
         val path = Path().apply {

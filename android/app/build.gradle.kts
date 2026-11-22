@@ -24,6 +24,12 @@ val relayProps = Properties().apply {
 }
 fun quoted(v: String?) = "\"" + (v ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+// Build pessoal do dono (`-Pdita.personal=true`): pode levar URL e token embutidos.
+// Qualquer outro APK de release sai sem token e sem URL: a primeira abertura pede o QR do Dita Desktop.
+val personalBuild = providers.gradleProperty("dita.personal").map { it.toBoolean() }.getOrElse(false)
+val embeddedRelayUrl = relayProps.getProperty("relayUrl", "")
+val embeddedRelayToken = relayProps.getProperty("relayToken", "")
+
 android {
     namespace = "dev.barreto.voicekeyboard"
     compileSdk = 36
@@ -32,10 +38,10 @@ android {
         applicationId = "dev.barreto.voicekeyboard"
         minSdk = 31
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0"
-        buildConfigField("String", "RELAY_URL", quoted(relayProps.getProperty("relayUrl", "https://homelab.sua-tailnet.ts.net:8460")))
-        buildConfigField("String", "RELAY_TOKEN", quoted(relayProps.getProperty("relayToken", "")))
+        versionCode = 6
+        versionName = "0.5.0"
+        buildConfigField("String", "RELAY_URL", quoted(embeddedRelayUrl))
+        buildConfigField("String", "RELAY_TOKEN", quoted(embeddedRelayToken))
     }
 
     signingConfigs {
@@ -55,6 +61,8 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // Fora do build pessoal, o endereço do relay também não vai embutido (o token é barrado abaixo).
+            if (!personalBuild) buildConfigField("String", "RELAY_URL", quoted(""))
         }
     }
 
@@ -94,3 +102,19 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
+
+// Release com token embutido só no build pessoal: sem a flag, o assembleRelease/bundleRelease falha.
+val checkReleaseSecrets by tasks.registering {
+    val tokenSet = embeddedRelayToken.isNotBlank()
+    val personal = personalBuild
+    doLast {
+        if (tokenSet && !personal) {
+            throw GradleException(
+                "relayToken está definido em relay.properties e iria embutido no APK de release. " +
+                    "Remova-o, aponte VOICE_KEYBOARD_RELAY_PROPS para um arquivo sem token, " +
+                    "ou, para o seu APK pessoal, rode com -Pdita.personal=true.",
+            )
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseSecrets) }

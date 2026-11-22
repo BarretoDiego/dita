@@ -167,6 +167,14 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var pressAt = 0L
     private var ignoreNextRelease = false
     private var transcribeJob: Job? = null
+
+    /**
+     * Sessão do editor: muda quando o campo termina (onFinishInput) ou quando começa um campo diferente.
+     * O ditado guarda a sessão em que começou e só insere o texto se ainda for a mesma.
+     */
+    private var sessionGen = 0L
+    private var editorKey: String? = null
+    private var dictationGen = -1L
     private var composeView: View? = null
 
     override fun onCreate() {
@@ -258,8 +266,41 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         return true
     }
 
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        enterSession(attribute)
+    }
+
+    /** Campo diferente do anterior: nova sessão (o ditado em andamento é descartado). Campo secreto: corta o ditado. */
+    private fun enterSession(info: EditorInfo?) {
+        val key = info?.let { "${it.packageName}|${it.fieldId}|${it.inputType}" }
+        if (key != editorKey) {
+            editorKey = key
+            newSession()
+        }
+        if (FieldSpec.from(info?.inputType ?: 0, info?.imeOptions ?: 0).isSecret) abortDictation()
+    }
+
+    private fun newSession() {
+        sessionGen++
+        abortDictation()
+    }
+
+    /** Para gravação e transcrição sem inserir nada (troca de campo, campo de senha). */
+    private fun abortDictation() {
+        val p = phase
+        if (p is Phase.Recording) recorder.cancel()
+        transcribeJob?.cancel()
+        transcribeJob = null
+        dictationGen = -1L
+        ignoreNextRelease = false
+        level = 0f
+        if (p is Phase.Recording || p is Phase.Transcribing) phase = Phase.Idle
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        enterSession(info)
         settings = prefs.load()
         if (settings.learnedResetAt != learnedResetSeen) {
             learnedResetSeen = settings.learnedResetAt
@@ -313,6 +354,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         plainField = !field.suggestions
         bitwardenFallback = Bitwarden.wantsFallback(field.kind, info?.hintText?.toString()) && Bitwarden.installedPackage(this) != null
         page = field.page
+        if (field.isSecret) abortDictation()
         // Senha nunca vai para a nuvem: sai do ditado.
         if (!field.voice && mode == KbMode.VOICE) mode = KbMode.KEYS
         if (!field.emoji && mode == KbMode.EMOJI) mode = KbMode.KEYS
@@ -475,6 +517,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     override fun onFinishInput() {
         super.onFinishInput()
+        // O campo acabou: o que estava sendo ditado não vai parar em outro lugar.
+        editorKey = null
+        newSession()
         clearInline()
         bitwardenFallback = false
     }
@@ -510,7 +555,11 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         setModeInternal(KbMode.KEYS)
     }
 
+    /** Balão de prévia do toque: nunca em campo secreto (quem olha por cima do ombro veria cada letra). */
+    val showKeyPreview: Boolean get() = !this.field.isSecret
+
     fun showEmoji() {
+        if (!field.emoji) return
         haptic()
         emojiQuery = null
         if (phase is Phase.Recording) recorder.cancel()
@@ -627,6 +676,19 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
     }
 
+    /** O sistema cancelou o gesto no mic (ex.: outro dedo, janela perdeu o toque): descarta, não envia. */
+    fun onMicCancel() {
+        val ignoring = ignoreNextRelease
+        ignoreNextRelease = false
+        if (ignoring) return // o toque que terminou o modo "tocar" já enviou
+        val p = phase as? Phase.Recording ?: return
+        if (p.tapMode) return
+        recorder.cancel()
+        level = 0f
+        dictationGen = -1L
+        phase = Phase.Idle
+    }
+
     fun cancelRecording() {
         haptic()
         if (phase is Phase.Recording) recorder.cancel()
@@ -636,6 +698,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     private fun startRecording(provider: ProviderId, tapMode: Boolean) {
+        if (!field.voice) return
         if (!settings.isConfigured) {
             phase = Phase.Message("Configure o servidor no app Dita", isError = true, openSettings = true)
             return
@@ -653,10 +716,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             return
         }
         pressAt = SystemClock.elapsedRealtime()
+        dictationGen = sessionGen
         phase = Phase.Recording(provider, tapMode = tapMode, startedAt = pressAt)
     }
 
     private fun stopAndSend(provider: ProviderId) {
+        val gen = dictationGen
         transcribeJob = scope.launch {
             val wav = recorder.stop()
             level = 0f
@@ -667,6 +732,11 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             phase = Phase.Transcribing(provider)
             try {
                 val result = RelayClient.transcribe(settings, provider, wav)
+                if (gen != sessionGen || !field.voice) {
+                    // O campo mudou (ou virou senha) enquanto transcrevia: o texto não entra em outro lugar.
+                    phase = Phase.Idle
+                    return@launch
+                }
                 if (result.text.isBlank()) {
                     phase = Phase.Message("Nada reconhecido. Tente falar mais perto.", isError = false)
                 } else {
@@ -720,6 +790,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         lastInserted = null
         lastGlide = null
         autoSpaced = false
+        // Terminal e afins não expõem o texto: manda a tecla direto.
+        if (field.kind == FieldKind.RAW) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return }
         val ic = currentInputConnection
         val sel = ic?.getSelectedText(0)
         if (ic != null && sel.isNullOrEmpty() && before(1).isEmpty()) return

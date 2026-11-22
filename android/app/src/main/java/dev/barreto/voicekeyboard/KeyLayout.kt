@@ -130,25 +130,46 @@ object KeyLayout {
     private fun pad(r: Int, c: Int, label: String, variants: List<String> = emptyList(), sub: String? = null, kind: KeyKind = KeyKind.CHAR) =
         Key(kind, label, r, c * 2.5f, 2.5f, variants, sub)
 
-    /** Números, PIN, data e hora: 1-9, 0 no meio e os separadores que o campo usa. */
-    fun numpad(spec: FieldSpec): List<Key> {
-        val (left, right, side) = when (spec.kind) {
-            FieldKind.DATE -> Triple("/", "-", ".")
-            FieldKind.TIME -> Triple(":", ".", "-")
-            FieldKind.DATETIME -> Triple("/", ":", "-")
-            FieldKind.PIN -> Triple("", "", "")
-            else -> Triple(",", ".", "-")
+    /** Separador decimal do idioma do aparelho (pt-BR: vírgula). */
+    fun localeDecimalSeparator(locale: java.util.Locale = java.util.Locale.getDefault()): Char =
+        java.text.DecimalFormatSymbols.getInstance(locale).decimalSeparator
+
+    /**
+     * Números, PIN, data e hora: 1-9, 0 no meio e só os separadores que o campo aceita.
+     * Número: "-" só se o campo for com sinal; separador decimal do idioma só se for decimal
+     * (o outro separador no segurar); sem espaço. PIN: só dígitos. Data/hora: separadores
+     * próprios e espaço (data e hora juntas), sem operadores.
+     */
+    fun numpad(spec: FieldSpec, decimalSep: Char = localeDecimalSeparator()): List<Key> {
+        val none = { r: Int, c: Int -> pad(r, c, "", kind = KeyKind.NONE) }
+        fun charOrNone(r: Int, c: Int, label: String?, variants: List<String> = emptyList()) =
+            if (label.isNullOrEmpty()) none(r, c) else pad(r, c, label, variants)
+        val sep = decimalSep.toString()
+        val otherSep = if (decimalSep == ',') "." else ","
+        // [linha 0 col 3], [linha 1 col 3], [linha 3 col 0], [linha 3 col 2]
+        data class Slots(val side: Key, val mid: Key, val left: Key, val right: Key)
+        val slots = when (spec.kind) {
+            FieldKind.DATE -> Slots(charOrNone(0, 3, "."), pad(1, 3, "", kind = KeyKind.SPACE), charOrNone(3, 0, "/"), charOrNone(3, 2, "-"))
+            FieldKind.TIME -> Slots(charOrNone(0, 3, "."), pad(1, 3, "", kind = KeyKind.SPACE), charOrNone(3, 0, ":"), none(3, 2))
+            FieldKind.DATETIME -> Slots(charOrNone(0, 3, "-"), pad(1, 3, "", kind = KeyKind.SPACE), charOrNone(3, 0, "/"), charOrNone(3, 2, ":"))
+            FieldKind.PIN -> Slots(none(0, 3), none(1, 3), none(3, 0), none(3, 2))
+            else -> Slots(
+                none(0, 3),
+                none(1, 3),
+                if (spec.signed) pad(3, 0, "-", listOf("+")) else none(3, 0),
+                if (spec.decimal) pad(3, 2, sep, listOf(otherSep)) else none(3, 2),
+            )
         }
         return buildList {
             "123".forEachIndexed { i, d -> add(pad(0, i, d.toString())) }
-            add(if (side.isEmpty()) pad(0, 3, "", kind = KeyKind.NONE) else pad(0, 3, side, listOf("+", "*", "/", "=", "%")))
+            add(slots.side)
             "456".forEachIndexed { i, d -> add(pad(1, i, d.toString())) }
-            add(pad(1, 3, "", kind = if (spec.kind == FieldKind.PIN) KeyKind.NONE else KeyKind.SPACE))
+            add(slots.mid)
             "789".forEachIndexed { i, d -> add(pad(2, i, d.toString())) }
             add(pad(2, 3, "", kind = KeyKind.BACKSPACE))
-            add(if (left.isEmpty()) pad(3, 0, "", kind = KeyKind.NONE) else pad(3, 0, left))
+            add(slots.left)
             add(pad(3, 1, "0"))
-            add(if (right.isEmpty()) pad(3, 2, "", kind = KeyKind.NONE) else pad(3, 2, right))
+            add(slots.right)
             add(pad(3, 3, "", kind = KeyKind.ENTER))
         }
     }
@@ -180,12 +201,30 @@ object KeyLayout {
         return keys.filterNot { it.row == bottomRow && (it.kind == KeyKind.EMOJI || (it.kind == KeyKind.CHAR && it.label == ",")) } + replace
     }
 
-    fun keys(page: Page, numberRow: Boolean = true, spec: FieldSpec = FieldSpec.DEFAULT): List<Key> = when (page) {
-        Page.LETTERS -> specialBottom(if (numberRow || spec.isSecret) letters else lettersNoNumbers, spec)
-        Page.SYMBOLS -> if (numberRow) symbols else symbolsNoNumbers
-        Page.SYMBOLS2 -> if (numberRow) symbols2 else symbols2NoNumbers
-        Page.NUMPAD -> numpad(spec)
-        Page.PHONE -> phone
+    /**
+     * Páginas de símbolos em campos sem emoji (senha, e-mail, URL, terminal): a tecla de emoji
+     * vira um caractere útil para o campo, na mesma posição.
+     */
+    private fun symbolsFor(keys: List<Key>, spec: FieldSpec): List<Key> {
+        if (spec.emoji) return keys
+        val label = when (spec.kind) {
+            FieldKind.EMAIL -> "@"
+            FieldKind.URL -> "/"
+            else -> "_"
+        }
+        return keys.map { if (it.kind == KeyKind.EMOJI) Key(KeyKind.CHAR, label, it.row, it.x, it.w) else it }
+    }
+
+    fun keys(page: Page, numberRow: Boolean = true, spec: FieldSpec = FieldSpec.DEFAULT, decimalSep: Char = localeDecimalSeparator()): List<Key> {
+        // Senha: linha de números sempre, em todas as páginas (a altura não muda ao trocar).
+        val nr = numberRow || spec.isSecret
+        return when (page) {
+            Page.LETTERS -> specialBottom(if (nr) letters else lettersNoNumbers, spec)
+            Page.SYMBOLS -> symbolsFor(if (nr) symbols else symbolsNoNumbers, spec)
+            Page.SYMBOLS2 -> symbolsFor(if (nr) symbols2 else symbols2NoNumbers, spec)
+            Page.NUMPAD -> numpad(spec, decimalSep)
+            Page.PHONE -> phone
+        }
     }
 
     fun rowCount(numberRow: Boolean) = if (numberRow) 5 else 4

@@ -51,6 +51,8 @@ data class AppSettings(
     val lightMotion: Boolean = false,
     /** Graus, horário a partir do topo (315 = luz vindo de cima à esquerda). */
     val lightAngle: Int = 315,
+    /** Fonte das teclas: "system" ou o id de uma fonte baixada/importada (agente de visual decide o catálogo). */
+    val keyFont: String = "system",
     /** Temas salvos pelo usuário (JSON). */
     val customThemes: String = "[]",
     /** Muda quando o usuário apaga o que o teclado aprendeu. */
@@ -158,6 +160,7 @@ class Prefs(context: Context) {
             finish = runCatching { Finish.valueOf(sp.getString("finish", null)!!) }.getOrDefault(d.finish),
             lightMotion = sp.getBoolean("lightMotion", d.lightMotion),
             lightAngle = sp.getInt("lightAngle", d.lightAngle),
+            keyFont = sp.getString("keyFont", d.keyFont)?.takeIf { it.isNotBlank() } ?: d.keyFont,
             learnedResetAt = sp.getLong("learnedResetAt", 0L),
         )
     }
@@ -212,6 +215,7 @@ class Prefs(context: Context) {
             putString("finish", s.finish.name)
             putBoolean("lightMotion", s.lightMotion)
             putInt("lightAngle", s.lightAngle)
+            putString("keyFont", s.keyFont.ifBlank { "system" })
         }
     }
 }

@@ -16,6 +16,8 @@
 //   ?saveDelay=<ms>   demora do salvamento do perfil (padrão 350)
 //   ?saveFail=1       o salvamento do perfil falha (barra "Tentar de novo")
 //   ?gl=off           sem WebGL (prévia em CSS)
+//   ?shortcuts=full|none|default   atalhos do perfil: barra cheia (4 fixos), nenhum ligado, ou sem o campo (padrão do app)
+//   ?phoneEdit=<ms>   o "celular" muda a ordem dos atalhos depois de <ms> (testa a mesclagem com 409)
 /// <reference types="vite/client" />
 import qrSvg from './qr-demo.svg?raw';
 import themesFile from '../../shared/themes.json';
@@ -51,6 +53,32 @@ const presets = (themesFile as { presets: { id: string }[] }).presets;
 const preset = presets.find((p) => p.id === params.get('theme')) ?? presets.find((p) => p.id === 'caramelo')!;
 const FP = 'ab12'.repeat(16);
 
+/**
+ * Atalhos do perfil fictício. Sempre leva "translateBeta", um id de uma versão mais nova do app: a tela não o
+ * mostra, mas ele tem que continuar no perfil depois de qualquer mudança feita aqui (confira no profile_put).
+ */
+function demoShortcuts(kind: string | null) {
+  const all = ['paste', 'clipboard', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera', 'gallery',
+    'scanText', 'scanQr', 'dictation', 'emoji', 'stickers', 'bitwarden', 'switchKeyboard', 'settings'];
+  if (kind === 'none') return { enabled: ['translateBeta'], pinned: [] };
+  if (kind === 'full') return { enabled: ['paste', 'clipboard', 'camera', 'undo', 'emoji', 'gallery', 'cursor', 'scanQr', 'translateBeta'], pinned: ['paste', 'clipboard', 'camera', 'undo'] };
+  if (kind === 'default') return undefined;
+  // Padrão do demo: quase todos ligados, numa ordem pessoal, três na barra.
+  const on = ['paste', 'clipboard', 'camera', 'undo', 'redo', 'copy', 'cut', 'selectAll', 'cursor', 'gallery', 'scanText', 'scanQr', 'emoji', 'dictation', 'switchKeyboard'];
+  return { enabled: [...on.filter((id) => all.includes(id)), 'translateBeta'], pinned: ['paste', 'clipboard', 'camera'] };
+}
+
+/** As mesmas regras do relay (relay/src/core/profile.ts) para o campo shortcuts: o demo recusa o que lá seria 400. */
+const shortcutsError = (v: unknown): string => {
+  if (v === undefined) return '';
+  const o = v as { enabled?: unknown; pinned?: unknown };
+  const ok = (a: unknown, max: number) => Array.isArray(a) && a.length <= max && a.every((x) => typeof x === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(x)) && new Set(a).size === a.length;
+  if (!o || typeof o !== 'object' || !ok(o.enabled, 64)) return 'shortcuts.enabled inválido';
+  if (o.pinned !== undefined && !ok(o.pinned, 4)) return 'shortcuts.pinned inválido';
+  if (((o.pinned as string[] | undefined) ?? []).some((id) => !(o.enabled as string[]).includes(id))) return 'shortcuts.pinned fora de enabled';
+  return '';
+};
+
 let relayRunning = params.get('relay') !== 'off';
 let autostart = true;
 let profileVersion = 7;
@@ -71,7 +99,19 @@ let profile: Record<string, unknown> = {
   lightMotion: false,
   lightAngle: 315,
   dictionary: 'Dita\nTailscale\nfieldpro => FieldPRO',
+  shortcuts: demoShortcuts(params.get('shortcuts')),
 };
+// O "celular" mexe no perfil: um id novo (de uma versão mais nova) entra nos atalhos e o idioma muda.
+// Com uma edição pendente aqui, o próximo salvamento leva 409 e refaz a mesclagem por campo.
+if (params.has('phoneEdit')) {
+  setTimeout(() => {
+    const sc = (profile.shortcuts ?? { enabled: [], pinned: [] }) as { enabled: string[]; pinned: string[] };
+    profile = { ...profile, language: 'en-US', shortcuts: { enabled: [...sc.enabled.filter((x) => x !== 'aiReply'), 'aiReply'], pinned: sc.pinned } };
+    profileVersion += 1;
+    profileUpdatedAt = now();
+    console.info('[demo] o celular mudou o perfil (v%d)', profileVersion);
+  }, Number(params.get('phoneEdit')) || 6000);
+}
 
 let config = {
   deviceName: 'MacBook do Diego',
@@ -213,7 +253,10 @@ const commands: Record<string, (a: Record<string, any>) => unknown | Promise<unk
     await sleep(Number(params.get('saveDelay') ?? 350));
     if (params.get('saveFail')) throw `${srv ?? 'o Dita'} não respondeu a tempo`;
     if (a.baseVersion !== profileVersion) return { saved: false, state: { version: profileVersion, updatedAt: profileUpdatedAt, profile }, server: srv };
+    const bad = shortcutsError((a.profile as Record<string, unknown>).shortcuts);
+    if (bad) throw `invalid_profile: ${bad}`;
     profile = a.profile;
+    console.info('[demo] perfil salvo; atalhos:', JSON.stringify(profile.shortcuts));
     profileVersion += 1;
     profileUpdatedAt = now();
     return { saved: true, state: { version: profileVersion, updatedAt: profileUpdatedAt, profile }, server: srv };

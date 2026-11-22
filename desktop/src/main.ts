@@ -10,6 +10,13 @@ import type { Finish, Mode, NamedTheme, Theme } from './theme.ts';
 import { clearThumbs, drawThumb, mountPreview, onPreviewRendererChange, onThumbRendererChange } from './preview.ts';
 import type { PreviewHandle, ThumbSpec } from './preview.ts';
 import { decodeThemeCode, encodeThemeCode, shareText } from './share.ts';
+import {
+  MAX_PINNED, SHORTCUTS,
+  canPin, enabledKnown, isDefault, isEnabled, isPinned, mergeShortcuts, move, normalize, panel, pinnedKnown, prefsOf,
+  resetToDefault, setEnabled, setPinned, shortcutDef, shortcutsSummary, strip,
+} from './shortcuts.ts';
+import type { ShortcutPrefs } from './shortcuts.ts';
+import { SHORTCUT_ICONS, UI_ICONS } from './shortcut-icons.ts';
 
 // ---------- tipos vindos do Rust ----------
 
@@ -45,6 +52,8 @@ interface Profile {
   lightAngle?: number;
   /** Fonte das teclas (catálogo do Android: system, bricolage, atkinson…; "user-…" = importada no celular). */
   keyFont?: string;
+  /** Atalhos: ligados na ordem do painel e os fixos na barra (até 4). Ids desconhecidos ficam guardados. */
+  shortcuts?: ShortcutPrefs;
   [k: string]: unknown;
 }
 type Provider = 'chatgpt' | 'claude' | 'gemini' | 'local';
@@ -95,6 +104,7 @@ const ensureKeyFont = async (id?: string) => {
   }
   updateFontNote();
   if (state.screen === 'teclado') { renderPreview(); renderThemeEditor(); }
+  if (state.screen === 'atalhos') scPreview(scPrefs());
 };
 const updateFontNote = () => {
   const el = document.getElementById('font-note');
@@ -341,12 +351,15 @@ const trackEdit = (e: Event) => {
 document.addEventListener('input', trackEdit, true);
 document.addEventListener('change', trackEdit, true);
 
-const SCREEN_NAMES: Record<string, string> = { inicio: 'Início', rede: 'Rede', tailscale: 'Tailscale', aparelhos: 'Aparelhos', parear: 'Parear celular', teclado: 'Teclado', logs: 'Logs' };
+const SCREEN_NAMES: Record<string, string> = { inicio: 'Início', rede: 'Rede', tailscale: 'Tailscale', aparelhos: 'Aparelhos', parear: 'Parear celular', teclado: 'Teclado', atalhos: 'Atalhos', logs: 'Logs' };
 /** Menu: ponto nas telas com alterações não salvas; barra de salvar da Rede. */
 const updateDirtyUi = () => {
+  // O perfil é um só, mas cada tela marca o que é dela: `shortcuts` em Atalhos, o resto em Teclado.
+  const keyboardDirty = [...state.dirty].some((k) => k !== 'shortcuts');
+  const shortcutsDirty = state.dirty.has('shortcuts');
   $$('#nav button').forEach((b) => {
     const sc = b.dataset.screen!;
-    const dirty = (drafts.get(sc)?.size ?? 0) > 0 || (sc === 'teclado' && state.dirty.size > 0);
+    const dirty = (drafts.get(sc)?.size ?? 0) > 0 || (sc === 'teclado' && keyboardDirty) || (sc === 'atalhos' && shortcutsDirty);
     b.classList.toggle('dirty', dirty);
     b.setAttribute('aria-label', dirty ? `${SCREEN_NAMES[sc]} (alterações não salvas)` : SCREEN_NAMES[sc]!);
   });
@@ -402,7 +415,11 @@ const applyAppTheme = () => {
   document.documentElement.dataset.mode = dark ? 'dark' : 'light';
   renderLogo();
 };
-systemDark.addEventListener('change', () => { applyAppTheme(); if (state.screen === 'teclado') { renderPreview(); renderPresets(); renderThemeEditor(); } });
+systemDark.addEventListener('change', () => {
+  applyAppTheme();
+  if (state.screen === 'teclado') { renderPreview(); renderPresets(); renderThemeEditor(); }
+  if (state.screen === 'atalhos') scPreview(scPrefs());
+});
 
 // ---------- navegação ----------
 
@@ -1343,6 +1360,9 @@ const withEdits = (base: Profile, local: Profile): Profile => {
       const v = (local.theme as Record<string, unknown> | undefined)?.[prop];
       if (v === undefined) delete t[prop]; else t[prop] = v;
       out.theme = t as unknown as Theme;
+    } else if (k === 'shortcuts') {
+      // A ordem e os fixos são os daqui; ids que só o outro lado conhece (versão mais nova) continuam lá.
+      out.shortcuts = mergeShortcuts(base.shortcuts, local.shortcuts);
     } else if (local[k] === undefined) delete out[k];
     else out[k] = local[k];
   }
@@ -1402,6 +1422,7 @@ const discardProfile = () => {
   state.save = { status: 'idle', error: '', at: 0 };
   applyAppTheme();
   if (state.screen === 'teclado') render('teclado');
+  if (state.screen === 'atalhos') scRerender();
   updateSaveUi();
   toast('Mudanças descartadas');
 };
@@ -1482,6 +1503,7 @@ screens.teclado = () => {
           ${toggle('p-hap', p.haptics ?? true, 'Vibrar ao tocar')}
           ${toggle('p-learn', p.learn ?? true, 'Aprender palavras novas', 'Fica só no celular.')}
           ${toggle('p-right', p.toggleRight ?? true, 'Microfone à direita', 'Desligue para canhotos.')}
+          <a href="#" class="link-row" data-go="atalhos"><span class="sc-ico" aria-hidden="true">${scIcon(UI_ICONS.grid)}</span><span><b>Atalhos</b><small>${esc(shortcutsSummary(scPrefs()))}</small></span>${ico('chevron', 'chev-ic')}</a>
         </section>
       </div>
     </div>
@@ -1536,6 +1558,381 @@ screens.teclado = () => {
     void copy(shareText(name, t)).then(() => toast(`Código do tema “${name}” copiado: cole numa conversa ou no Dita de outro celular`));
   });
   $('#b-import').addEventListener('click', () => importTheme());
+};
+
+// ---------- Atalhos (perfil sincronizado: campo `shortcuts`) ----------
+// A mesma tela do Android (Configurações › Atalhos): ligados (arrastar pela alça para reordenar, alfinete
+// para fixar até 4 na barra), desligados, "Voltar ao padrão" e a prévia da barra e do painel no tema atual.
+// Teclado: Alt+↑/↓ move a linha de qualquer controle; na alça, Espaço pega, setas movem, Espaço solta e
+// Esc desfaz; ↑/↓ sozinhas levam ao mesmo controle da linha vizinha. Cada mudança anuncia a nova posição.
+
+const scPrefs = (): ShortcutPrefs => prefsOf(draft().shortcuts);
+/** Linha que acabou de ser fixada (o alfinete e o ícone na barra dão um pulinho). */
+let scPop = '';
+/** Arrasto em andamento: o refresh do perfil espera (não remonta a lista debaixo do dedo). */
+let scBusy = false;
+let scPendingRender = false;
+/** Alça "pega" pelo teclado: id e posição de partida (Esc volta para lá). */
+let scGrab: { id: string; from: number } | null = null;
+
+const scIcon = (d: string, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const scPinIcon = (on: boolean) =>
+  `<svg class="ic sc-pin-ic ${on ? 'on' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path class="head" d="${UI_ICONS.pinHead}"/><path d="${UI_ICONS.pinNeedle}"/></svg>`;
+const scTitle = (id: string) => shortcutDef(id)?.title ?? id;
+const scAnnounce = (msg: string) => {
+  const el = document.getElementById('sc-live');
+  if (!el) return;
+  // Mesmo texto duas vezes seguidas também é lido.
+  el.textContent = '';
+  requestAnimationFrame(() => { el.textContent = msg; });
+};
+
+const setShortcuts = (next: ShortcutPrefs) => {
+  setDraft('shortcuts', normalize(next.enabled, next.pinned));
+};
+
+/** Redesenha a tela animando as linhas da posição antiga para a nova (FLIP) e mantém o foco à vista. */
+const scRerender = () => {
+  if (state.screen !== 'atalhos') return;
+  const before = new Map($$('.sc-row').map((el) => [el.dataset.id!, el.getBoundingClientRect()]));
+  render('atalhos');
+  const focused = document.activeElement as HTMLElement | null;
+  if (focused?.closest('.sc-row')) focused.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  if (reducedMotion.matches) return;
+  for (const el of $$('.sc-row')) {
+    const b = before.get(el.dataset.id!);
+    const a = el.getBoundingClientRect();
+    if (!b) { el.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' }); continue; }
+    const dx = b.left - a.left, dy = b.top - a.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  }
+};
+
+const scRow = (id: string, p: ShortcutPrefs, i: number, n: number, full: boolean) => {
+  const d = shortcutDef(id)!;
+  const on = isEnabled(p, id);
+  const pinned = isPinned(p, id);
+  const blocked = full && !pinned;
+  const t = esc(d.title);
+  const note = id === 'bitwarden' ? 'Aparece quando o Bitwarden estiver instalado no celular' : d.detail;
+  return `<li class="sc-row ${on ? 'on' : 'off'} ${pinned ? 'pinned' : ''} ${scGrab?.id === id ? 'grabbed' : ''}" data-id="${esc(id)}" data-i="${i}">
+    <span class="sc-ico" aria-hidden="true">${scIcon(SHORTCUT_ICONS[id] ?? '')}</span>
+    <span class="sc-text"><b id="sc-t-${esc(id)}">${t}</b><small>${esc(note)}</small></span>
+    ${on ? `<span class="sc-move"><button type="button" class="sc-mini" data-move="-1" tabindex="-1" aria-label="Subir ${t}" ${i === 0 ? 'disabled' : ''}>${scIcon(UI_ICONS.up)}</button><button type="button" class="sc-mini" data-move="1" tabindex="-1" aria-label="Descer ${t}" ${i === n - 1 ? 'disabled' : ''}>${scIcon(UI_ICONS.down)}</button></span>` : ''}
+    <button type="button" class="sc-pin ${pinned ? 'on' : ''} ${scPop === id ? 'pop' : ''}" id="sc-pin-${esc(id)}" data-col="pin" aria-pressed="${pinned}" aria-label="Fixar ${t} na barra"
+      ${blocked ? `aria-disabled="true" aria-describedby="sc-full"` : ''} title="${pinned ? 'Na barra: clique para tirar' : blocked ? 'Barra cheia: tire um para fixar este' : 'Fixar na barra'}">${scPinIcon(pinned)}</button>
+    <label class="switch-row sc-switch" title="${on ? 'Desligar' : 'Ligar'}"><input type="checkbox" role="switch" id="sc-on-${esc(id)}" data-col="on" ${on ? 'checked' : ''} aria-labelledby="sc-t-${esc(id)}"><i class="switch" aria-hidden="true"></i></label>
+    ${on ? `<button type="button" class="sc-handle" id="sc-h-${esc(id)}" data-col="handle" aria-label="Reordenar ${t}, posição ${i + 1} de ${n}" aria-describedby="sc-help" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-pressed="${scGrab?.id === id}">${scIcon(UI_ICONS.drag)}</button>` : '<span class="sc-handle-gap" aria-hidden="true"></span>'}
+  </li>`;
+};
+
+screens.atalhos = () => {
+  const p = scPrefs();
+  const on = enabledKnown(p);
+  const off = SHORTCUTS.map((s) => s.id).filter((id) => !isEnabled(p, id));
+  const full = !canPin(p);
+  const bar = pinnedKnown(p).length;
+  const srv = state.profileServer;
+  $('#main').innerHTML = `
+    <div data-no-keep>
+    <header class="page-head with-chip"><div><h1>Atalhos</h1><p>Colar, copiados, câmera e os outros botões do teclado. Toque em ${scIcon(UI_ICONS.grid, 'inline')} no teclado para abrir todos; os fixados ficam na barra quando não há palavras sugeridas (até ${MAX_PINNED}).</p></div><span id="save-state" class="save-chip" role="status" aria-live="polite"></span></header>
+    ${srv ? `<section class="card note-card"><b>O celular usa o ${esc(srv)}.</b> Estes atalhos ficam guardados lá. <a href="#" data-go="aparelhos">Trocar em Aparelhos</a></section>` : ''}
+    <div class="sc-layout">
+      <div class="sc-lists">
+        <section class="card sc-card" aria-labelledby="sc-on-h">
+          <div class="card-head"><h3 id="sc-on-h">Ligados <span class="sc-count">${on.length}</span></h3>
+            <span class="sc-meter ${full ? 'full' : ''}" aria-label="${bar} de ${MAX_PINNED} na barra">${Array.from({ length: MAX_PINNED }, (_, i) => `<i class="${i < bar ? 'on' : ''}"></i>`).join('')}<b>${bar} de ${MAX_PINNED} na barra</b></span></div>
+          <p class="muted small" id="sc-help">Arraste pela alça ${scIcon(UI_ICONS.drag, 'inline')} para mudar a ordem (ou Alt/⌥ + ↑ ↓). Na alça, Espaço pega e solta; Esc desfaz.</p>
+          ${on.length ? `<ol class="sc-list" id="sc-on" aria-labelledby="sc-on-h">${on.map((id, i) => scRow(id, p, i, on.length, full)).join('')}</ol>`
+            : `<div class="sc-empty">${scIcon(UI_ICONS.grid)}<b>Nenhum atalho ligado</b><span class="muted small">Ligue abaixo os que quiser usar.</span></div>`}
+          <p class="sc-full muted small" id="sc-full" ${full ? '' : 'hidden'}>${ico('alert')}Barra cheia: tire um da barra para fixar outro.</p>
+        </section>
+        ${off.length ? `<section class="card sc-card" aria-labelledby="sc-off-h"><h3 id="sc-off-h">Desligados <span class="sc-count">${off.length}</span></h3>
+          <ul class="sc-list" id="sc-off" aria-labelledby="sc-off-h">${off.map((id, i) => scRow(id, p, i, off.length, full)).join('')}</ul></section>` : ''}
+      </div>
+      <aside class="sc-side">
+        <section class="card sc-preview-card" aria-labelledby="sc-prev-h">
+          <h3 id="sc-prev-h">Como fica no teclado</h3>
+          <div class="sc-strip-wrap"><div class="sc-strip" id="sc-strip" role="img"></div></div>
+          <p class="muted small">A barra, quando não há palavras sugeridas.</p>
+          <div class="sc-panel" id="sc-panel"></div>
+          <p class="muted small">O painel que abre no ${scIcon(UI_ICONS.grid, 'inline')}, na ordem da lista.</p>
+          <div class="row end"><button type="button" class="btn ghost sm" id="sc-reset" ${isDefault(p) ? 'disabled' : ''}>${ico('refresh')}Voltar ao padrão</button></div>
+        </section>
+        <p class="muted small sc-foot">Câmera, galeria e leitores não aparecem em campos de senha. O que você copia fica só no celular, por 1 hora.</p>
+      </aside>
+    </div>
+    <div class="sr-only" id="sc-live" aria-live="polite"></div>
+    </div>`;
+  scPreview(p);
+  updateSaveUi();
+  scPop = '';
+  void ensureKeyFont(draft().keyFont);
+  $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
+  $('#sc-reset').addEventListener('click', () => {
+    setShortcuts(resetToDefault(scPrefs()));
+    scRerender();
+    // O botão fica desligado (já é o padrão): o foco vai para o título da lista, não se perde.
+    const h = $('#sc-on-h');
+    h.tabIndex = -1;
+    h.focus({ preventScroll: true });
+    scAnnounce('Atalhos de volta ao padrão');
+    toast('Atalhos de volta ao padrão');
+  });
+  bindShortcutRows();
+};
+
+/** A prévia: a barra (configurações, ▦, os fixados e o microfone) e o painel, no tema e no material atuais. */
+const scPreview = (p: ShortcutPrefs) => {
+  const sEl = document.getElementById('sc-strip');
+  const pEl = document.getElementById('sc-panel');
+  if (!sEl || !pEl) return;
+  const prof = draft();
+  const t = currentTheme();
+  const dark = resolveDark(t.mode, systemDark.matches);
+  const pal = derive(t, dark);
+  const finish = t.finish || 'FLAT';
+  const right = prof.toggleRight ?? true;
+  // Na prévia o Bitwarden conta como instalado (no celular, só aparece se estiver).
+  const pinned = strip(p, { bitwardenInstalled: true });
+  const ico44 = (d: string, cls = '') => `<span class="sc-k ${cls}">${scIcon(d)}</span>`;
+  const mic = `<span class="sc-k"><span class="sc-mic" style="background:${pal.key};color:${pal.micTint}">${scIcon(SHORTCUT_ICONS.dictation!)}</span></span>`;
+  const sides = [ico44(SHORTCUT_ICONS.settings!), ico44(UI_ICONS.grid)];
+  sEl.style.backgroundColor = pal.board;
+  sEl.style.color = pal.onBoardHint;
+  sEl.innerHTML = `<canvas class="sc-mat" aria-hidden="true"></canvas>
+    ${right ? sides.join('') : mic}
+    <span class="sc-mid">${pinned.length ? pinned.map((id) => ico44(SHORTCUT_ICONS[id]!, scPop === id ? 'pop' : '')).join('') : '<span class="sc-none">Sem atalhos na barra</span>'}</span>
+    ${right ? mic : [...sides].reverse().join('')}`;
+  sEl.setAttribute('aria-label', pinned.length ? `Prévia da barra: ${pinned.map(scTitle).join(', ')}` : 'Prévia da barra: sem atalhos fixados');
+  const list = panel(p, { bitwardenInstalled: true });
+  pEl.style.backgroundColor = pal.board;
+  pEl.style.fontFamily = fontCss(prof.keyFont);
+  const gridScroll = pEl.querySelector('.sc-grid')?.scrollTop ?? 0;
+  // Só a grade rola (como no celular, três fileiras à vista); o fundo no material fica parado atrás.
+  pEl.innerHTML = `<canvas class="sc-mat" aria-hidden="true"></canvas>${list.length
+    ? `<div class="sc-grid" role="region" tabindex="0" aria-label="${esc(`Prévia do painel: ${list.map(scTitle).join(', ')}`)}">${list.map((id) => `<span class="sc-tile ${scPop === id ? 'pop' : ''}" aria-hidden="true" style="background-color:${pal.key};color:${pal.label}"><canvas class="sc-mat" aria-hidden="true"></canvas>${scIcon(SHORTCUT_ICONS[id]!)}<small>${esc(shortcutDef(id)!.label)}</small></span>`).join('')}</div>`
+    : `<div class="sc-panel-empty" role="img" aria-label="Prévia do painel: nenhum atalho ligado" style="color:${pal.onBoardHint}">${scIcon(UI_ICONS.grid)}<b>Nenhum atalho ligado</b><small>Ligue na lista os que quiser usar.</small></div>`}`;
+  const grid = pEl.querySelector<HTMLElement>('.sc-grid');
+  if (grid) grid.scrollTop = gridScroll;
+  // Material de verdade (o mesmo shader dos temas): fundo da barra, do painel e de cada quadradinho.
+  const paint = (c: HTMLCanvasElement, color: string, isKey: boolean, radius: number) => {
+    const host = c.parentElement!;
+    const w = Math.round(host.clientWidth), h = Math.round(host.clientHeight);
+    if (!w || !h) return;
+    if (drawThumb(c, { w, h, finish, color, dark, isKey, radius, angle: prof.lightAngle ?? 315 })) { c.style.width = `${w}px`; c.style.height = `${h}px`; }
+  };
+  paint(sEl.querySelector('canvas')!, pal.board, false, 14);
+  paint(pEl.querySelector(':scope > canvas')!, pal.board, false, 14);
+  $$<HTMLCanvasElement>('.sc-tile canvas', pEl).forEach((c) => paint(c, pal.key, true, 14));
+};
+
+/** Ordem atual na tela (durante o arrasto ela muda antes do estado). */
+const scDomOrder = () => $$('#sc-on .sc-row').map((el) => el.dataset.id!);
+
+const scMove = (id: string, to: number, announce = true) => {
+  const p = scPrefs();
+  const list = enabledKnown(p);
+  const from = list.indexOf(id);
+  const dest = Math.max(0, Math.min(list.length - 1, to));
+  if (from < 0 || from === dest) return false;
+  setShortcuts(move(p, from, dest));
+  scRerender();
+  if (announce) scAnnounce(`${scTitle(id)}: posição ${dest + 1} de ${list.length}`);
+  return true;
+};
+
+const bindShortcutRows = () => {
+  const main = $('#main');
+  $$<HTMLInputElement>('.sc-row input[data-col="on"]').forEach((c) => c.addEventListener('change', () => {
+    const id = c.closest<HTMLElement>('.sc-row')!.dataset.id!;
+    setShortcuts(setEnabled(scPrefs(), id, c.checked));
+    scPreview(scPrefs());
+    scAnnounce(c.checked ? `${scTitle(id)} ligado, no fim da lista` : `${scTitle(id)} desligado`);
+    // O interruptor termina de deslizar e só então a linha muda de lista.
+    window.setTimeout(scRerender, reducedMotion.matches ? 0 : 170);
+  }));
+  $$<HTMLButtonElement>('.sc-row .sc-pin').forEach((b) => b.addEventListener('click', () => {
+    const id = b.closest<HTMLElement>('.sc-row')!.dataset.id!;
+    const p = scPrefs();
+    const pinned = isPinned(p, id);
+    if (!pinned && !canPin(p)) {
+      b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake');
+      scAnnounce('Barra cheia: tire um da barra para fixar outro');
+      return toast('Barra cheia: tire um da barra para fixar outro.', 'err');
+    }
+    const next = setPinned(p, id, !pinned);
+    setShortcuts(next);
+    if (!pinned) scPop = id;
+    scRerender();
+    scAnnounce(pinned ? `${scTitle(id)} saiu da barra` : `${scTitle(id)} fixado na barra (${pinnedKnown(next).length} de ${MAX_PINNED})${isEnabled(p, id) ? '' : ', e ligado'}`);
+  }));
+  $$<HTMLButtonElement>('.sc-row [data-move]').forEach((b) => b.addEventListener('click', () => {
+    const row = b.closest<HTMLElement>('.sc-row')!;
+    const id = row.dataset.id!;
+    if (scMove(id, Number(row.dataset.i) + Number(b.dataset.move))) {
+      // Clique com o mouse: o botão fica sob o ponteiro se a linha ainda puder andar.
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`.sc-row[data-id="${CSS.escape(id)}"] [data-move="${b.dataset.move}"]:not(:disabled)`)?.focus({ preventScroll: true }));
+    }
+  }));
+  // Teclado na lista: Alt+↑/↓ move; ↑/↓ vão ao mesmo controle da linha vizinha; a alça tem o modo "pegar".
+  main.querySelectorAll<HTMLElement>('.sc-list').forEach((list) => list.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement;
+    const row = t.closest<HTMLElement>('.sc-row');
+    if (!row) return;
+    const id = row.dataset.id!;
+    const i = Number(row.dataset.i);
+    const inOn = list.id === 'sc-on';
+    const vertical = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+    const delta = e.key === 'ArrowUp' ? -1 : 1;
+    const isHandle = t.classList.contains('sc-handle');
+    if (isHandle && (e.key === ' ' || e.key === 'Enter')) {
+      e.preventDefault();
+      if (scGrab?.id === id) {
+        scGrab = null;
+        scRerender();
+        scAnnounce(`${scTitle(id)} solto na posição ${i + 1}`);
+      } else {
+        scGrab = { id, from: i };
+        scRerender();
+        scAnnounce(`${scTitle(id)} pego, na posição ${i + 1}. Setas movem, Espaço solta, Esc desfaz.`);
+      }
+      return;
+    }
+    if (isHandle && e.key === 'Escape' && scGrab?.id === id) {
+      e.preventDefault();
+      e.stopPropagation();
+      const from = scGrab.from;
+      scGrab = null;
+      if (!scMove(id, from, false)) scRerender();
+      scAnnounce(`Desfeito: ${scTitle(id)} de volta à posição ${from + 1}`);
+      return;
+    }
+    if (inOn && ((vertical && (e.altKey || (isHandle && scGrab?.id === id))) || (isHandle && scGrab?.id === id && (e.key === 'Home' || e.key === 'End')))) {
+      e.preventDefault();
+      const to = e.key === 'Home' ? 0 : e.key === 'End' ? Infinity : i + delta;
+      if (!scMove(id, to === Infinity ? enabledKnown(scPrefs()).length - 1 : to)) scAnnounce(i === 0 && delta < 0 ? `${scTitle(id)} já é o primeiro` : `${scTitle(id)} já é o último`);
+      return;
+    }
+    if (vertical && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+      const col = t.dataset.col;
+      const rows = $$('.sc-row', main);
+      const next = rows[rows.indexOf(row) + delta];
+      const target = next?.querySelector<HTMLElement>(`[data-col="${col}"]`) ?? next?.querySelector<HTMLElement>('[data-col="on"]');
+      if (target) { e.preventDefault(); target.focus(); }
+    }
+  }));
+  // Saiu da alça "pega" (Tab, clique fora): solta onde está. A remontagem da lista também tira o foco por
+  // um instante; por isso confere no quadro seguinte se o foco voltou para a mesma alça.
+  main.querySelectorAll<HTMLElement>('.sc-handle').forEach((h) => h.addEventListener('blur', () => {
+    const id = h.closest<HTMLElement>('.sc-row')!.dataset.id!;
+    if (scGrab?.id !== id) return;
+    requestAnimationFrame(() => {
+      if (scGrab?.id !== id || document.activeElement?.id === `sc-h-${id}`) return;
+      scGrab = null;
+      document.querySelector(`.sc-row[data-id="${CSS.escape(id)}"]`)?.classList.remove('grabbed');
+      document.getElementById(`sc-h-${id}`)?.setAttribute('aria-pressed', 'false');
+      scAnnounce(`${scTitle(id)} solto`);
+    });
+  }));
+  main.querySelectorAll<HTMLElement>('#sc-on .sc-handle').forEach((h) => h.addEventListener('pointerdown', (e) => scDragStart(e, h)));
+};
+
+/**
+ * Arrastar pela alça: a linha segue o ponteiro e as vizinhas abrem espaço quando o centro dela passa do meio
+ * delas (como no Android). A ordem só vai para o perfil ao soltar; a prévia acompanha em tempo real.
+ * Perto das bordas a tela rola sozinha. Esc cancela.
+ */
+const scDragStart = (e: PointerEvent, handle: HTMLElement) => {
+  if (e.button !== 0 || scBusy) return;
+  e.preventDefault();
+  const li = handle.closest<HTMLElement>('.sc-row')!;
+  const list = li.parentElement!;
+  const main = $('#main');
+  const id = li.dataset.id!;
+  const from = Number(li.dataset.i);
+  handle.setPointerCapture(e.pointerId);
+  handle.focus({ preventScroll: true });
+  scBusy = true;
+  scGrab = null;
+  let lastY = e.clientY;
+  const base = e.clientY + main.scrollTop;
+  let shift = 0;
+  let raf = 0;
+  let ended = false;
+  li.classList.add('dragging');
+  document.body.classList.add('sc-dragging');
+  const neighbors = (dir: 1 | -1) => (dir > 0 ? li.nextElementSibling : li.previousElementSibling) as HTMLElement | null;
+  const slide = (el: HTMLElement, dy: number) => {
+    if (reducedMotion.matches) return;
+    el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  };
+  const update = () => {
+    let offset = lastY + main.scrollTop - base - shift;
+    for (;;) {
+      const next = neighbors(1);
+      const prev = neighbors(-1);
+      if (offset > 0 && next && offset > next.offsetHeight / 2) {
+        const h = next.offsetHeight;
+        list.insertBefore(next, li);
+        shift += h; offset -= h;
+        slide(next, li.offsetHeight);
+      } else if (offset < 0 && prev && -offset > prev.offsetHeight / 2) {
+        const h = prev.offsetHeight;
+        list.insertBefore(li, prev);
+        shift -= h; offset += h;
+        slide(prev, -li.offsetHeight);
+      } else break;
+      const order = scDomOrder();
+      scPreview(normalize([...order, ...scPrefs().enabled.filter((x) => !order.includes(x))], scPrefs().pinned));
+    }
+    // Não passa do começo nem do fim da lista.
+    const top = list.firstElementChild === li ? Math.max(offset, -8) : offset;
+    li.style.transform = `translateY(${list.lastElementChild === li ? Math.min(top, 8) : top}px)`;
+  };
+  const autoscroll = () => {
+    const r = main.getBoundingClientRect();
+    const edge = 56;
+    const v = lastY < r.top + edge ? -(r.top + edge - lastY) / 4 : lastY > r.bottom - edge ? (lastY - (r.bottom - edge)) / 4 : 0;
+    if (v) { main.scrollTop += Math.max(-14, Math.min(14, v)); update(); }
+    raf = requestAnimationFrame(autoscroll);
+  };
+  raf = requestAnimationFrame(autoscroll);
+  const onMove = (ev: PointerEvent) => { lastY = ev.clientY; update(); };
+  const finish = (cancel: boolean) => {
+    if (ended) return;
+    ended = true;
+    cancelAnimationFrame(raf);
+    handle.removeEventListener('pointermove', onMove);
+    handle.removeEventListener('pointerup', onUp);
+    handle.removeEventListener('pointercancel', onCancel);
+    window.removeEventListener('keydown', onKey, true);
+    document.body.classList.remove('sc-dragging');
+    const to = scDomOrder().indexOf(id);
+    // A linha assenta no lugar novo (mola curta) e só então a lista é remontada com a ordem salva.
+    li.style.transition = reducedMotion.matches ? '' : 'transform 220ms var(--spring)';
+    li.style.transform = '';
+    const done = () => {
+      li.classList.remove('dragging');
+      li.style.transition = '';
+      scBusy = false;
+      if (!cancel && to >= 0 && to !== from) {
+        setShortcuts(move(scPrefs(), from, to));
+        scAnnounce(`${scTitle(id)}: posição ${to + 1} de ${scDomOrder().length}`);
+      }
+      if (cancel || scPendingRender || to !== from) { scPendingRender = false; scRerender(); }
+      document.getElementById(`sc-h-${id}`)?.focus({ preventScroll: true });
+    };
+    if (reducedMotion.matches) done(); else window.setTimeout(done, 200);
+  };
+  const onUp = () => finish(false);
+  const onCancel = () => finish(true);
+  const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(true); } };
+  handle.addEventListener('pointermove', onMove);
+  handle.addEventListener('pointerup', onUp);
+  handle.addEventListener('pointercancel', onCancel);
+  window.addEventListener('keydown', onKey, true);
 };
 
 // ---------- miniaturas com o material de verdade ----------
@@ -1776,10 +2173,22 @@ const renderPreview = () => {
 // O WebGL da prévia caiu (suspensão, troca de GPU) ou voltou: remonta na hora (CSS ou WebGL).
 onPreviewRendererChange(() => { if (state.screen === 'teclado') renderPreview(); });
 // O das miniaturas também: refaz temas, acabamentos e logo.
-onThumbRendererChange(() => { clearThumbs(); renderLogo(); if (state.screen === 'teclado') { renderPresets(); renderThemeEditor(); } });
+onThumbRendererChange(() => {
+  clearThumbs();
+  renderLogo();
+  if (state.screen === 'teclado') { renderPresets(); renderThemeEditor(); }
+  if (state.screen === 'atalhos') scPreview(scPrefs());
+});
 
 let resizeTimer = 0;
-window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = window.setTimeout(() => { if (state.screen === 'teclado') renderPreview(); initSegs($('#main')); }, 120); });
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(() => {
+    if (state.screen === 'teclado') renderPreview();
+    if (state.screen === 'atalhos' && !scBusy) scPreview(scPrefs());
+    initSegs($('#main'));
+  }, 120);
+});
 
 const loadProfile = async () => {
   try {
@@ -1792,9 +2201,12 @@ const loadProfile = async () => {
       state.draft = null;
       applyAppTheme();
       render('teclado');
+      // Durante um arrasto a lista não é remontada debaixo do ponteiro: remonta ao soltar.
+      if (scBusy) scPendingRender = true; else scRerender();
     } else if (state.draft) {
       // Mudou no celular enquanto você edita aqui: os outros campos acompanham, os seus ficam.
       state.draft = withEdits(state.profile.profile, state.draft);
+      if (state.screen === 'atalhos') { if (scBusy) scPendingRender = true; else scRerender(); }
     }
     updateSaveUi();
   } catch { /* desligado */ }

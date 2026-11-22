@@ -16,19 +16,22 @@ pub struct Reply {
 }
 
 /// Separa status e corpo de uma resposta HTTP/1.1 (o relay sempre manda Content-Length e fecha a conexão).
+/// Content-Length conta bytes: o corte é feito nos bytes, antes de virar texto (fatiar a String
+/// no meio de um caractere UTF-8 multibyte, como "ç" ou "é", entraria em pânico).
 pub fn parse_response(raw: &[u8]) -> Option<Reply> {
-    let text = String::from_utf8_lossy(raw);
-    let (head, body) = text.split_once("\r\n\r\n")?;
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&raw[..sep]);
+    let body = &raw[sep + 4..];
     let status = head.lines().next()?.split_whitespace().nth(1)?.parse().ok()?;
     let len = head
         .lines()
         .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().ok()))
         .flatten();
     let body = match len {
-        Some(n) if n <= body.len() => body[..n].to_string(),
-        _ => body.to_string(),
+        Some(n) if n <= body.len() => &body[..n],
+        _ => body,
     };
-    Some(Reply { status, body })
+    Some(Reply { status, body: String::from_utf8_lossy(body).into_owned() })
 }
 
 impl Api {
@@ -163,5 +166,21 @@ mod tests {
         assert_eq!(r.status, 202);
         assert_eq!(r.body, "{\"ok\":true}");
         assert!(parse_response(b"lixo").is_none());
+    }
+
+    #[test]
+    fn content_length_em_bytes_com_utf8() {
+        // "ação" tem 4 caracteres e 6 bytes; o corte em bytes não pode cair no meio do "ç".
+        let body = "{\"n\":\"ação\"}";
+        let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}resto", body.len());
+        let r = parse_response(raw.as_bytes()).unwrap();
+        assert_eq!(r.body, body);
+        // Content-Length que cortaria no meio de um caractere: não entra em pânico.
+        let raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nçé".as_bytes();
+        let r = parse_response(raw).unwrap();
+        assert_eq!(r.body.len(), "ç".len());
+        // Content-Length maior que o corpo: usa o que veio.
+        let r = parse_response("HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\nolá".as_bytes()).unwrap();
+        assert_eq!(r.body, "olá");
     }
 }

@@ -356,11 +356,11 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
     let t = ctx.target;
     let p = t.platform;
     let script = script_name(p);
-    let inspect_step = || step(t, "Verificar o sistema, o Node.js e se já há Dita (só leitura)", script_cmd(p, &["inspect"]), Input::Script, StepKind::Inspect, 45, script);
+    let inspect_step = || step(t, "Ver o que já existe nesse computador (não muda nada)", script_cmd(p, &["inspect"]), Input::Script, StepKind::Inspect, 45, script);
     let run_step = |label: &str, args: &[&str], timeout: u64| step(t, label, script_cmd(p, args), Input::Script, StepKind::Run, timeout, script);
     let upload_step = |b: &Bundle| {
         let desc = format!("{} ({}{})", b.path.file_name().and_then(|f| f.to_str()).unwrap_or("relay.tgz"), human_size(b.size), if p == Platform::Windows { ", em base64" } else { "" });
-        step(t, &format!("Enviar o relay v{} para ~/.cache/dita-server", b.version), upload_cmd(p), Input::Bundle, StepKind::Upload, 180, &desc)
+        step(t, &format!("Copiar o Dita v{} para lá", b.version), upload_cmd(p), Input::Bundle, StepKind::Upload, 180, &desc)
     };
     let need_bundle = || ctx.bundle.ok_or_else(|| "Não achei o relay deste app para enviar. Confira a pasta do relay em Início > Avançado.".to_string());
     let port = ctx.relay_port.to_string();
@@ -379,59 +379,59 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
         ),
         Action::Install { serve, linger } => {
             let b = need_bundle()?;
-            let mut s = vec![inspect_step(), upload_step(b), run_step(&format!("Instalar em {home}, gerar o token lá e iniciar o serviço"), &["install", &port, ctx.server_name], 300)];
+            let mut s = vec![inspect_step(), upload_step(b), run_step("Instalar, criar a chave de acesso lá e ligar o Dita", &["install", &port, ctx.server_name], 300)];
             if *linger && p == Platform::Linux {
-                s.push(run_step("Manter rodando sem sessão aberta (loginctl enable-linger, sem sudo)", &["linger"], 30));
+                s.push(run_step("Deixar ligado mesmo sem ninguém conectado", &["linger"], 30));
             }
             if *serve {
-                s.push(run_step(&format!("Publicar na tailnet: tailscale serve --bg --https={https} http://127.0.0.1:{port} (muda o tailscale serve desse computador)"), &["serve", &https], 60));
+                s.push(run_step(&format!("Deixar o celular alcançar esse computador pela Tailscale (porta {https})"), &["serve", &https], 60));
             }
-            notes.push(format!("Fica em {home}. O token é gerado lá, com o próprio Node, e nunca passa por aqui."));
-            notes.push(format!("O relay só escuta em 127.0.0.1:{port}. Não usa sudo nem instala pacotes."));
+            notes.push(format!("Fica em {home}. A chave de acesso é criada lá e nunca passa por este computador."));
+            notes.push(format!("Não pede senha de administrador nem instala outros programas. O Dita de lá só atende o próprio computador (127.0.0.1:{port}) até você deixar o celular alcançá-lo."));
             notes.push(match p {
-                Platform::Linux => "Serviço systemd do usuário (dita-server.service). Sem linger, ele para quando a última sessão desse usuário fecha.".into(),
-                Platform::Macos => "Agente do launchd do usuário (dev.barreto.dita.server). Sobe quando a conta entra.".into(),
-                Platform::Windows => "Tarefa agendada \"Dita Server\" ao entrar na conta (sem administrador). Roda com a conta aberta.".into(),
+                Platform::Linux => "Liga sozinho quando esse usuário entra no computador. Sem \"Deixar ligado\", desliga quando ele sai.".into(),
+                Platform::Macos => "Liga sozinho quando essa conta entra no Mac.".into(),
+                Platform::Windows => "Liga sozinho quando essa conta entra no Windows, sem precisar de administrador.".into(),
             });
             if !serve {
-                notes.push("Sem tailscale serve o celular não alcança esse computador: marque a opção ou publique depois.".into());
+                notes.push("Sem a opção da Tailscale, o celular não alcança esse computador: marque a opção ou faça isso depois.".into());
             }
             if layout == "voice-relay" {
                 return Err("Esse computador já tem um voice-relay instalado. Use Atualizar, que mantém a configuração dele.".into());
             }
-            (format!("Instalar o Dita em {}", ctx.node_name), "O app vai rodar exatamente estes comandos, nesta ordem, e para no primeiro erro.".to_string(), s, "Instalar", false, false)
+            (format!("Instalar o Dita em {}", ctx.node_name), "O app faz estes passos, nesta ordem, e para no primeiro erro.".to_string(), s, "Instalar", false, false)
         }
         Action::Update => {
             let b = need_bundle()?;
-            notes.push("Troca só o código (src, package.json e ws). Configuração, token e aparelhos pareados ficam.".into());
+            notes.push("Troca só o programa. As configurações e os celulares pareados continuam.".into());
             if layout == "voice-relay" {
-                notes.push("Instalação antiga (voice-relay) adotada: o env em ~/.config/voice-relay e o serviço voice-relay.service não são alterados.".into());
+                notes.push("Instalação antiga (voice-relay): a configuração dela, em ~/.config/voice-relay, continua como está.".into());
             }
             notes.push("Se a versão nova não responder em 15 s, volta sozinho para a anterior.".into());
             (
                 format!("Atualizar o Dita em {}", ctx.node_name),
                 format!("Atualiza para o relay v{} que vem com este app.", b.version),
-                vec![inspect_step(), upload_step(b), run_step("Trocar o código e reiniciar o serviço", &["update"], 240)],
+                vec![inspect_step(), upload_step(b), run_step("Trocar pela versão nova e religar o Dita", &["update"], 240)],
                 "Atualizar",
                 false,
                 false,
             )
         }
-        Action::Restart => (format!("Reiniciar o Dita em {}", ctx.node_name), "Reinicia só o serviço do Dita.".into(), vec![run_step("Reiniciar o serviço do Dita", &["restart"], 60)], "Reiniciar", false, false),
-        Action::Logs => (format!("Logs do Dita em {}", ctx.node_name), "Lê as últimas 300 linhas do log do serviço (tokens aparecem mascarados).".into(), vec![run_step("Ler o log do serviço", &["logs", "300"], 45)], "Ver logs", false, false),
+        Action::Restart => (format!("Reiniciar o Dita em {}", ctx.node_name), "Desliga e liga de novo só o Dita.".into(), vec![run_step("Religar o Dita", &["restart"], 60)], "Reiniciar", false, false),
+        Action::Logs => (format!("Logs do Dita em {}", ctx.node_name), "Mostra as últimas 300 linhas do registro do Dita. Chaves e senhas aparecem escondidas.".into(), vec![run_step("Ler o registro de atividade", &["logs", "300"], 45)], "Ver logs", false, false),
         Action::Uninstall => {
             notes.push(if layout == "voice-relay" {
-                "Remove o serviço voice-relay e ~/.local/share/voice-relay/app. A configuração em ~/.config/voice-relay (token, aparelhos) fica.".into()
+                "Apaga a instalação antiga do Dita. A configuração dela (chave e celulares) fica guardada em ~/.config/voice-relay.".into()
             } else {
-                format!("Remove o serviço e {home} com a configuração e os aparelhos pareados nele. Celulares que usam esse computador param de ditar.")
+                format!("Apaga o Dita ({home}) com a configuração e os celulares pareados nele. Celulares que usam esse computador param de ditar.")
             });
-            notes.push("Não mexe em mais nada: o tailscale serve desse computador continua como está.".into());
-            (format!("Desinstalar o Dita de {}", ctx.node_name), "Isso não dá para desfazer.".into(), vec![run_step("Parar e remover o serviço e as pastas do Dita", &["uninstall"], 90)], "Desinstalar", true, true)
+            notes.push("Não mexe em mais nada nesse computador, nem na Tailscale dele.".into());
+            (format!("Desinstalar o Dita de {}", ctx.node_name), "Isso não dá para desfazer.".into(), vec![run_step("Desligar e apagar o Dita desse computador", &["uninstall"], 90)], "Desinstalar", true, true)
         }
         Action::Serve => {
-            notes.push("Isso muda a configuração do tailscale serve desse computador (só esta porta).".into());
+            notes.push("Isso muda o que esse computador mostra na Tailscale (só esta porta).".into());
             (
-                format!("Publicar o Dita de {} na tailnet", ctx.node_name),
+                format!("Deixar o celular alcançar {}", ctx.node_name),
                 format!("O celular passa a alcançar https://{}:{https}.", t.host),
                 vec![run_step(&format!("tailscale serve --bg --https={https} http://127.0.0.1:<porta do relay>"), &["serve", &https], 60)],
                 "Publicar",
@@ -441,21 +441,21 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
         }
         Action::Linger => (
             format!("Manter o Dita rodando em {}", ctx.node_name),
-            "Liga o linger do systemd para o serviço do usuário rodar sem sessão aberta. Tenta sem sudo; se precisar, mostra o comando para você rodar.".into(),
-            vec![run_step("loginctl enable-linger (sem sudo)", &["linger"], 30)],
+            "O Dita continua ligado nesse computador mesmo quando ninguém está conectado nele. Se precisar de senha de administrador, o app mostra o que rodar.".into(),
+            vec![run_step("Deixar ligado mesmo sem ninguém conectado", &["linger"], 30)],
             "Ligar",
             false,
             false,
         ),
         Action::InstallNode => {
             notes.push(match p {
-                Platform::Windows => "Usa o winget (gerenciador de pacotes do Windows) com a conta desse usuário.".into(),
-                _ => "Instala o nvm e o Node 22 na pasta do usuário (~/.nvm). Sem sudo.".into(),
+                Platform::Windows => "Usa o winget, o instalador de programas do Windows, na conta desse usuário.".into(),
+                _ => "Instala na pasta desse usuário (~/.nvm), sem senha de administrador.".into(),
             });
             notes.push(format!("Fonte oficial: {}", if p == Platform::Windows { "https://nodejs.org/pt/download" } else { NVM_INSTALL }));
             (
                 format!("Instalar o Node.js em {}", ctx.node_name),
-                "Baixa e instala o Node.js 22 LTS. Revise o comando abaixo.".into(),
+                "O Dita precisa do Node.js para rodar. O app baixa e instala a versão 22 na conta desse usuário.".into(),
                 vec![step(t, "Instalar o Node.js 22 LTS", node_install_cmd(p), Input::None, StepKind::Run, 600, "")],
                 "Instalar Node.js",
                 false,
@@ -463,12 +463,12 @@ pub fn build_plan(action: &Action, ctx: &PlanCtx, id: &str) -> Result<Plan, Stri
             )
         }
         Action::UseAsServer => {
-            notes.push("O QR de pareamento passa a ter só o endereço desse computador, e o segredo do QR é criado lá.".into());
-            notes.push("Durante o pareamento, o app roda por SSH o mesmo script com pair-secret, pair-requests (a cada 3 s, só com a tela Parear aberta) e pair-decide <pedido> approve|deny. O token do celular é criado lá e vai direto para o celular.".into());
+            notes.push("O QR de pareamento passa a apontar para esse computador, e o código do QR é criado lá.".into());
+            notes.push("Durante o pareamento, o app conversa com esse computador pela Tailscale para ver e responder os pedidos. A chave do celular é criada lá e vai direto para o celular.".into());
             (
                 format!("Usar {} como servidor do celular", ctx.node_name),
-                "Confere se a API local do Dita responde nesse computador (só leitura).".into(),
-                vec![run_step("Ler os pedidos de pareamento pendentes (testa a API local)", &["pair-requests"], 45)],
+                "Confere se o Dita desse computador responde. Não muda nada lá.".into(),
+                vec![run_step("Conferir se o Dita de lá responde", &["pair-requests"], 45)],
                 "Usar como servidor",
                 false,
                 false,
@@ -911,8 +911,9 @@ mod tests {
         assert!(plan.steps[1].command.ends_with("< dita-relay-v0.3.0.tgz (206 KB, em base64)"));
         assert!(plan.steps[0].command.starts_with("/usr/bin/ssh -T -o BatchMode=yes"));
         assert!(plan.steps[2].detail.as_deref().unwrap().contains("'install' '3140' 'homelab'"));
-        assert!(plan.steps[3].label.contains("tailscale serve --bg --https=8460 http://127.0.0.1:3140"));
-        assert!(plan.notes.iter().any(|n| n.contains("Tarefa agendada")));
+        assert!(plan.steps[3].label.contains("Tailscale (porta 8460)"));
+        assert!(plan.steps[3].detail.as_deref().unwrap().contains("'serve' '8460'"));
+        assert!(plan.notes.iter().any(|n| n.contains("entra no Windows")));
         assert!(!plan.danger && !plan.confirm_twice);
         let json = serde_json::to_value(&plan).unwrap();
         assert!(json["steps"][0].get("argv").is_none(), "argv não vai para o JS: só o texto exibido");
@@ -928,7 +929,7 @@ mod tests {
         assert!(up.notes.iter().any(|n| n.contains("~/.config/voice-relay")));
         let un = build_plan(&Action::Uninstall, &ctx(&t, None, Some(&vr)), "x").unwrap();
         assert!(un.danger && un.confirm_twice);
-        assert!(un.notes[0].contains("~/.config/voice-relay (token, aparelhos) fica"));
+        assert!(un.notes[0].contains("fica guardada em ~/.config/voice-relay"));
         assert!(build_plan(&Action::Update, &ctx(&t, None, None), "x").is_err(), "sem pacote não dá para atualizar");
     }
 

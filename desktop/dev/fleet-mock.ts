@@ -122,54 +122,54 @@ const buildPlan = (n: Any, action: Any) => {
   const step = (label: string, [remote, detail]: [string, string | undefined], stdin: string) => ({
     label, command: t.argv(remote).map(shQuote).join(' ') + (stdin ? ` < ${stdin}` : ''), detail,
   });
-  const inspect = () => step('Verificar o sistema, o Node.js e se já há Dita (só leitura)', scriptCmd(os, ['inspect']), script);
+  const inspect = () => step('Ver o que já existe nesse computador (não muda nada)', scriptCmd(os, ['inspect']), script);
   const runStep = (label: string, args: string[]) => step(label, scriptCmd(os, args), script);
-  const upload = () => step(`Enviar o relay v${LATEST} para ~/.cache/dita-server`, uploadCmd(os), `dita-relay-v${LATEST}.tgz (212 KB${os === 'windows' ? ', em base64' : ''})`);
+  const upload = () => step(`Copiar o Dita v${LATEST} para lá`, uploadCmd(os), `dita-relay-v${LATEST}.tgz (212 KB${os === 'windows' ? ', em base64' : ''})`);
   const home = os === 'windows' ? '%LOCALAPPDATA%\\dita-server' : '~/.local/share/dita-server';
   const layout = n.inspect?.layout ?? '';
   const notes: string[] = [];
   const base = { id: `plan-${Math.random().toString(16).slice(2, 10)}`, nodeId: n.id, host: n.dnsName, nodeName: n.name, action, transport: t.label, danger: false, confirmTwice: false };
   switch (action.kind) {
     case 'inspect':
-      return { ...base, title: `Verificar ${n.name}`, intro: 'Lê o sistema, a versão do Node.js e se o Dita já está instalado. Não muda nada.', steps: [inspect()], notes, okLabel: 'Verificar' };
+      return { ...base, title: `Verificar ${n.name}`, intro: 'Vê o sistema, a versão do Node.js e se o Dita já está instalado. Não muda nada.', steps: [inspect()], notes, okLabel: 'Verificar' };
     case 'install': {
       if (layout === 'voice-relay') throw 'Esse computador já tem um voice-relay instalado. Use Atualizar, que mantém a configuração dele.';
-      const steps = [inspect(), upload(), runStep(`Instalar em ${home}, gerar o token lá e iniciar o serviço`, ['install', '3140', n.name])];
-      if (action.linger && os === 'linux') steps.push(runStep('Manter rodando sem sessão aberta (loginctl enable-linger, sem sudo)', ['linger']));
-      if (action.serve) steps.push(runStep(`Publicar na tailnet: tailscale serve --bg --https=${n.httpsPort} http://127.0.0.1:3140 (muda o tailscale serve desse computador)`, ['serve', String(n.httpsPort)]));
-      notes.push(`Fica em ${home}. O token é gerado lá, com o próprio Node, e nunca passa por aqui.`);
-      notes.push('O relay só escuta em 127.0.0.1:3140. Não usa sudo nem instala pacotes.');
-      notes.push(os === 'windows' ? 'Tarefa agendada "Dita Server" ao entrar na conta (sem administrador). Roda com a conta aberta.'
-        : os === 'linux' ? 'Serviço systemd do usuário (dita-server.service). Sem linger, ele para quando a última sessão desse usuário fecha.'
-        : 'Agente do launchd do usuário (dev.barreto.dita.server). Sobe quando a conta entra.');
-      if (!action.serve) notes.push('Sem tailscale serve o celular não alcança esse computador: marque a opção ou publique depois.');
-      return { ...base, title: `Instalar o Dita em ${n.name}`, intro: 'O app vai rodar exatamente estes comandos, nesta ordem, e para no primeiro erro.', steps, notes, okLabel: 'Instalar' };
+      const steps = [inspect(), upload(), runStep('Instalar, criar a chave de acesso lá e ligar o Dita', ['install', '3140', n.name])];
+      if (action.linger && os === 'linux') steps.push(runStep('Deixar ligado mesmo sem ninguém conectado', ['linger']));
+      if (action.serve) steps.push(runStep(`Deixar o celular alcançar esse computador pela Tailscale (porta ${n.httpsPort})`, ['serve', String(n.httpsPort)]));
+      notes.push(`Fica em ${home}. A chave de acesso é criada lá e nunca passa por este computador.`);
+      notes.push('Não pede senha de administrador nem instala outros programas. O Dita de lá só atende o próprio computador (127.0.0.1:3140) até você deixar o celular alcançá-lo.');
+      notes.push(os === 'windows' ? 'Liga sozinho quando essa conta entra no Windows, sem precisar de administrador.'
+        : os === 'linux' ? 'Liga sozinho quando esse usuário entra no computador. Sem "Deixar ligado", desliga quando ele sai.'
+        : 'Liga sozinho quando essa conta entra no Mac.');
+      if (!action.serve) notes.push('Sem a opção da Tailscale, o celular não alcança esse computador: marque a opção ou faça isso depois.');
+      return { ...base, title: `Instalar o Dita em ${n.name}`, intro: 'O app faz estes passos, nesta ordem, e para no primeiro erro.', steps, notes, okLabel: 'Instalar' };
     }
     case 'update':
-      notes.push('Troca só o código (src, package.json e ws). Configuração, token e aparelhos pareados ficam.');
-      if (layout === 'voice-relay') notes.push('Instalação antiga (voice-relay) adotada: o env em ~/.config/voice-relay e o serviço voice-relay.service não são alterados.');
+      notes.push('Troca só o programa. As configurações e os celulares pareados continuam.');
+      if (layout === 'voice-relay') notes.push('Instalação antiga (voice-relay): a configuração dela, em ~/.config/voice-relay, continua como está.');
       notes.push('Se a versão nova não responder em 15 s, volta sozinho para a anterior.');
-      return { ...base, title: `Atualizar o Dita em ${n.name}`, intro: `Atualiza para o relay v${LATEST} que vem com este app.`, steps: [inspect(), upload(), runStep('Trocar o código e reiniciar o serviço', ['update'])], notes, okLabel: 'Atualizar' };
+      return { ...base, title: `Atualizar o Dita em ${n.name}`, intro: `Atualiza para o relay v${LATEST} que vem com este app.`, steps: [inspect(), upload(), runStep('Trocar pela versão nova e religar o Dita', ['update'])], notes, okLabel: 'Atualizar' };
     case 'restart':
-      return { ...base, title: `Reiniciar o Dita em ${n.name}`, intro: 'Reinicia só o serviço do Dita.', steps: [runStep('Reiniciar o serviço do Dita', ['restart'])], notes, okLabel: 'Reiniciar' };
+      return { ...base, title: `Reiniciar o Dita em ${n.name}`, intro: 'Desliga e liga de novo só o Dita.', steps: [runStep('Religar o Dita', ['restart'])], notes, okLabel: 'Reiniciar' };
     case 'logs':
-      return { ...base, title: `Logs do Dita em ${n.name}`, intro: 'Lê as últimas 300 linhas do log do serviço (tokens aparecem mascarados).', steps: [runStep('Ler o log do serviço', ['logs', '300'])], notes, okLabel: 'Ver logs' };
+      return { ...base, title: `Logs do Dita em ${n.name}`, intro: 'Mostra as últimas 300 linhas do registro do Dita. Chaves e senhas aparecem escondidas.', steps: [runStep('Ler o registro de atividade', ['logs', '300'])], notes, okLabel: 'Ver logs' };
     case 'uninstall':
-      notes.push(layout === 'voice-relay' ? 'Remove o serviço voice-relay e ~/.local/share/voice-relay/app. A configuração em ~/.config/voice-relay (token, aparelhos) fica.'
+      notes.push(layout === 'voice-relay' ? 'Apaga a instalação antiga do Dita. A configuração dela (chave e celulares) fica guardada em ~/.config/voice-relay.'
         : `Remove o serviço e ${home} com a configuração e os aparelhos pareados nele. Celulares que usam esse computador param de ditar.`);
-      notes.push('Não mexe em mais nada: o tailscale serve desse computador continua como está.');
-      return { ...base, title: `Desinstalar o Dita de ${n.name}`, intro: 'Isso não dá para desfazer.', steps: [runStep('Parar e remover o serviço e as pastas do Dita', ['uninstall'])], notes, okLabel: 'Desinstalar', danger: true, confirmTwice: true };
+      notes.push('Não mexe em mais nada nesse computador, nem na Tailscale dele.');
+      return { ...base, title: `Desinstalar o Dita de ${n.name}`, intro: 'Isso não dá para desfazer.', steps: [runStep('Desligar e apagar o Dita desse computador', ['uninstall'])], notes, okLabel: 'Desinstalar', danger: true, confirmTwice: true };
     case 'serve':
-      notes.push('Isso muda a configuração do tailscale serve desse computador (só esta porta).');
-      return { ...base, title: `Publicar o Dita de ${n.name} na tailnet`, intro: `O celular passa a alcançar https://${n.dnsName}:${n.httpsPort}.`, steps: [runStep(`tailscale serve --bg --https=${n.httpsPort} http://127.0.0.1:<porta do relay>`, ['serve', String(n.httpsPort)])], notes, okLabel: 'Publicar' };
+      notes.push('Isso muda o que esse computador mostra na Tailscale (só esta porta).');
+      return { ...base, title: `Deixar o celular alcançar ${n.name}`, intro: `O celular passa a alcançar https://${n.dnsName}:${n.httpsPort}.`, steps: [runStep(`Deixar o celular alcançar esse computador pela Tailscale (porta ${n.httpsPort})`, ['serve', String(n.httpsPort)])], notes, okLabel: 'Publicar' };
     case 'linger':
-      return { ...base, title: `Manter o Dita rodando em ${n.name}`, intro: 'Liga o linger do systemd para o serviço do usuário rodar sem sessão aberta. Tenta sem sudo; se precisar, mostra o comando para você rodar.', steps: [runStep('loginctl enable-linger (sem sudo)', ['linger'])], notes, okLabel: 'Ligar' };
+      return { ...base, title: `Manter o Dita rodando em ${n.name}`, intro: 'O Dita continua ligado nesse computador mesmo quando ninguém está conectado nele. Se precisar de senha de administrador, o app mostra o que rodar.', steps: [runStep('Deixar ligado mesmo sem ninguém conectado', ['linger'])], notes, okLabel: 'Ligar' };
     case 'installNode':
-      return { ...base, title: `Instalar o Node.js em ${n.name}`, intro: 'Baixa e instala o Node.js 22 LTS. Revise o comando abaixo.', steps: [step('Instalar o Node.js 22 LTS', [os === 'windows' ? 'winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements' : `bash -c 'curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && . "$HOME/.nvm/nvm.sh" && nvm install 22'`, undefined], '')], notes, okLabel: 'Instalar Node.js' };
+      return { ...base, title: `Instalar o Node.js em ${n.name}`, intro: 'O Dita precisa do Node.js para rodar. O app baixa e instala a versão 22 na conta desse usuário.', steps: [step('Instalar o Node.js 22 LTS', [os === 'windows' ? 'winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements' : `bash -c 'curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && . "$HOME/.nvm/nvm.sh" && nvm install 22'`, undefined], '')], notes, okLabel: 'Instalar Node.js' };
     case 'useAsServer':
-      notes.push('O QR de pareamento passa a ter só o endereço desse computador, e o segredo do QR é criado lá.');
-      notes.push('Durante o pareamento, o app roda por SSH o mesmo script com pair-secret, pair-requests (a cada 3 s, só com a tela Parear aberta) e pair-decide <pedido> approve|deny. O token do celular é criado lá e vai direto para o celular.');
-      return { ...base, title: `Usar ${n.name} como servidor do celular`, intro: 'Confere se a API local do Dita responde nesse computador (só leitura).', steps: [runStep('Ler os pedidos de pareamento pendentes (testa a API local)', ['pair-requests'])], notes, okLabel: 'Usar como servidor' };
+      notes.push('O QR de pareamento passa a apontar para esse computador, e o código do QR é criado lá.');
+      notes.push('Durante o pareamento, o app conversa com esse computador pela Tailscale para ver e responder os pedidos. A chave do celular é criada lá e vai direto para o celular.');
+      return { ...base, title: `Usar ${n.name} como servidor do celular`, intro: 'Confere se o Dita desse computador responde. Não muda nada lá.', steps: [runStep('Conferir se o Dita de lá responde', ['pair-requests'])], notes, okLabel: 'Usar como servidor' };
   }
   throw 'ação desconhecida';
 };

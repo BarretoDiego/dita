@@ -7,6 +7,7 @@
 //   ?pending=<ms>     atraso do pedido (padrão 4000)
 //   ?theme=<id>       tema pronto do perfil (padrão: caramelo)
 //   ?mode=LIGHT|DARK  força o modo do tema (padrão: o do tema)
+//   ?two=1            dois pedidos de pareamento ao mesmo tempo (diálogo com aviso)
 //   ?relay=off        relay parado
 //   ?ts=nohttps       Tailscale conectada, mas sem certificados HTTPS
 //   ?ts=missing       Tailscale não instalada
@@ -90,6 +91,8 @@ let devices = [
 
 const pendingDelay = params.has('pending') ? Number(params.get('pending')) : 4000;
 const pendingReq = { requestId: 'demo0000000000000000000000000001', device: 'Galaxy S24+', code: '482913', createdAt: '', expiresAt: '' };
+const secondReq = { requestId: 'demo0000000000000000000000000002', device: 'Pixel 8', code: '771204', createdAt: '', expiresAt: '' };
+const pendingList = () => (params.has('two') ? [pendingReq, secondReq] : [pendingReq]);
 let pendingActive = false; // vira true depois do atraso; some quando decidido
 let pendingDone = false;
 
@@ -199,12 +202,13 @@ const commands: Record<string, (a: Record<string, any>) => unknown | Promise<unk
   revoke_device: (a) => { devices = devices.filter((d) => d.id !== a.id); },
   pair_requests: () => {
     if (!relayRunning || !pendingActive || pendingDone) return [];
-    return [{ ...pendingReq, createdAt: iso(now() - 5_000), expiresAt: iso(now() + 115_000) }];
+    return pendingList().map((r) => ({ ...r, createdAt: iso(now() - 5_000), expiresAt: iso(now() + 115_000) }));
   },
   pair_decide: (a) => {
     pendingDone = true;
     pendingActive = false;
-    if (a.approve) devices = [{ id: 'dev-new', name: pendingReq.device, createdAt: iso(now()), lastSeenAt: iso(now()) }, ...devices.filter((d) => d.name !== pendingReq.device)];
+    const req = pendingList().find((r) => r.requestId === a.requestId) ?? pendingReq;
+    if (a.approve) devices = [{ id: 'dev-new', name: req.device, createdAt: iso(now()), lastSeenAt: iso(now()) }, ...devices.filter((d) => d.name !== req.device)];
     emit('pair-requests', []);
   },
   logs: () => logs,
@@ -260,7 +264,7 @@ w.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
 if (pendingDelay > 0) {
   setTimeout(() => {
     pendingActive = true;
-    emit('pair-requests', [{ ...pendingReq, createdAt: iso(now()), expiresAt: iso(now() + 120_000) }]);
+    emit('pair-requests', pendingList().map((r) => ({ ...r, createdAt: iso(now()), expiresAt: iso(now() + 120_000) })));
   }, pendingDelay);
 }
 

@@ -7,6 +7,8 @@ import {
   appColors, derive, isColor, isGlossy, lightVector, resolveDark,
 } from './theme.ts';
 import type { Finish, Mode, NamedTheme, Theme } from './theme.ts';
+import { mountPreview } from './preview.ts';
+import type { PreviewHandle } from './preview.ts';
 
 // ---------- tipos vindos do Rust ----------
 
@@ -38,6 +40,8 @@ interface Profile {
   lightMotion?: boolean;
   /** Graus horários a partir do topo (315 = de cima à esquerda). */
   lightAngle?: number;
+  /** Fonte das teclas (catálogo do Android: system, bricolage, atkinson…; "user-…" = importada no celular). */
+  keyFont?: string;
   [k: string]: unknown;
 }
 type Provider = 'chatgpt' | 'claude' | 'gemini' | 'local';
@@ -50,6 +54,18 @@ const finishLabel = (id: string) => THEMES.finishLabels[id] ?? id;
 const PROVIDERS: { id: Provider; label: string }[] = [
   { id: 'chatgpt', label: 'GPT' }, { id: 'claude', label: 'Claude' }, { id: 'gemini', label: 'Gemini' }, { id: 'local', label: 'Local' },
 ];
+/** Catálogo de fontes das teclas (KeyFonts.catalog no Android) e a família usada na prévia. */
+const KEY_FONTS: { id: string; name: string; css: string }[] = [
+  { id: 'system', name: 'Sistema (a do celular)', css: "system-ui, -apple-system, Roboto, 'Segoe UI', sans-serif" },
+  { id: 'bricolage', name: 'Bricolage Grotesque (a da marca)', css: "'Bricolage Grotesque', system-ui, sans-serif" },
+  { id: 'atkinson', name: 'Atkinson Hyperlegible (leitura fácil)', css: "'Atkinson Hyperlegible Next', 'Atkinson Hyperlegible', system-ui, sans-serif" },
+  { id: 'inter', name: 'Inter (neutra e nítida)', css: "Inter, system-ui, sans-serif" },
+  { id: 'lexend', name: 'Lexend (larga e arejada)', css: "Lexend, system-ui, sans-serif" },
+  { id: 'nunito', name: 'Nunito (redonda)', css: "Nunito, system-ui, sans-serif" },
+  { id: 'jetbrains', name: 'JetBrains Mono (monoespaçada)', css: "'JetBrains Mono', ui-monospace, monospace" },
+  { id: 'fraunces', name: 'Fraunces (serifada)', css: "Fraunces, Georgia, serif" },
+];
+const fontCss = (id?: string) => KEY_FONTS.find((f) => f.id === id)?.css ?? KEY_FONTS[0]!.css;
 
 // ---------- utilidades ----------
 
@@ -58,25 +74,57 @@ const $$ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode =
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
 const errText = (e: unknown) => (typeof e === 'string' ? e : e instanceof Error ? e.message : JSON.stringify(e));
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+// Ícones: uma família só, de traço (24×24, 1,75), em SVG embutido.
+const IC: Record<string, string> = {
+  home: 'M3.5 10.5 12 4l8.5 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-4v-6h-6v6H5A1.5 1.5 0 0 1 3.5 19z',
+  wifi: 'M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01',
+  shield: 'M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6zM9 12l2 2 4-4',
+  devices: 'M3 6.5A1.5 1.5 0 0 1 4.5 5h11A1.5 1.5 0 0 1 17 6.5V9M3 6.5V15h10M1.5 18h11.5M17.5 11h3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z',
+  qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM17.5 17.5H20V20h-2.5zM14 20h.01M20 14h.01',
+  keyboard: 'M3.5 6h17A1.5 1.5 0 0 1 22 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 16.5v-9A1.5 1.5 0 0 1 3.5 6zM6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M6.5 13.5h.01M17.5 13.5h.01M9.5 14h5',
+  logs: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  alert: 'M12 7.5v6M12 17h.01',
+  minus: 'M7 12h10',
+  phone: 'M8 2.5h8A1.5 1.5 0 0 1 17.5 4v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5zM11 18.5h2',
+  refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4.5V11h-6.5',
+  power: 'M12 3v8M6.4 6.4a8 8 0 1 0 11.2 0',
+  copy: 'M9 9h10.5v10.5H9zM15 9V4.5H4.5V15H9',
+  chevron: 'M9 6l6 6-6 6',
+  plus: 'M12 5v14M5 12h14',
+  close: 'M6 6l12 12M18 6 6 18',
+  download: 'M12 4v11M7 10l5 5 5-5M5 20h14',
+  terminal: 'M4 5h16v14H4zM8 9.5l2.5 2.5L8 14.5M12.5 14.5h3.5',
+  external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+  star: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z',
+  laptop: 'M5 6.5A1.5 1.5 0 0 1 6.5 5h11A1.5 1.5 0 0 1 19 6.5V15H5zM2.5 18h19',
+  server: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 9.5zM4 14.5A1.5 1.5 0 0 1 5.5 13h13a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5zM8 7.5h.01M8 16.5h.01',
+  desktop: 'M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 14.5zM9 20h6M12 16v4',
+  other: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 8v4l2.5 2',
+  key: 'M14.5 9.5a4 4 0 1 1-1.2-2.8M14.5 9.5 21 16v3.5h-3V17h-2.5v-2.5L13.3 12.3',
+};
+const ico = (name: string, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${IC[name] ?? IC.other}"/></svg>`;
 
 let toastTimer = 0;
 const toast = (msg: string, kind: 'ok' | 'err' = 'ok') => {
   const t = $('#toast');
-  t.textContent = msg;
+  t.innerHTML = `${ico(kind === 'ok' ? 'check' : 'alert')}<span>${esc(msg)}</span>`;
   t.className = `show ${kind}`;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (t.className = ''), kind === 'err' ? 6000 : 3000);
+  toastTimer = window.setTimeout(() => (t.className = kind), kind === 'err' ? 6000 : 3000);
 };
 
 const run = async (btn: HTMLButtonElement | null, fn: () => Promise<unknown>, ok?: string) => {
-  if (btn) btn.disabled = true;
+  if (btn) { btn.disabled = true; btn.classList.add('busy'); }
   try {
     await fn();
     if (ok) toast(ok);
   } catch (e) {
     toast(errText(e), 'err');
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) { btn.disabled = false; btn.classList.remove('busy'); }
   }
 };
 
@@ -100,24 +148,74 @@ const fmtDate = (iso?: string) => {
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 };
 
-const icon = (ok: boolean, found = ok) => `<span class="status-ico ${ok ? 'ok' : found ? 'warn' : 'off'}" aria-hidden="true">${ok ? '✓' : found ? '!' : '–'}</span>`;
+const icon = (ok: boolean, found = ok) => `<span class="status-ico ${ok ? 'ok' : found ? 'warn' : 'off'}" aria-hidden="true">${ico(ok ? 'check' : found ? 'alert' : 'minus')}</span>`;
 
 const toggle = (id: string, checked: boolean, label: string, sub = '') =>
-  `<label class="switch-row"><span><b>${esc(label)}</b>${sub ? `<small>${sub}</small>` : ''}</span><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}><i class="switch"></i></label>`;
+  `<label class="switch-row"><span>${label ? `<b>${esc(label)}</b>` : ''}${sub ? `<small>${sub}</small>` : ''}</span><input type="checkbox" role="switch" id="${id}" ${checked ? 'checked' : ''} ${label ? '' : 'aria-label="Ligar"'}><i class="switch" aria-hidden="true"></i></label>`;
 
-// ---------- modal ----------
+/** Linhas de carregamento (brilho passando). */
+const skel = (n = 3) => `<div class="skel" aria-busy="true" aria-label="Carregando">${Array.from({ length: n }, (_, i) => `<div class="sk-row"><span class="sk sk-dot"></span><span class="grow"><span class="sk" style="width:${58 - i * 9}%"></span><span class="sk sm" style="width:${36 + i * 7}%"></span></span></div>`).join('')}</div>`;
 
-const modal = (html: string, opts: { onClose?: () => void; id?: string; cls?: string; sticky?: boolean } = {}) => {
-  const root = $('#modal-root');
-  const wrap = document.createElement('div');
-  wrap.className = 'modal-wrap';
-  if (opts.id) wrap.dataset.id = opts.id;
-  wrap.innerHTML = `<div class="modal ${opts.cls ?? ''}" role="dialog" aria-modal="true">${html}</div>`;
-  const close = () => { wrap.remove(); opts.onClose?.(); };
-  if (!opts.sticky) wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
-  root.append(wrap);
-  $<HTMLElement>('.modal button', wrap)?.focus();
-  return { el: wrap, close };
+/** Controle segmentado com indicador que desliza até a opção escolhida. */
+const seg = (id: string, opts: [string, string][], cur: string, label: string) =>
+  `<div class="seg" id="${id}" role="radiogroup" aria-label="${esc(label)}"><i class="seg-ind" aria-hidden="true"></i>${opts.map(([v, l]) => `<button type="button" role="radio" aria-checked="${v === cur}" data-v="${esc(v)}" class="${v === cur ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
+const placeSeg = (el: HTMLElement, instant = false) => {
+  const on = el.querySelector<HTMLElement>('button.on');
+  const ind = el.querySelector<HTMLElement>('.seg-ind');
+  if (!ind) return;
+  if (!on) { ind.style.opacity = '0'; return; }
+  if (instant) ind.classList.add('instant');
+  ind.style.opacity = '1';
+  ind.style.width = `${on.offsetWidth}px`;
+  ind.style.transform = `translateX(${on.offsetLeft - 3}px)`;
+  if (instant) requestAnimationFrame(() => requestAnimationFrame(() => ind.classList.remove('instant')));
+};
+const segPick = (el: HTMLElement, b: HTMLElement) => {
+  $$('button', el).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', String(x === b)); });
+  placeSeg(el);
+};
+const initSegs = (root: ParentNode) => $$('.seg', root).forEach((s) => placeSeg(s, true));
+
+// ---------- diálogos (<dialog> + showModal: foco preso, Esc, foco volta para quem abriu) ----------
+
+interface Modal { el: HTMLDialogElement; box: HTMLElement; close: () => void }
+
+const modal = (html: string, opts: { onClose?: () => void; cls?: string; canClose?: () => boolean; onCancel?: () => void; label?: string } = {}): Modal => {
+  const prev = document.activeElement as HTMLElement | null;
+  const d = document.createElement('dialog');
+  d.className = `modal ${opts.cls ?? ''}`;
+  if (opts.label) d.setAttribute('aria-label', opts.label);
+  d.innerHTML = `<div class="modal-box">${html}</div>`;
+  const box = d.firstElementChild as HTMLElement;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    const done = () => {
+      if (!d.isConnected) return;
+      d.close();
+      d.remove();
+      if (prev?.isConnected) prev.focus({ preventScroll: true });
+      opts.onClose?.();
+    };
+    if (reducedMotion.matches) return done();
+    d.classList.add('closing');
+    d.addEventListener('animationend', done, { once: true });
+    setTimeout(done, 260);
+  };
+  const canClose = opts.canClose ?? (() => true);
+  // Esc: o navegador dispara "cancel"; quem abriu decide (ex.: recusar o pedido).
+  d.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    if (!canClose()) return;
+    if (opts.onCancel) opts.onCancel(); else close();
+  });
+  // Clique fora da caixa (no fundo escurecido) fecha.
+  d.addEventListener('click', (e) => { if (e.target === d && canClose()) { if (opts.onCancel) opts.onCancel(); else close(); } });
+  $('#modal-root').append(d);
+  d.showModal();
+  (box.querySelector<HTMLElement>('[autofocus]') ?? box.querySelector<HTMLElement>('button, input, select, textarea'))?.focus();
+  return { el: d, box, close };
 };
 
 const confirmDialog = (title: string, body: string, okLabel: string, danger = false) =>
@@ -125,10 +223,10 @@ const confirmDialog = (title: string, body: string, okLabel: string, danger = fa
     let done = false;
     const m = modal(
       `<h3>${esc(title)}</h3><div class="modal-body">${body}</div>
-       <div class="row end"><button class="btn ghost" data-a="no">Cancelar</button><button class="btn ${danger ? 'danger' : 'primary'}" data-a="yes">${esc(okLabel)}</button></div>`,
-      { onClose: () => { if (!done) resolve(false); } },
+       <div class="row end"><button class="btn ghost" data-a="no" autofocus>Cancelar</button><button class="btn ${danger ? 'danger' : 'primary'}" data-a="yes">${esc(okLabel)}</button></div>`,
+      { onClose: () => { if (!done) resolve(false); }, label: title },
     );
-    $$('button[data-a]', m.el).forEach((b) => b.addEventListener('click', () => { done = true; resolve(b.dataset.a === 'yes'); m.close(); }));
+    $$('button[data-a]', m.box).forEach((b) => b.addEventListener('click', () => { done = true; resolve(b.dataset.a === 'yes'); m.close(); }));
   });
 
 // ---------- estado ----------
@@ -141,11 +239,47 @@ const state = {
   pair: null as PairView | null,
   pairError: '',
   devices: [] as Device[],
+  devicesLoaded: false,
   profile: { version: 0, updatedAt: 0, profile: {} } as ProfileState,
   draft: null as Profile | null,
   dirty: new Set<string>(),
   logs: [] as string[],
   autostart: false,
+};
+
+// ---------- edições em andamento (o refresh em segundo plano não apaga o que você digitou) ----------
+
+const edits = new Map<string, string | boolean>();
+const trackEdit = (e: Event) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) return;
+  if (!el.id || !el.closest('#main') || el.closest('[data-no-keep]')) return;
+  edits.set(el.id, el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value);
+};
+document.addEventListener('input', trackEdit, true);
+document.addEventListener('change', trackEdit, true);
+
+/** Redesenha a tela atual mantendo o que a pessoa estava editando (valores, foco e cursor). */
+const render = (screen = state.screen) => {
+  if (screen !== state.screen) return;
+  const active = document.activeElement as HTMLInputElement | null;
+  const focusId = active?.closest('#main') ? active.id : '';
+  const sel = focusId && 'selectionStart' in active! ? [active!.selectionStart, active!.selectionEnd] : null;
+  const scroll = $('#main').scrollTop;
+  screens[screen]?.();
+  for (const [id, v] of edits) {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (!el || el.closest('[data-no-keep]')) continue;
+    if (typeof v === 'boolean') el.checked = v; else el.value = v;
+    el.classList.add('edited');
+  }
+  if (focusId) {
+    const el = document.getElementById(focusId) as HTMLInputElement | null;
+    el?.focus({ preventScroll: true });
+    if (el && sel) try { el.setSelectionRange(sel[0], sel[1]); } catch { /* campo sem seleção */ }
+  }
+  $('#main').scrollTop = scroll;
+  initSegs($('#main'));
 };
 
 // ---------- tema do próprio app ----------
@@ -168,13 +302,34 @@ systemDark.addEventListener('change', () => { applyAppTheme(); if (state.screen 
 const screens: Record<string, () => void> = {};
 
 const go = (screen: string) => {
+  const changed = screen !== state.screen;
   state.screen = screen;
-  $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.screen === screen));
+  edits.clear();
+  $$('#nav button').forEach((b) => {
+    const on = b.dataset.screen === screen;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  const main = $('#main');
   screens[screen]?.();
-  $('#main').scrollTop = 0;
+  initSegs(main);
+  main.scrollTop = 0;
+  // Um movimento de entrada por troca de tela (sobe 8 px e aparece).
+  if (changed || !main.dataset.entered) {
+    main.dataset.entered = '1';
+    main.classList.remove('enter');
+    void main.offsetWidth;
+    main.classList.add('enter');
+    setTimeout(() => main.classList.remove('enter'), 400);
+  }
 };
 
 $$('#nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.screen!)));
+
+const relayLabel = (o: Overview | null) => {
+  const running = !!o?.relay.running;
+  return running ? (o?.healthy ? 'Pronto para o celular' : 'Ligando…') : 'Desligado';
+};
 
 const refreshOverview = async () => {
   try {
@@ -185,91 +340,142 @@ const refreshOverview = async () => {
   const running = !!o?.relay.running;
   const healthy = !!o?.healthy;
   s.className = `side-status ${running ? (healthy ? 'on' : 'starting') : 'off'}`;
-  s.innerHTML = `<span class="dot"></span><span>${running ? (healthy ? 'Relay no ar' : 'Relay iniciando…') : 'Relay parado'}</span>`;
+  s.innerHTML = `<span class="dot"></span><span>${relayLabel(o)}</span>`;
 };
 
 // ---------- Início ----------
+
+const NODE_URL = 'https://nodejs.org/pt/download';
+const FFMPEG_URL = 'https://ffmpeg.org/download.html';
+/** Comando entre crases numa dica do Rust (ex.: `brew install node`). */
+const cmdIn = (hint?: string) => /`([^`]+)`/.exec(hint ?? '')?.[1] ?? '';
 
 screens.inicio = () => {
   const o = state.overview;
   const c = state.checks;
   const running = !!o?.relay.running;
-  const acct = (key: 'codex' | 'claude', title: string, sub: string) => {
+  const healthy = !!o?.healthy;
+  const acct = (key: 'codex' | 'claude', title: string) => {
     const ch = c?.[key];
     return `<div class="acct">
       ${icon(!!ch?.ok, !!ch?.found)}
-      <div class="grow"><b>${title}</b><small>${esc(ch?.detail ?? 'verificando…')}${ch?.version ? ` · ${esc(ch.version)}` : ''}</small>
-      ${ch && !ch.ok && ch.hint ? `<small class="hint">${esc(ch.hint)}</small>` : ''}<small class="muted">${sub}</small></div>
+      <div class="grow"><b>${title}</b><small>${esc(ch?.detail ?? '')}</small>
+      ${ch && !ch.ok && ch.hint ? `<small class="hint">${esc(ch.hint)}</small>` : ''}</div>
       ${ch && !ch.ok ? `<button class="btn primary sm" data-login="${key}">Entrar</button>` : ''}
     </div>`;
   };
-  const simple = (ch: Check | undefined, title: string) => `<div class="acct">${icon(!!ch?.ok, !!ch?.found)}<div class="grow"><b>${title}</b><small>${esc(ch?.detail ?? 'verificando…')}</small>${ch?.hint && !ch.ok ? `<small class="hint">${esc(ch.hint)}</small>` : ''}</div></div>`;
+  const tech = (ch: Check | undefined, title: string) =>
+    `<div class="acct">${icon(!!ch?.ok, !!ch?.found)}<div class="grow"><b>${title}</b><small>${esc(ch?.detail ?? '')}${ch?.version ? ` · ${esc(ch.version)}` : ''}</small>${ch?.path ? `<small class="mono">${esc(ch.path)}</small>` : ''}</div></div>`;
+  // "Este computador": uma linha quando está tudo certo; senão, só o que falta, com o jeito de resolver.
+  const missing: string[] = [];
+  if (c && !c.node.ok) {
+    const cmd = cmdIn(c.node.hint);
+    missing.push(`<div class="need">
+      ${icon(false, c.node.found)}<div class="grow"><b>${c.node.found ? 'O Node.js deste computador é antigo' : 'Falta o Node.js'}</b>
+      <small>O Dita usa esse programa gratuito para rodar. Instale a versão 22 ou mais nova e volte aqui.</small>
+      ${cmd ? `<div class="code-copy"><code>${esc(cmd)}</code><button class="btn ghost sm" data-copy="${esc(cmd)}">${ico('copy')}Copiar</button></div>` : ''}
+      <div class="row mt-s"><button class="btn primary sm" data-open="${NODE_URL}">${ico('download')}Baixar o Node.js</button><button class="btn ghost sm" data-recheck>${ico('refresh')}Já instalei</button></div></div></div>`);
+  }
+  if (c && !c.ffmpeg.ok) {
+    const cmd = cmdIn(c.ffmpeg.hint);
+    missing.push(`<div class="need">
+      ${icon(false, c.ffmpeg.found)}<div class="grow"><b>${c.ffmpeg.found ? 'Figurinhas precisam de um ffmpeg completo' : 'Figurinhas precisam do ffmpeg'}</b>
+      <small>Opcional: só serve para criar figurinhas. O ditado funciona sem ele.</small>
+      ${cmd ? `<div class="code-copy"><code>${esc(cmd)}</code><button class="btn ghost sm" data-copy="${esc(cmd)}">${ico('copy')}Copiar</button></div>` : ''}
+      <div class="row mt-s"><button class="btn ghost sm" data-open="${FFMPEG_URL}">${ico('external')}Como instalar</button></div></div></div>`);
+  }
+  const alwaysOn = state.autostart && (o?.config.autoStartRelay ?? true);
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Início</h1><p>O relay transcreve o ditado do celular usando as contas de IA deste computador.</p></header>
-    <section class="card hero ${running ? (o?.healthy ? 'on' : 'starting') : 'off'}">
+    <header class="page-head"><h1>Início</h1><p>O Dita deste computador transforma a sua voz em texto para o teclado do celular, usando as contas de IA que já estão aqui.</p></header>
+    <section class="card hero ${running ? (healthy ? 'on' : 'starting') : 'off'}">
       <div class="hero-main">
-        <span class="big-dot"></span>
+        <span class="big-dot" aria-hidden="true"></span>
         <div>
-          <h2>${running ? (o?.healthy ? 'Relay no ar' : 'Relay iniciando…') : 'Relay parado'}</h2>
-          <p>${running ? `127.0.0.1:${o?.config.relayPort}${o?.config.lanEnabled ? ` · rede local :${o.config.lanPort}` : ''}` : esc(o?.relay.lastError ?? 'Inicie para o celular conseguir ditar.')}${o?.version ? ` · relay v${esc(o.version)}` : ''}</p>
+          <h2>${running ? (healthy ? 'Pronto para o celular' : 'Ligando…') : 'Desligado'}</h2>
+          <p>${running ? (healthy ? 'O celular já pode ditar usando este computador.' : 'Só um instante.') : esc(o?.relay.lastError ? `Parou: ${o.relay.lastError}` : 'Ligue para o celular conseguir ditar.')}</p>
         </div>
       </div>
       <div class="row">
         ${running
-          ? `<button class="btn ghost" id="b-restart">Reiniciar</button><button class="btn ghost" id="b-stop">Parar</button>`
-          : `<button class="btn primary" id="b-start">Iniciar relay</button>`}
+          ? `<button class="btn ghost" id="b-restart">${ico('refresh')}Reiniciar</button><button class="btn ghost" id="b-stop">${ico('power')}Desligar</button>`
+          : `<button class="btn primary" id="b-start">${ico('power')}Ligar</button>`}
       </div>
+      ${running ? `<details class="adv hero-more"><summary>Detalhes</summary><div class="kv">
+        <span>Endereço local</span><b class="mono">127.0.0.1:${o?.config.relayPort}</b>
+        ${o?.config.lanEnabled ? `<span>Rede local</span><b class="mono">porta ${o.config.lanPort}</b>` : ''}
+        ${o?.version ? `<span>Versão</span><b>${esc(o.version)}</b>` : ''}
+        ${o?.relay.pid ? `<span>Processo</span><b class="mono">${o.relay.pid}</b>` : ''}
+      </div></details>` : ''}
     </section>
-    ${c && !c.node.ok ? `<section class="card warn-card"><b>Node.js necessário</b><p>${esc(c.node.detail)}</p><p class="hint">${esc(c.node.hint ?? '')}</p></section>` : ''}
     <div class="grid2">
       <section class="card">
-        <div class="card-head"><h3>Contas de IA</h3><button class="btn ghost sm" id="b-recheck">Verificar de novo</button></div>
-        ${acct('codex', 'ChatGPT (Codex)', 'Usa ~/.codex/auth.json; o relay só lê.')}
-        ${acct('claude', 'Claude', 'Usa o login do Claude Code; o relay só lê.')}
-        <div class="acct">${icon(o?.config.hasGeminiKey ?? false, false)}<div class="grow"><b>Gemini</b><small>${o?.config.hasGeminiKey ? 'Chave do AI Studio salva' : 'Opcional: chave gratuita do Google AI Studio'}</small></div><button class="btn ghost sm" id="b-gemini">${o?.config.hasGeminiKey ? 'Trocar' : 'Adicionar'}</button></div>
-        ${simple(c?.localModel, 'Modelo local (Qwen3-ASR)')}
+        <div class="card-head"><h3>Contas de IA</h3><button class="btn ghost sm" id="b-recheck">${ico('refresh')}Verificar de novo</button></div>
+        <p class="muted small lead">O Dita usa os logins que já estão neste computador. Ele só lê; não muda nada nas suas contas.</p>
+        ${!c ? skel(4) : `
+        ${acct('codex', 'ChatGPT')}
+        ${acct('claude', 'Claude')}
+        <div class="acct">${icon(o?.config.hasGeminiKey ?? false, false)}<div class="grow"><b>Gemini</b><small>${o?.config.hasGeminiKey ? 'Chave salva neste computador' : 'Opcional: uma chave gratuita do Google'}</small></div><button class="btn ghost sm" id="b-gemini">${o?.config.hasGeminiKey ? 'Trocar' : 'Adicionar'}</button></div>
+        <div class="acct">${icon(c.localModel.ok, c.localModel.found)}<div class="grow"><b>No próprio computador</b><small>${c.localModel.ok ? 'Modelo de voz instalado: funciona sem internet' : 'Opcional: transcrever sem internet (configure em Avançado)'}</small></div></div>`}
       </section>
       <section class="card">
         <h3>Este computador</h3>
-        ${simple(c?.node, 'Node.js')}
-        ${simple(c?.ffmpeg, 'ffmpeg')}
-        ${toggle('t-autostart', state.autostart, 'Abrir ao iniciar o sistema', 'Fica na bandeja, sem janela.')}
-        ${toggle('t-autorelay', o?.config.autoStartRelay ?? true, 'Iniciar o relay ao abrir o app')}
+        ${!c ? skel(1) : missing.length ? missing.join('') : `<div class="ready-line">${icon(true)}<div class="grow"><b>Este computador está pronto</b><small>Tem tudo o que o Dita precisa.</small></div></div>`}
+        <div data-no-keep>${toggle('t-always', alwaysOn, 'Manter o Dita sempre ligado', 'Abre junto com o computador e fica pronto para o celular.')}</div>
         <details class="adv"><summary>Avançado</summary>
-          <label class="field"><span>Modelo local (.gguf)</span><input id="f-model" value="${esc(o?.config.localModelPath)}" placeholder="/caminho/Qwen3-ASR-1.7B-Q8_0.gguf"></label>
-          <label class="field"><span>Node (vazio = detectar)</span><input id="f-node" value="${esc(o?.config.nodePath)}" placeholder="${esc(c?.node.path ?? '')}"></label>
-          <label class="field"><span>Pasta do relay (vazio = a do app)</span><input id="f-relaydir" value="${esc(o?.config.relayDir)}" placeholder="${esc(o?.relayDir ?? '')}"></label>
-          <div class="row"><button class="btn ghost sm" id="b-adv">Salvar</button><button class="btn ghost sm" id="b-rotate">Trocar token mestre</button></div>
-          <p class="muted small">Configuração em ${esc(o?.configDir)} (arquivos 0600). O token mestre é só para uso manual (ex.: homelab); celulares pareados por QR têm token próprio.</p>
+          ${c ? `${tech(c.node, 'Node.js')}${tech(c.ffmpeg, 'ffmpeg')}` : ''}
+          <label class="field"><span>Modelo de voz local (.gguf)</span><input id="f-model" value="${esc(o?.config.localModelPath)}" placeholder="/caminho/Qwen3-ASR-1.7B-Q8_0.gguf" spellcheck="false"></label>
+          <label class="field"><span>Node.js (vazio = achar sozinho)</span><input id="f-node" value="${esc(o?.config.nodePath)}" placeholder="${esc(c?.node.path ?? '')}" spellcheck="false"></label>
+          <label class="field"><span>Pasta do serviço do Dita (vazio = a do app)</span><input id="f-relaydir" value="${esc(o?.config.relayDir)}" placeholder="${esc(o?.relayDir ?? '')}" spellcheck="false"></label>
+          <div class="row"><button class="btn ghost sm" id="b-adv">Salvar</button><button class="btn ghost sm" id="b-rotate">${ico('key')}Trocar a chave mestra</button></div>
+          <p class="muted small">Configuração em ${esc(o?.configDir)} (só a sua conta lê). A chave mestra serve para uso manual, como um servidor seu; celulares pareados por QR têm chave própria.</p>
         </details>
       </section>
     </div>`;
-  $('#b-start')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_start'); await afterRelayChange(); }, 'Relay iniciado'));
-  $('#b-stop')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_stop'); await afterRelayChange(); }, 'Relay parado'));
-  $('#b-restart')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_restart'); await afterRelayChange(); }, 'Relay reiniciado'));
+  $('#b-start')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_start'); await afterRelayChange(); }, 'Ligado'));
+  $('#b-stop')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_stop'); await afterRelayChange(); }, 'Desligado'));
+  $('#b-restart')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_restart'); await afterRelayChange(); }, 'Reiniciado'));
   $('#b-recheck').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, loadChecks));
-  $$('[data-login]').forEach((b) => b.addEventListener('click', () => run(b as HTMLButtonElement, () => call('open_login', { tool: b.dataset.login }), 'Terminal aberto: termine o login lá e clique em Verificar de novo')));
-  $('#t-autostart').addEventListener('change', (e) => run(null, async () => { const v = (e.target as HTMLInputElement).checked; await call('autostart_set', { enabled: v }); state.autostart = v; }));
-  $('#t-autorelay').addEventListener('change', (e) => run(null, () => save({ autoStartRelay: (e.target as HTMLInputElement).checked })));
+  $$('[data-recheck]').forEach((b) => b.addEventListener('click', () => run(b as HTMLButtonElement, loadChecks)));
+  $$('[data-copy]').forEach((b) => b.addEventListener('click', () => void copy(b.dataset.copy!)));
+  $$('[data-open]').forEach((b) => b.addEventListener('click', () => void call('open_url', { url: b.dataset.open })));
+  $$('[data-login]').forEach((b) => b.addEventListener('click', () => run(b as HTMLButtonElement, () => call('open_login', { tool: b.dataset.login }), 'Abri o login num terminal: termine lá e clique em Verificar de novo')));
+  // Um interruptor só: abrir com o computador + ligar o Dita ao abrir (as duas configurações juntas).
+  $('#t-always').addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    const v = input.checked;
+    void run(null, async () => {
+      try {
+        await call('autostart_set', { enabled: v });
+        state.autostart = v;
+        await save({ autoStartRelay: v });
+        if (v && !state.overview?.relay.running) { await call('relay_start'); await afterRelayChange(); }
+        toast(v ? 'O Dita vai ficar sempre ligado' : 'O Dita só liga quando você abrir');
+      } catch (err) {
+        input.checked = !v;
+        throw err;
+      }
+    });
+  });
   $('#b-adv').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => {
     await save({ localModelPath: $<HTMLInputElement>('#f-model').value, nodePath: $<HTMLInputElement>('#f-node').value, relayDir: $<HTMLInputElement>('#f-relaydir').value });
+    edits.clear();
     await loadChecks();
   }, 'Salvo'));
   $('#b-rotate').addEventListener('click', async (e) => {
-    if (await confirmDialog('Trocar o token mestre?', '<p>O relay reinicia. Celulares pareados por QR continuam funcionando; quem usa o token mestre (ex.: um APK antigo) precisa do novo.</p>', 'Trocar'))
-      run(e.currentTarget as HTMLButtonElement, () => call('rotate_master_token'), 'Token mestre trocado');
+    if (await confirmDialog('Trocar a chave mestra?', '<p>O Dita reinicia. Celulares pareados por QR continuam funcionando; quem usa a chave mestra (um servidor seu, um APK antigo) precisa da nova.</p>', 'Trocar'))
+      void run(e.currentTarget as HTMLButtonElement, () => call('rotate_master_token'), 'Chave mestra trocada');
   });
-  $('#b-gemini').addEventListener('click', () => {
+  $('#b-gemini')?.addEventListener('click', () => {
     const m = modal(`<h3>Chave do Gemini</h3><div class="modal-body"><p>Crie uma chave gratuita em <a href="#" data-url="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a> e cole aqui. Ela fica só neste computador.</p>
-      <input id="f-gem" type="password" autocomplete="off" placeholder="AIza…" class="wide"></div>
-      <div class="row end">${o?.config.hasGeminiKey ? '<button class="btn ghost" data-a="del">Apagar</button>' : ''}<button class="btn ghost" data-a="x">Cancelar</button><button class="btn primary" data-a="ok">Salvar</button></div>`);
-    $('[data-url]', m.el).addEventListener('click', (ev) => { ev.preventDefault(); void call('open_url', { url: 'https://aistudio.google.com/apikey' }); });
-    $$('button[data-a]', m.el).forEach((b) => b.addEventListener('click', () => {
+      <input id="f-gem" type="password" autocomplete="off" placeholder="AIza…" class="wide" autofocus></div>
+      <div class="row end">${o?.config.hasGeminiKey ? '<button class="btn ghost danger-text" data-a="del">Apagar</button>' : ''}<button class="btn ghost" data-a="x">Cancelar</button><button class="btn primary" data-a="ok">Salvar</button></div>`, { label: 'Chave do Gemini' });
+    $('[data-url]', m.box).addEventListener('click', (ev) => { ev.preventDefault(); void call('open_url', { url: 'https://aistudio.google.com/apikey' }); });
+    $$('button[data-a]', m.box).forEach((b) => b.addEventListener('click', () => {
       const a = b.dataset.a;
       if (a === 'x') return m.close();
-      const key = a === 'del' ? '' : $<HTMLInputElement>('#f-gem', m.el).value.trim();
+      const key = a === 'del' ? '' : $<HTMLInputElement>('#f-gem', m.box).value.trim();
       if (a === 'ok' && !key) return toast('Cole a chave', 'err');
-      void run(b as HTMLButtonElement, async () => { await save({ geminiApiKey: key }); m.close(); }, a === 'del' ? 'Chave apagada' : 'Chave salva');
+      void run(b as HTMLButtonElement, async () => { await save({ geminiApiKey: key }); m.close(); render('inicio'); }, a === 'del' ? 'Chave apagada' : 'Chave salva');
     }));
   });
 };
@@ -277,20 +483,20 @@ screens.inicio = () => {
 const save = async (input: Record<string, unknown>) => {
   const r = await call<{ restarted: boolean; warnings: string[] }>('save_settings', { input });
   if (r.warnings.length) toast(r.warnings.join(' '), 'err');
-  else if (r.restarted) toast('Salvo; relay reiniciado');
+  else if (r.restarted) toast('Salvo; o Dita reiniciou');
   await refreshOverview();
   return r;
 };
 
 const loadChecks = async () => {
   state.checks = await call<Checks>('checks');
-  if (state.screen === 'inicio') screens.inicio!();
+  render('inicio');
 };
 
 const afterRelayChange = async () => {
   state.pair = null;
   await refreshOverview();
-  screens[state.screen]?.();
+  render();
 };
 
 // ---------- Rede ----------
@@ -301,47 +507,49 @@ screens.rede = () => {
   const cfg = o?.config;
   const ts = n?.tailscale;
   const tsReady = !!ts?.running && !!ts?.httpsEnabled;
+  const tsState = !ts ? '' : !ts.installed ? 'Tailscale não instalada' : !ts.loggedIn ? 'Falta entrar na conta' : !ts.running ? 'Tailscale desligada' : !ts.httpsEnabled ? 'Falta ligar a conexão segura' : 'Pronta';
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Rede</h1><p>Como o celular chega até este computador. Pode ligar mais de um: o celular tenta na ordem abaixo. Tudo é HTTPS.</p></header>
+    <header class="page-head"><h1>Rede</h1><p>Como o celular chega até este computador. Dá para ligar mais de um jeito: o celular tenta na ordem abaixo. A conexão é sempre protegida.</p></header>
     <section class="card">
-      <div class="grid2 tight">
-        <label class="field"><span>Nome deste computador (aparece no celular)</span><input id="f-name" maxlength="64" value="${esc(cfg?.deviceName)}"></label>
-        <label class="field"><span>Porta local do relay (127.0.0.1)</span><input id="f-port" type="number" min="1024" max="65535" value="${cfg?.relayPort ?? 3140}"></label>
-      </div>
+      <label class="field"><span>Nome deste computador (aparece no celular)</span><input id="f-name" maxlength="64" value="${esc(cfg?.deviceName)}"></label>
     </section>
     <section class="card mode ${cfg?.tailscaleEnabled ? 'enabled' : ''}">
-      <div class="card-head"><h3>1 · Tailscale HTTPS <span class="tag">recomendado</span></h3>${toggle('t-ts', !!cfg?.tailscaleEnabled, '')}</div>
-      <p>Funciona em qualquer rede (casa, 4G, trabalho), sem abrir portas. O celular precisa da Tailscale ligada na mesma conta.</p>
-      <div class="kv">
-        <span>Estado</span><b>${!ts ? 'verificando…' : !ts.installed ? 'não instalada' : !ts.loggedIn ? 'sem login' : !ts.running ? esc(ts.backendState || 'parada') : !ts.httpsEnabled ? 'conectada, HTTPS desligado' : 'pronta'}</b>
-        <span>URL</span><b class="mono">${esc(n?.tailscaleUrl ?? '—')}</b>
-      </div>
-      <label class="field inline"><span>Porta HTTPS na tailnet</span><input id="f-tsport" type="number" min="1024" max="65535" value="${cfg?.tailscaleHttpsPort ?? 8460}"></label>
-      ${ts && !tsReady ? `<p class="hint">${!ts.installed || !ts.running ? 'Configure a Tailscale na aba Tailscale.' : 'Ligue MagicDNS e "HTTPS Certificates" no painel da Tailscale (DNS) e volte aqui.'} <a href="#" data-go="tailscale">Abrir aba Tailscale</a></p>` : ''}
+      <div class="card-head"><h3><span class="num">1</span>Pela Tailscale <span class="tag">recomendado</span></h3>${toggle('t-ts', !!cfg?.tailscaleEnabled, '')}</div>
+      <p>Funciona em qualquer lugar (casa, 4G, trabalho), sem abrir portas no roteador. O celular precisa da Tailscale ligada na mesma conta.</p>
+      ${!n ? skel(1) : `<div class="status-line ${tsReady ? 'ok' : 'warn'}">${icon(tsReady, true)}<b>${tsState}</b>${n.tailscaleUrl ? `<span class="mono muted">${esc(n.tailscaleUrl)}</span>` : ''}</div>`}
+      ${ts && !tsReady ? `<p class="hint">${!ts.installed || !ts.running ? 'Configure a Tailscale na aba Tailscale.' : 'No painel da Tailscale, ligue MagicDNS e “HTTPS Certificates” (em DNS) e volte aqui.'} <a href="#" data-go="tailscale">Abrir aba Tailscale</a></p>` : ''}
       ${n?.serveError && cfg?.tailscaleEnabled ? `<p class="err">${esc(n.serveError)}</p>` : ''}
-      <p class="muted small">Ao ligar, o app roda <code>tailscale serve --bg --https=${cfg?.tailscaleHttpsPort ?? 8460} http://127.0.0.1:${cfg?.relayPort ?? 3140}</code>. Ao desligar, desfaz.</p>
+      <details class="adv"><summary>Detalhes</summary>
+        <label class="field inline"><span>Porta na Tailscale</span><input id="f-tsport" type="number" min="1024" max="65535" value="${cfg?.tailscaleHttpsPort ?? 8460}"></label>
+        <p class="muted small">Ao ligar, o app roda <code>tailscale serve --bg --https=${cfg?.tailscaleHttpsPort ?? 8460} http://127.0.0.1:${cfg?.relayPort ?? 3140}</code>. Ao desligar, desfaz.</p>
+      </details>
     </section>
     <section class="card mode ${cfg?.lanEnabled ? 'enabled' : ''}">
-      <div class="card-head"><h3>2 · Rede local (Wi-Fi de casa)</h3>${toggle('t-lan', !!cfg?.lanEnabled, '')}</div>
-      <p>HTTPS direto no IP deste computador, com certificado próprio. O celular confere a impressão digital do certificado que vai no QR, então ninguém se passa por este computador.</p>
-      <div class="kv">
-        <span>IPs</span><b class="mono">${n?.lanIps.length ? n.lanIps.map(esc).join(', ') : cfg?.lanEnabled ? 'nenhum IP de rede local' : '—'}</b>
-        <span>Impressão digital</span><b class="mono fp">${esc(n?.fingerprint ? n.fingerprint.match(/.{1,4}/g)!.join(' ') : '—')}</b>
-      </div>
-      <div class="row"><label class="field inline"><span>Porta HTTPS</span><input id="f-lanport" type="number" min="1024" max="65535" value="${cfg?.lanPort ?? 3141}"></label>
-      ${cfg?.lanEnabled ? '<button class="btn ghost sm" id="b-cert">Gerar novo certificado</button>' : ''}</div>
-      <p class="muted small">O sistema pode pedir para o Node aceitar conexões de entrada: aceite só em redes privadas. Só funciona com o celular no mesmo Wi-Fi.</p>
+      <div class="card-head"><h3><span class="num">2</span>No mesmo Wi-Fi</h3>${toggle('t-lan', !!cfg?.lanEnabled, '')}</div>
+      <p>O celular fala direto com este computador quando os dois estão na mesma rede. A conexão é protegida, e o celular confere que é mesmo este computador antes de mandar qualquer coisa.</p>
+      ${!n ? skel(1) : `<div class="status-line">${icon(!!n.lanIps.length, !!cfg?.lanEnabled)}<b>${n.lanIps.length ? `Endereço: ${n.lanIps.map(esc).join(', ')}` : cfg?.lanEnabled ? 'Sem rede local agora' : 'Desligado'}</b></div>`}
+      <p class="muted small">O sistema pode pedir para o Node.js aceitar conexões: aceite só em redes privadas (casa, trabalho).</p>
+      <details class="adv"><summary>Detalhes</summary>
+        <div class="kv"><span>Impressão digital do certificado</span><b class="mono fp">${esc(n?.fingerprint ? n.fingerprint.match(/.{1,4}/g)!.join(' ') : '—')}</b></div>
+        <div class="row"><label class="field inline"><span>Porta</span><input id="f-lanport" type="number" min="1024" max="65535" value="${cfg?.lanPort ?? 3141}"></label>
+        ${cfg?.lanEnabled ? '<button class="btn ghost sm" id="b-cert">Gerar novo certificado</button>' : ''}</div>
+      </details>
     </section>
     <section class="card mode ${cfg?.customUrls.length ? 'enabled' : ''}">
-      <h3>3 · URL própria</h3>
-      <p>Se você já expõe este computador por um proxy reverso seu (Caddy, Cloudflare Tunnel…) apontando para <code>http://127.0.0.1:${cfg?.relayPort ?? 3140}</code>. Uma por linha, só <code>https://</code>.</p>
+      <h3><span class="num">3</span>Pelo seu próprio endereço</h3>
+      <p>Para quem já publica este computador na internet com um serviço próprio (Caddy, Cloudflare Tunnel…). Um endereço por linha, sempre começando com <code>https://</code>.</p>
       <textarea id="f-custom" rows="3" placeholder="https://dita.seudominio.com">${esc(cfg?.customUrls.join('\n'))}</textarea>
+      <details class="adv"><summary>Detalhes</summary>
+        <p class="muted small">O seu serviço deve apontar para <code>http://127.0.0.1:${cfg?.relayPort ?? 3140}</code>.</p>
+        <label class="field inline"><span>Porta local</span><input id="f-port" type="number" min="1024" max="65535" value="${cfg?.relayPort ?? 3140}"></label>
+      </details>
     </section>
-    <div class="row end sticky-actions"><button class="btn primary" id="b-save-net">Salvar</button></div>`;
+    <div class="row end sticky-actions"><span class="muted small" id="net-dirty">${edits.size ? 'Alterações não salvas' : ''}</span><button class="btn primary" id="b-save-net">Salvar</button></div>`;
   $('[data-go]')?.addEventListener('click', (e) => { e.preventDefault(); go('tailscale'); });
+  $('#main').addEventListener('input', () => { const d = document.getElementById('net-dirty'); if (d) d.textContent = 'Alterações não salvas'; });
   $('#b-cert')?.addEventListener('click', async (e) => {
-    if (await confirmDialog('Gerar novo certificado?', '<p>A impressão digital muda e os celulares que usam a rede local precisam parear de novo.</p>', 'Gerar', true))
-      run(e.currentTarget as HTMLButtonElement, async () => { await call('regenerate_cert'); await loadNetwork(); }, 'Certificado novo');
+    if (await confirmDialog('Gerar novo certificado?', '<p>Os celulares que usam o Wi-Fi para chegar aqui vão precisar parear de novo.</p>', 'Gerar', true))
+      void run(e.currentTarget as HTMLButtonElement, async () => { await call('regenerate_cert'); await loadNetwork(); }, 'Certificado novo');
   });
   $('#b-save-net').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => {
     const num = (id: string) => Number($<HTMLInputElement>(id).value);
@@ -355,14 +563,15 @@ screens.rede = () => {
       customUrls: $<HTMLTextAreaElement>('#f-custom').value.split('\n').map((s) => s.trim()).filter(Boolean),
     });
     state.pair = null;
+    edits.clear();
     await loadNetwork();
-    if (!r.warnings.length) toast(r.restarted ? 'Salvo; relay reiniciado' : 'Salvo');
+    if (!r.warnings.length) toast(r.restarted ? 'Salvo; o Dita reiniciou' : 'Salvo');
   }));
 };
 
 const loadNetwork = async () => {
   state.network = await call<NetworkView>('network');
-  if (state.screen === 'rede' || state.screen === 'tailscale') screens[state.screen]!();
+  if (state.screen === 'rede' || state.screen === 'tailscale') render();
 };
 
 // ---------- Tailscale ----------
@@ -372,25 +581,31 @@ screens.tailscale = () => {
   const ts = n?.tailscale;
   const plan = n?.install;
   const step = (ok: boolean, title: string, body: string, action = '') =>
-    `<div class="step ${ok ? 'done' : ''}">${icon(ok, false)}<div class="grow"><b>${title}</b><small>${body}</small></div>${action}</div>`;
+    `<li class="step ${ok ? 'done' : ''}">${icon(ok, false)}<div class="grow"><b>${title}</b><small>${body}</small></div>${action}</li>`;
+  const on = !!state.overview?.config.tailscaleEnabled;
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Tailscale</h1><p>Uma rede privada entre os seus aparelhos. É o jeito mais simples e seguro de usar o Dita fora de casa.</p></header>
+    <header class="page-head"><h1>Tailscale</h1><p>Uma rede particular entre os seus aparelhos, gratuita para uso pessoal. É o jeito mais simples e seguro de ditar fora de casa.</p></header>
     <section class="card">
-      ${!ts ? '<p>Verificando…</p>' : `
-      ${step(ts.installed, 'Instalada', ts.installed ? esc(ts.cliPath ?? '') : 'A Tailscale não está neste computador.', ts.installed ? '' : '<button class="btn primary sm" id="b-install">Instalar Tailscale</button>')}
-      ${step(ts.loggedIn, 'Conta conectada', ts.loggedIn ? `Tailnet ${esc(ts.tailnet ?? '')}` : 'Entre com a mesma conta do celular.', ts.installed && !ts.loggedIn ? '<button class="btn primary sm" id="b-tslogin">Entrar</button>' : '')}
-      ${step(ts.running, 'Conectada', ts.running ? esc(ts.dnsName ?? '') : esc(ts.error ?? ts.backendState ?? ''), ts.installed && ts.loggedIn && !ts.running ? '<button class="btn ghost sm" id="b-tslogin">Conectar</button>' : '')}
-      ${step(ts.httpsEnabled, 'Certificados HTTPS ligados', ts.httpsEnabled ? 'O <code>tailscale serve</code> pode publicar o relay com HTTPS.' : 'No painel da Tailscale, em DNS, ligue MagicDNS e "HTTPS Certificates".', ts.running && !ts.httpsEnabled ? '<button class="btn ghost sm" id="b-dns">Abrir painel DNS</button>' : '')}
-      ${step(!!state.overview?.config.tailscaleEnabled && !!n?.tailscaleUrl && !n?.serveError, 'Ligada no Dita', state.overview?.config.tailscaleEnabled ? esc(n?.serveError ?? n?.tailscaleUrl ?? '') : 'Ligue "Tailscale HTTPS" na aba Rede.', state.overview?.config.tailscaleEnabled ? '' : '<button class="btn ghost sm" id="b-gonet">Ir para Rede</button>')}
-      `}
+      ${!ts ? skel(5) : `<ol class="steps">
+      ${step(ts.installed, 'Instalada neste computador', ts.installed ? 'Tudo certo.' : 'A Tailscale ainda não está aqui.', ts.installed ? '' : '<button class="btn primary sm" id="b-install">Instalar a Tailscale</button>')}
+      ${step(ts.loggedIn, 'Conta conectada', ts.loggedIn ? `Rede ${esc(ts.tailnet ?? '')}` : 'Entre com a mesma conta do celular.', ts.installed && !ts.loggedIn ? '<button class="btn primary sm" data-tslogin>Entrar</button>' : '')}
+      ${step(ts.running, 'Ligada', ts.running ? `Este computador é ${esc(ts.dnsName ?? '')}` : esc(ts.error ?? 'Desligada'), ts.installed && ts.loggedIn && !ts.running ? '<button class="btn ghost sm" data-tslogin>Ligar</button>' : '')}
+      ${step(ts.httpsEnabled, 'Conexão segura ligada', ts.httpsEnabled ? 'O celular consegue falar com este computador de forma protegida.' : 'No painel da Tailscale, em DNS, ligue MagicDNS e “HTTPS Certificates”.', ts.running && !ts.httpsEnabled ? `<button class="btn ghost sm" id="b-dns">${ico('external')}Abrir o painel</button>` : '')}
+      ${step(on && !!n?.tailscaleUrl && !n?.serveError, 'Usada pelo Dita', on ? esc(n?.serveError ?? 'O celular chega aqui pela Tailscale.') : 'Ligue “Pela Tailscale” na aba Rede.', on ? '' : '<button class="btn ghost sm" id="b-gonet">Ir para Rede</button>')}
+      </ol>`}
     </section>
-    ${plan?.manual && ts && !ts.installed ? `<section class="card"><h3>Instalar no Linux</h3><p>${esc(plan.note)}</p><div class="code-copy"><code>${esc(plan.manual)}</code><button class="btn ghost sm" id="b-copy-inst">Copiar</button></div></section>` : ''}
-    <div class="row"><button class="btn ghost sm" id="b-ts-refresh">Verificar de novo</button></div>`;
+    ${plan?.manual && ts && !ts.installed ? `<section class="card"><h3>Instalar no Linux</h3><p>${esc(plan.note)}</p><div class="code-copy"><code>${esc(plan.manual)}</code><button class="btn ghost sm" id="b-copy-inst">${ico('copy')}Copiar</button></div></section>` : ''}
+    ${ts?.installed ? `<section class="card"><details class="adv flush"><summary>Detalhes</summary><div class="kv">
+      ${ts.cliPath ? `<span>Programa</span><b class="mono">${esc(ts.cliPath)}</b>` : ''}
+      <span>Estado</span><b>${esc(ts.backendState)}</b>
+      ${n?.tailscaleUrl ? `<span>Endereço do Dita</span><b class="mono">${esc(n.tailscaleUrl)}</b>` : ''}
+    </div></details></section>` : ''}
+    <div class="row"><button class="btn ghost sm" id="b-ts-refresh">${ico('refresh')}Verificar de novo</button></div>`;
   $('#b-ts-refresh').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, loadNetwork));
   $('#b-gonet')?.addEventListener('click', () => go('rede'));
   $('#b-dns')?.addEventListener('click', () => void call('open_url', { url: 'https://login.tailscale.com/admin/dns' }));
   $('#b-copy-inst')?.addEventListener('click', () => void copy(plan!.manual!));
-  $$('#b-tslogin').forEach((b) => b.addEventListener('click', () => run(b as HTMLButtonElement, () => call('open_login', { tool: 'tailscale' }), 'Siga o login no navegador ou no terminal')));
+  $$('[data-tslogin]').forEach((b) => b.addEventListener('click', () => run(b as HTMLButtonElement, () => call('open_login', { tool: 'tailscale' }), 'Siga o login no navegador ou no terminal')));
   $('#b-install')?.addEventListener('click', async (e) => {
     if (!plan) return;
     if (plan.manual) {
@@ -399,7 +614,7 @@ screens.tailscale = () => {
     }
     const what = plan.run ? `<p>Vou abrir o terminal com:</p><div class="code-copy"><code>${esc(plan.run)}</code></div>` : `<p>Vou abrir a página oficial: <code>${esc(plan.url)}</code></p>`;
     if (await confirmDialog('Instalar a Tailscale?', `${what}<p class="muted">${esc(plan.note)}</p>`, plan.run ? 'Abrir terminal e instalar' : 'Abrir página'))
-      run(e.currentTarget as HTMLButtonElement, () => call('tailscale_install'), plan.run ? 'Instalação aberta no terminal' : 'Página aberta');
+      void run(e.currentTarget as HTMLButtonElement, () => call('tailscale_install'), plan.run ? 'Instalação aberta no terminal' : 'Página aberta');
   });
 };
 
@@ -410,26 +625,28 @@ let qrTimer = 0;
 screens.parear = () => {
   const p = state.pair;
   const running = !!state.overview?.relay.running;
-  const kindLabel = { tailscale: 'Tailscale', lan: 'Rede local', custom: 'URL própria' };
+  const kindLabel = { tailscale: 'Tailscale', lan: 'Mesmo Wi-Fi', custom: 'Seu endereço' };
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Parear celular</h1><p>No Dita do celular: Configurações › Servidor › <b>Ler QR do computador</b>. Depois confirme aqui o código de 6 dígitos que aparecer nos dois.</p></header>
-    ${p?.server ? `<section class="card note-card"><b>O celular vai usar o ${esc(p.server)}.</b> O QR e o token do celular saem de lá; este app só mostra o QR e a aprovação. <a href="#" data-go="aparelhos">Trocar em Aparelhos</a></section>` : ''}
+    <header class="page-head"><h1>Parear celular</h1><p>No Dita do celular, abra <b>Configurações › Relay de transcrição › Parear com computador</b> e aponte a câmera para o QR. Depois confira se o código de 6 dígitos é o mesmo nos dois.</p></header>
+    ${p?.server ? `<section class="card note-card"><b>O celular vai usar o ${esc(p.server)}.</b> O QR e a chave do celular saem de lá; este app só mostra o QR e a aprovação. <a href="#" data-go="aparelhos">Trocar em Aparelhos</a></section>` : ''}
     <div class="pair-grid">
       <section class="card qr-card">
         ${p ? `<div class="qr">${p.svg}</div>
-          <div class="qr-meta"><span id="qr-left"></span><button class="btn ghost sm" id="b-newqr">Gerar novo QR</button></div>`
-        : `<div class="qr empty"><p>${esc(state.pairError || (running ? 'Gerando…' : 'Inicie o relay para gerar o QR.'))}</p>${running ? '' : '<button class="btn primary" id="b-start2">Iniciar relay</button>'}</div>`}
+          <div class="qr-meta"><span id="qr-left"></span><button class="btn ghost sm" id="b-newqr">${ico('refresh')}Gerar novo QR</button></div>`
+        : running && !state.pairError ? '<div class="qr sk-block" aria-busy="true" aria-label="Gerando o QR"></div>'
+        : `<div class="qr empty"><p>${esc(state.pairError || 'Ligue o Dita para gerar o QR.')}</p>${running ? '' : `<button class="btn primary" id="b-start2">${ico('power')}Ligar</button>`}</div>`}
       </section>
       <section class="card">
         <h3>O que vai no QR</h3>
-        <p class="muted small">Um código de uso único que vale 10 minutos, o nome <b>${esc(p?.name ?? state.overview?.config.deviceName)}</b> e os endereços abaixo. O token do relay não vai no QR: o celular só recebe um token próprio depois que você aprova.</p>
-        <ol class="urls">${(p?.urls ?? []).map((u) => `<li><span class="tag">${kindLabel[u.kind]}</span><code>${esc(u.url)}</code></li>`).join('') || '<li class="muted">Nenhum endereço: ligue um modo na aba Rede.</li>'}</ol>
-        ${p?.fingerprint ? `<p class="small">Certificado da rede local: <code class="fp">${esc(p.fingerprint.match(/.{1,4}/g)!.join(' '))}</code></p>` : ''}
-        ${p ? `<details class="adv"><summary>Texto do QR</summary><div class="code-copy"><code class="wrap">${esc(p.uri)}</code><button class="btn ghost sm" id="b-copy-uri">Copiar</button></div></details>` : ''}
+        <p class="muted small">Um código que vale 10 minutos e só pode ser usado uma vez, o nome <b>${esc(p?.name ?? state.overview?.config.deviceName)}</b> e os endereços abaixo. Nenhuma senha vai no QR: o celular só recebe a chave dele depois que você aprova aqui.</p>
+        <ol class="urls">${(p?.urls ?? []).map((u) => `<li><span class="tag">${kindLabel[u.kind]}</span><code>${esc(u.url)}</code></li>`).join('') || `<li class="muted">${p ? 'Nenhum endereço: ligue um jeito de conectar na aba Rede.' : '—'}</li>`}</ol>
+        ${p ? `<details class="adv"><summary>Detalhes</summary>
+          ${p.fingerprint ? `<p class="small">Impressão digital do certificado (Wi-Fi): <code class="fp">${esc(p.fingerprint.match(/.{1,4}/g)!.join(' '))}</code></p>` : ''}
+          <div class="code-copy"><code class="wrap">${esc(p.uri)}</code><button class="btn ghost sm" id="b-copy-uri">${ico('copy')}Copiar</button></div></details>` : ''}
       </section>
     </div>
     <section class="card">
-      <div class="card-head"><h3>Aparelhos pareados</h3><button class="btn ghost sm" id="b-dev-refresh">Atualizar</button></div>
+      <div class="card-head"><h3>Celulares pareados</h3><button class="btn ghost sm" id="b-dev-refresh">${ico('refresh')}Atualizar</button></div>
       <div id="devices">${devicesHtml()}</div>
     </section>`;
   $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
@@ -451,18 +668,19 @@ screens.parear = () => {
 };
 
 const devicesHtml = () =>
-  state.devices.length
-    ? `<ul class="devices">${state.devices.map((d) => `<li><span class="dev-ico">📱</span><div class="grow"><b>${esc(d.name)}</b><small>Pareado em ${fmtDate(d.createdAt)}${d.lastSeenAt ? ` · visto ${fmtDate(d.lastSeenAt)}` : ''}</small></div><button class="btn ghost sm danger-text" data-revoke="${esc(d.id)}" data-name="${esc(d.name)}">Revogar</button></li>`).join('')}</ul>`
-    : `<p class="muted">${state.overview?.relay.running ? 'Nenhum aparelho pareado ainda.' : 'Inicie o relay para ver os aparelhos.'}</p>`;
+  !state.devicesLoaded && state.overview?.relay.running ? skel(2)
+  : state.devices.length
+    ? `<ul class="devices">${state.devices.map((d) => `<li><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>${esc(d.name)}</b><small>Pareado em ${fmtDate(d.createdAt)}${d.lastSeenAt ? ` · usado ${fmtDate(d.lastSeenAt)}` : ''}</small></div><button class="btn ghost sm danger-text" data-revoke="${esc(d.id)}" data-name="${esc(d.name)}">Desconectar</button></li>`).join('')}</ul>`
+    : `<p class="muted empty-line">${state.overview?.relay.running ? 'Nenhum celular pareado ainda. Leia o QR acima com o Dita do celular.' : 'Ligue o Dita para ver os celulares.'}</p>`;
 
 const bindDevices = () =>
   $$('[data-revoke]').forEach((b) => b.addEventListener('click', async () => {
-    if (await confirmDialog(`Revogar "${b.dataset.name}"?`, '<p>Esse aparelho para de ditar na hora e precisa parear de novo.</p>', 'Revogar', true))
-      run(b as HTMLButtonElement, async () => { await call('revoke_device', { id: b.dataset.revoke }); await loadDevices(); }, 'Aparelho revogado');
+    if (await confirmDialog(`Desconectar “${b.dataset.name}”?`, '<p>Esse celular para de ditar na hora e precisa ler o QR de novo para voltar.</p>', 'Desconectar', true))
+      void run(b as HTMLButtonElement, async () => { await call('revoke_device', { id: b.dataset.revoke }); await loadDevices(); }, 'Celular desconectado');
   }));
 
 const loadDevices = async () => {
-  try { state.devices = await call<Device[]>('devices'); } catch { state.devices = []; }
+  try { state.devices = await call<Device[]>('devices'); state.devicesLoaded = true; } catch { state.devices = []; }
   const el = document.getElementById('devices');
   if (el) { el.innerHTML = devicesHtml(); bindDevices(); }
 };
@@ -475,46 +693,86 @@ const loadPair = async (renew: boolean) => {
     state.pair = null;
     state.pairError = errText(e);
   }
-  if (state.screen === 'parear') screens.parear!();
+  render('parear');
 };
 
 // ---------- pedidos de pareamento (aprovação com código) ----------
+// Um diálogo só, mesmo com dois pedidos ao mesmo tempo (aí com um aviso). Esc ou clicar fora = recusar.
 
-const shownRequests = new Map<string, { close: () => void }>();
+let reqModal: (Modal & { key: string }) | null = null;
+const fmtCode = (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`;
+
+const decide = async (list: PendingRequest[], approveId: string | null, btn?: HTMLButtonElement) => {
+  await run(btn ?? null, async () => {
+    if (approveId) {
+      await call('pair_decide', { requestId: approveId, approve: true });
+      // O segredo do QR é de uso único: os outros pedidos dele caem sozinhos; recusa explícita por garantia.
+      for (const r of list) if (r.requestId !== approveId) await call('pair_decide', { requestId: r.requestId, approve: false }).catch(() => undefined);
+      const r = list.find((x) => x.requestId === approveId);
+      toast(`${r?.device ?? 'Celular'} pareado`);
+      state.pair = null;
+      await loadDevices();
+      if (state.screen === 'parear') void loadPair(false);
+    } else {
+      for (const r of list) await call('pair_decide', { requestId: r.requestId, approve: false }).catch(() => undefined);
+      toast(list.length > 1 ? 'Pedidos recusados' : 'Pedido recusado');
+    }
+    reqModal?.close();
+    reqModal = null;
+  });
+};
+
+const requestsHtml = (list: PendingRequest[]) => {
+  if (list.length === 1) {
+    const r = list[0]!;
+    return `<div class="req">
+      <span class="req-ico">${ico('phone')}</span>
+      <h3 id="req-title">“${esc(r.device)}” quer conectar</h3>
+      <p>Confira se o celular mostra o mesmo código:</p>
+      <div class="code" aria-label="Código ${esc(r.code.split('').join(' '))}">${esc(fmtCode(r.code))}</div>
+      <p class="muted small">Se você não pediu isso agora, recuse.</p>
+      <div class="row center"><button class="btn ghost" data-deny autofocus>Recusar</button><button class="btn primary" data-ok="${esc(r.requestId)}">Aprovar</button></div>
+    </div>`;
+  }
+  return `<div class="req multi">
+    <span class="req-ico warn">${ico('alert')}</span>
+    <h3 id="req-title">${list.length} celulares pediram para conectar</h3>
+    <p class="warn-text">Só um deles deve ser o seu. Aprove apenas o que mostra no celular o mesmo código daqui. Na dúvida, recuse todos e gere um QR novo.</p>
+    <ul class="req-list">${list.map((r) => `<li><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>${esc(r.device)}</b><span class="code sm">${esc(fmtCode(r.code))}</span></div><button class="btn ghost sm" data-ok="${esc(r.requestId)}">Aprovar este</button></li>`).join('')}</ul>
+    <div class="row center"><button class="btn primary" data-deny autofocus>Recusar todos</button></div>
+  </div>`;
+};
 
 const showRequests = (list: PendingRequest[]) => {
-  const ids = new Set(list.map((r) => r.requestId));
-  for (const [id, m] of shownRequests) if (!ids.has(id)) { m.close(); shownRequests.delete(id); }
-  for (const r of list) {
-    if (shownRequests.has(r.requestId)) continue;
-    const code = `${r.code.slice(0, 3)} ${r.code.slice(3)}`;
-    const m = modal(`
-      <div class="req">
-        <span class="req-ico">📱</span>
-        <h3>“${esc(r.device)}” quer conectar</h3>
-        <p>Confira se o celular mostra o mesmo código:</p>
-        <div class="code">${esc(code)}</div>
-        <p class="muted small">Se você não pediu isso agora, recuse.</p>
-        <div class="row center"><button class="btn ghost" data-a="deny">Recusar</button><button class="btn primary" data-a="ok">Aprovar</button></div>
-      </div>`, { id: r.requestId, onClose: () => shownRequests.delete(r.requestId) });
-    shownRequests.set(r.requestId, m);
-    $$('button[data-a]', m.el).forEach((b) => b.addEventListener('click', () => run(b as HTMLButtonElement, async () => {
-      const approve = b.dataset.a === 'ok';
-      await call('pair_decide', { requestId: r.requestId, approve });
-      m.close();
-      if (approve) {
-        toast(`${r.device} pareado`);
-        state.pair = null;
-        await loadDevices();
-        if (state.screen === 'parear') void loadPair(false);
-      } else toast('Pedido recusado');
-    })));
+  const key = list.map((r) => r.requestId).sort().join(',');
+  if (!list.length) { reqModal?.close(); reqModal = null; return; }
+  if (reqModal?.key === key) return;
+  const bind = (m: Modal) => {
+    $$<HTMLButtonElement>('[data-ok]', m.box).forEach((b) => b.addEventListener('click', () => void decide(list, b.dataset.ok!, b)));
+    $<HTMLButtonElement>('[data-deny]', m.box).addEventListener('click', (e) => void decide(list, null, e.currentTarget as HTMLButtonElement));
+  };
+  if (reqModal) {
+    // Chegou outro pedido com o diálogo aberto: troca o conteúdo (vira a versão com aviso), sem abrir outro.
+    reqModal.box.innerHTML = requestsHtml(list);
+    reqModal.key = key;
+    bind(reqModal);
+    $<HTMLElement>('[autofocus]', reqModal.box).focus();
+    return;
   }
+  const m = modal(requestsHtml(list), {
+    cls: 'req-modal',
+    label: 'Pedido de pareamento',
+    onCancel: () => void decide(list, null),
+    onClose: () => { if (reqModal?.el === m.el) reqModal = null; },
+  });
+  m.el.setAttribute('aria-labelledby', 'req-title');
+  reqModal = { ...m, key };
+  bind(m);
 };
 
 const pollRequests = async () => {
   if (!state.overview?.relay.running && !state.pair?.server) return showRequests([]);
-  try { showRequests(await call<PendingRequest[]>('pair_requests')); } catch { /* relay reiniciando */ }
+  try { showRequests(await call<PendingRequest[]>('pair_requests')); } catch { /* reiniciando */ }
 };
 
 // ---------- Aparelhos da tailnet ----------
@@ -555,16 +813,9 @@ const fleetState = {
   open: new Set<string>(),
 };
 
-const ICONS: Record<string, string> = {
-  laptop: '<path d="M5 6.5A1.5 1.5 0 0 1 6.5 5h11A1.5 1.5 0 0 1 19 6.5V15H5z"/><path d="M2.5 18h19"/>',
-  server: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>',
-  desktop: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/>',
-  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
-  other: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>',
-};
 const nodeIcon = (n: FleetNode) => {
   const k = n.kind === 'mobile' ? 'phone' : n.os === 'macos' ? 'laptop' : n.os === 'linux' ? 'server' : n.os === 'windows' ? 'desktop' : 'other';
-  return `<span class="os-tile os-${esc(n.os || 'other')}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg></span>`;
+  return `<span class="os-tile os-${esc(n.os || 'other')}">${ico(k)}</span>`;
 };
 
 const timeAgo = (iso?: string) => {
@@ -583,51 +834,51 @@ const pillClass: Record<DitaState, string> = {
 };
 
 const transportLabel = (n: FleetNode) =>
-  n.effectiveTransport === 'tailscaleSsh' ? 'Tailscale SSH' : n.effectiveTransport === 'ssh' ? 'ssh comum' : '';
+  n.effectiveTransport === 'tailscaleSsh' ? 'Tailscale SSH' : n.effectiveTransport === 'ssh' ? 'ssh' : '';
 
 const installed = (n: FleetNode) => n.dita.state === 'installed' || n.dita.state === 'outdated';
 
 const primaryAction = (n: FleetNode) => {
   if (n.isSelf) return '';
   switch (n.dita.state) {
-    case 'notInstalled': return `<button class="btn primary sm" data-act="install">Instalar</button>`;
+    case 'notInstalled': return n.online ? `<button class="btn primary sm" data-act="install">Instalar</button>` : '';
     case 'outdated': return `<button class="btn primary sm" data-act="update">Atualizar</button>`;
-    case 'installed': return n.dita.running === false ? `<button class="btn ghost sm" data-act="restart">Reiniciar</button>` : '';
+    case 'installed': return n.dita.running === false ? `<button class="btn ghost sm" data-act="restart">Religar</button>` : '';
     case 'mobile': return `<button class="btn ghost sm" data-act="app">Baixar o app</button>`;
     default: return '';
   }
 };
 
-const layoutLabel = (l?: string) => (l === 'dita-server' ? 'Dita Server' : l === 'voice-relay' ? 'voice-relay (instalação antiga, adotada)' : l === 'none' ? 'nenhuma' : '—');
+const layoutLabel = (l?: string) => (l === 'dita-server' ? 'Dita Server' : l === 'voice-relay' ? 'instalação antiga (voice-relay), adotada' : l === 'none' ? 'nenhuma' : '—');
 
 const nodeDetail = (n: FleetNode, v: FleetView) => {
   const i = n.inspect;
   const kv = (k: string, val: string) => (val ? `<span>${k}</span><b>${val}</b>` : '');
   const ts = `<div class="kv">
-    ${kv('IPs da Tailscale', `<span class="mono">${n.ips.map(esc).join(' · ')}</span>`)}
+    ${kv('Endereços na Tailscale', `<span class="mono">${n.ips.map(esc).join(' · ')}</span>`)}
     ${kv('Dono', esc(n.owner ?? ''))}
-    ${kv('Tags', n.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join(' '))}
-    ${n.kind === 'computer' && !n.isSelf ? kv('Acesso', n.tailscaleSsh ? 'Tailscale SSH disponível' : 'Sem Tailscale SSH: usa o ssh com as suas chaves') : ''}
+    ${kv('Etiquetas', n.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join(' '))}
+    ${n.kind === 'computer' && !n.isSelf ? kv('Acesso', n.tailscaleSsh ? 'Pela Tailscale (sem senha)' : 'Pelo ssh, com as suas chaves') : ''}
     ${!n.online ? kv('Visto por último', esc(n.lastSeen ? `${fmtDate(n.lastSeen)} (${timeAgo(n.lastSeen)})` : 'não informado')) : ''}
   </div>`;
   if (n.isSelf) {
-    return `${ts}<p class="muted small">Este computador roda o relay pelo próprio app (abas Início e Rede).</p>
-      <div class="row">${n.isServer ? '<span class="pill accent">É o servidor do celular</span>' : '<button class="btn ghost sm" data-act="local">Usar este computador como servidor do celular</button>'}
+    return `${ts}<p class="muted small">Este computador roda o Dita pelo próprio app (abas Início e Rede).</p>
+      <div class="row">${n.isServer ? `<span class="pill accent">Atende o celular</span>` : '<button class="btn ghost sm" data-act="local">Usar este computador para o celular</button>'}
       <button class="btn ghost sm" data-go="inicio">Abrir Início</button></div>`;
   }
   if (n.kind === 'mobile') {
-    return `${ts}<p class="muted small">${n.os === 'ios' ? 'O teclado Dita é para Android. Num iPhone dá para abrir o link e ver as opções.' : 'Celulares não rodam o Dita Server: instale o teclado e pareie pela aba Parear celular.'}</p>
+    return `${ts}<p class="muted small">${n.os === 'ios' ? 'O teclado Dita é para Android. Num iPhone dá para abrir o link e ver as opções.' : 'No celular, instale o teclado e pareie pela aba Parear celular.'}</p>
       <div class="row"><button class="btn ghost sm" data-act="app">Mostrar QR do app Android</button><button class="btn ghost sm" data-go="parear">Parear celular</button></div>`;
   }
   if (n.kind !== 'computer') return ts;
   const dita = `<div class="kv">
-    ${kv('Endereço', n.url ? `<span class="mono">${esc(n.url)}</span>` : n.otherService ? 'outro serviço responde na porta' : installed(n) ? 'não publicado na tailnet' : '')}
+    ${kv('Endereço', n.url ? `<span class="mono">${esc(n.url)}</span>` : n.otherService ? 'outro programa responde nessa porta' : installed(n) ? 'o celular ainda não alcança' : '')}
     ${kv('Instalação', i ? layoutLabel(i.layout) : '')}
-    ${kv('Versão', n.dita.version ? `v${esc(n.dita.version)}${v.latest && n.dita.state === 'outdated' ? ` → v${esc(v.latest)} disponível` : ''}` : '')}
-    ${kv('Serviço', i && i.layout !== 'none' ? esc(i.service === 'active' ? 'rodando' : i.service === 'missing' ? 'não registrado' : i.service) : '')}
+    ${kv('Versão', n.dita.version ? `${esc(n.dita.version)}${v.latest && n.dita.state === 'outdated' ? ` → ${esc(v.latest)} disponível` : ''}` : '')}
+    ${kv('Situação', i && i.layout !== 'none' ? esc(i.service === 'active' ? 'ligado' : i.service === 'missing' ? 'não registrado' : i.service) : '')}
     ${kv('Node.js', i ? (i.nodeOk ? `${esc(i.node)} <span class="muted">${esc(i.nodePath)}</span>` : i.node ? `${esc(i.node)} (antigo)` : 'não encontrado') : '')}
     ${kv('Sistema', i ? esc(`${i.os} ${i.arch}${i.powershell ? ` · PowerShell ${i.powershell}` : ''}`) : '')}
-    ${kv('Linger', i && i.linger && !['n/a', 'unknown', ''].includes(i.linger) ? (i.linger === 'yes' ? 'ligado' : 'desligado (para quando a sessão fecha)') : '')}
+    ${kv('Sem ninguém conectado', i && i.linger && !['n/a', 'unknown', ''].includes(i.linger) ? (i.linger === 'yes' ? 'continua ligado' : 'desliga quando o usuário sai') : '')}
     ${kv('Verificado', i?.checkedAt ? esc(fmtDate(new Date(i.checkedAt * 1000).toISOString())) : '')}
   </div>`;
   const btn = (act: string, label: string, cls = 'ghost') => `<button class="btn ${cls} sm" data-act="${act}">${label}</button>`;
@@ -635,43 +886,44 @@ const nodeDetail = (n: FleetNode, v: FleetView) => {
   const acts = [
     on ? btn('inspect', i ? 'Verificar de novo' : 'Verificar') : '',
     on && !installed(n) ? btn('install', 'Instalar', 'primary') : '',
-    on && installed(n) ? btn('update', n.dita.state === 'outdated' ? `Atualizar para v${esc(v.latest ?? '')}` : 'Reinstalar código', n.dita.state === 'outdated' ? 'primary' : 'ghost') : '',
-    on && installed(n) ? btn('restart', 'Reiniciar') : '',
-    on && installed(n) ? btn('logs', 'Ver logs') : '',
-    on && installed(n) && !n.url ? btn('serve', 'Publicar na tailnet') : '',
-    on && installed(n) && n.os === 'linux' && i?.linger === 'no' ? btn('linger', 'Manter rodando sem login') : '',
+    on && installed(n) ? btn('update', n.dita.state === 'outdated' ? `Atualizar para ${esc(v.latest ?? '')}` : 'Reinstalar', n.dita.state === 'outdated' ? 'primary' : 'ghost') : '',
+    on && installed(n) ? btn('restart', 'Religar') : '',
+    on && installed(n) ? btn('logs', 'Ver registro') : '',
+    on && installed(n) && !n.url ? btn('serve', 'Deixar o celular alcançar') : '',
+    on && installed(n) && n.os === 'linux' && i?.linger === 'no' ? btn('linger', 'Deixar sempre ligado') : '',
     on && i && !i.nodeOk ? btn('installNode', 'Instalar Node.js') : '',
-    on && installed(n) && n.url && !n.isServer ? btn('useAsServer', 'Usar como servidor do celular') : '',
+    on && installed(n) && n.url && !n.isServer ? btn('useAsServer', 'Usar para o celular') : '',
     on && installed(n) ? btn('uninstall', 'Desinstalar', 'ghost danger-text') : '',
   ].filter(Boolean).join('');
+  const k = (n.dnsName || n.id).replace(/[^a-zA-Z0-9-]/g, '-');
   return `${ts}${dita}
-    <div class="node-acts">${acts || '<span class="muted small">Offline: as ações voltam quando ele conectar.</span>'}</div>
-    <details class="adv"><summary>Acesso por SSH</summary>
+    <div class="node-acts">${acts || '<span class="muted small">Desligado: as ações voltam quando ele conectar.</span>'}</div>
+    <details class="adv"><summary>Como o app entra nesse computador</summary>
       <div class="grid3">
-        <label class="field"><span>Usuário lá</span><input data-pref="user" value="${esc(n.user)}" placeholder="${esc(v.localUser || 'usuário')}" autocomplete="off" spellcheck="false"></label>
-        <label class="field"><span>Como entrar</span><select data-pref="transport">
-          <option value="auto" ${n.transport === 'auto' ? 'selected' : ''}>Automático (${n.tailscaleSsh ? 'Tailscale SSH' : 'ssh'})</option>
-          <option value="tailscale" ${n.transport === 'tailscale' ? 'selected' : ''}>Tailscale SSH</option>
+        <label class="field"><span>Usuário lá</span><input id="pref-user-${k}" data-pref="user" value="${esc(n.user)}" placeholder="${esc(v.localUser || 'usuário')}" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Como entrar</span><select id="pref-transport-${k}" data-pref="transport">
+          <option value="auto" ${n.transport === 'auto' ? 'selected' : ''}>Automático (${n.tailscaleSsh ? 'pela Tailscale' : 'ssh'})</option>
+          <option value="tailscale" ${n.transport === 'tailscale' ? 'selected' : ''}>Pela Tailscale (Tailscale SSH)</option>
           <option value="ssh" ${n.transport === 'ssh' ? 'selected' : ''}>ssh com as minhas chaves</option></select></label>
-        <label class="field"><span>Porta HTTPS na tailnet</span><input data-pref="httpsPort" type="number" min="1024" max="65535" value="${n.httpsPort}"></label>
+        <label class="field"><span>Porta na Tailscale</span><input id="pref-https-${k}" data-pref="httpsPort" type="number" min="1024" max="65535" value="${n.httpsPort}"></label>
       </div>
-      <div class="row"><button class="btn ghost sm" data-act="prefs">Salvar</button><span class="muted small">O app nunca usa senha: com ssh comum, a sua chave precisa estar autorizada lá (ssh-copy-id).</span></div>
+      <div class="row"><button class="btn ghost sm" data-act="prefs">Salvar</button><span class="muted small">O app nunca usa senha. Com ssh, a sua chave precisa estar autorizada lá (ssh-copy-id).</span></div>
     </details>`;
 };
 
 const nodeRow = (n: FleetNode, v: FleetView) => {
   const open = fleetState.open.has(n.dnsName || n.id);
   const sub = [n.osLabel, n.ips[0], n.owner, transportLabel(n)].filter(Boolean).map((x) => esc(x)).join(' · ');
-  const label = n.dita.state === 'offline' && n.lastSeen ? `Offline · ${timeAgo(n.lastSeen)}` : n.dita.label;
+  const label = n.dita.state === 'offline' && n.lastSeen ? `Desligado · ${timeAgo(n.lastSeen)}` : n.dita.state === 'offline' ? 'Desligado' : n.dita.label;
   return `<li class="node ${open ? 'open' : ''} ${n.online ? '' : 'is-off'}" data-key="${esc(n.dnsName || n.id)}">
     <div class="node-row">
       <button class="node-hit" data-toggle aria-expanded="${open}">
         ${nodeIcon(n)}
-        <span class="node-id"><span class="node-name"><b>${esc(n.name)}</b>${n.isServer ? '<span class="tag star">★ servidor do celular</span>' : ''}</span><small>${sub}</small></span>
+        <span class="node-id"><span class="node-name"><b>${esc(n.name)}</b>${n.isServer ? `<span class="tag star">${ico('star')}atende o celular</span>` : ''}</span><small>${sub}</small></span>
       </button>
       <span class="pill ${pillClass[n.dita.state]}">${n.dita.running === false && installed(n) ? `${esc(label)} · parado` : esc(label)}</span>
       <span class="node-quick">${primaryAction(n)}</span>
-      <button class="chev" data-toggle aria-label="Detalhes">›</button>
+      <button class="chev" data-toggle aria-label="${open ? 'Fechar' : 'Abrir'} detalhes de ${esc(n.name)}" aria-expanded="${open}">${ico('chevron')}</button>
     </div>
     ${open ? `<div class="node-detail">${nodeDetail(n, v)}</div>` : ''}
   </li>`;
@@ -684,31 +936,30 @@ screens.aparelhos = () => {
   const withDita = nodes.filter((n) => installed(n) || n.isSelf).length;
   const server = nodes.find((n) => n.isServer);
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Aparelhos</h1><p>Todos os aparelhos da sua tailnet. Instale o Dita Server nos outros computadores por SSH e escolha qual deles atende o celular.</p></header>
+    <header class="page-head"><h1>Aparelhos</h1><p>Todos os aparelhos da sua rede Tailscale. Instale o Dita nos seus outros computadores e escolha qual deles atende o celular.</p></header>
     <section class="card fleet-sum">
       <div class="sum-items">
-        <div><b>${nodes.length || '—'}</b><span>aparelhos</span></div>
-        <div><b>${v ? online : '—'}</b><span>online</span></div>
+        <div><b>${v ? nodes.length : '—'}</b><span>aparelhos</span></div>
+        <div><b>${v ? online : '—'}</b><span>ligados</span></div>
         <div><b>${v ? withDita : '—'}</b><span>com Dita</span></div>
-        <div class="grow"><b class="srv">${server ? esc(server.name) : '—'}</b><span>servidor do celular${v?.tailnet ? ` · tailnet ${esc(v.tailnet)}` : ''}</span></div>
+        <div class="grow"><b class="srv">${server ? esc(server.name) : '—'}</b><span>atende o celular</span></div>
       </div>
-      <button class="btn ghost sm" id="b-fleet-refresh" ${fleetState.loading ? 'disabled' : ''}>${fleetState.loading ? 'Procurando…' : 'Atualizar'}</button>
+      <button class="btn ghost sm" id="b-fleet-refresh" ${fleetState.loading ? 'disabled' : ''}>${ico('refresh', fleetState.loading ? 'spin' : '')}${fleetState.loading ? 'Procurando…' : 'Atualizar'}</button>
     </section>
-    ${fleetState.error ? `<section class="card warn-card"><b>Não deu para ler a tailnet</b><p>${esc(fleetState.error)}</p><a href="#" data-go="tailscale">Abrir aba Tailscale</a></section>` : ''}
+    ${fleetState.error ? `<section class="card warn-card"><b>Não deu para ver a rede Tailscale</b><p>${esc(fleetState.error)}</p><a href="#" data-go="tailscale">Abrir aba Tailscale</a></section>` : ''}
     ${v ? `<ul class="fleet">${nodes.map((n) => nodeRow(n, v)).join('')}</ul>`
-      : !fleetState.error ? `<ul class="fleet">${[0, 1, 2, 3].map(() => '<li class="node skel"><div class="node-row"><span class="os-tile"></span><span class="sk"></span></div></li>').join('')}</ul>` : ''}
+      : !fleetState.error ? `<ul class="fleet">${[0, 1, 2, 3].map((i) => `<li class="node skel-node"><div class="node-row"><span class="os-tile sk"></span><span class="grow"><span class="sk" style="width:${44 - i * 5}%"></span><span class="sk sm" style="width:${30 + i * 6}%"></span></span></div></li>`).join('')}</ul>` : ''}
     <section class="card">
       <details class="adv flush"><summary>Avançado</summary>
-        <label class="field"><span>Página de download do app Android (aparece em QR para os celulares da tailnet)</span>
+        <label class="field"><span>Página para baixar o app Android (vira QR para os celulares da lista)</span>
           <input id="f-apk" value="${esc(v?.androidUrl ?? '')}" placeholder="https://…/dita.apk" spellcheck="false"></label>
         <div class="row"><button class="btn ghost sm" id="b-apk">Salvar</button></div>
         <h3 class="mt">Como funciona e o que o app nunca faz</h3>
         <ul class="safety">
-          <li>A lista vem do <code>tailscale status --json</code>; o app testa <code>https://&lt;aparelho&gt;:8460/healthz</code> sem token, com tempo curto.</li>
-          <li>Instalar, atualizar e o resto rodam por <b>Tailscale SSH</b> quando o aparelho tem, ou pelo <b>ssh</b> com as suas chaves (sem senha). Antes de qualquer coisa aparece o plano com os comandos exatos.</li>
-          <li>O Dita Server fica nas pastas dele (<code>~/.local/share/dita-server</code>, <code>%LOCALAPPDATA%\\dita-server</code>), escuta só em <code>127.0.0.1</code> e roda como serviço do usuário. O token é gerado lá e nunca passa por aqui.</li>
-          <li>Nunca usa sudo nem instala pacotes sem mostrar o comando e pedir confirmação. Não mexe em outros serviços, contêineres ou arquivos; uma instalação antiga (<code>voice-relay</code>) é adotada e a configuração dela fica.</li>
-          <li>O <code>tailscale serve</code> de outro aparelho só muda quando você marca "Publicar na tailnet".</li>
+          <li>A lista vem da Tailscale deste computador. Para saber se um aparelho tem Dita, o app só pergunta “você está aí?” para ele, sem chave nenhuma.</li>
+          <li>Instalar, atualizar e o resto entram no outro computador pela <b>Tailscale</b> (quando ele permite) ou pelo <b>ssh</b> com as suas chaves, nunca com senha. Antes de qualquer coisa aparece o plano, com os comandos exatos em “Ver comandos”.</li>
+          <li>O Dita fica numa pasta só dele, atende só o próprio computador até você deixar o celular alcançá-lo, e a chave de acesso é criada lá.</li>
+          <li>Nunca usa senha de administrador nem instala outros programas sem mostrar o comando e pedir confirmação. Não mexe em outros serviços ou arquivos.</li>
         </ul>
       </details>
     </section>`;
@@ -720,6 +971,7 @@ const bindFleet = () => {
   $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
   $('#b-apk')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => {
     await call('fleet_settings', { androidUrl: $<HTMLInputElement>('#f-apk').value });
+    edits.delete('f-apk');
     await loadFleet();
   }, 'Salvo'));
   $$('.node').forEach((li) => {
@@ -728,7 +980,8 @@ const bindFleet = () => {
     if (!n) return;
     $$('[data-toggle]', li).forEach((b) => b.addEventListener('click', () => {
       if (fleetState.open.has(key)) fleetState.open.delete(key); else fleetState.open.add(key);
-      screens.aparelhos!();
+      render('aparelhos');
+      document.querySelector<HTMLElement>(`.node[data-key="${CSS.escape(key)}"] .chev`)?.focus({ preventScroll: true });
     }));
     $$('[data-act]', li).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); void nodeAction(n, b.dataset.act!, b as HTMLButtonElement, li); }));
   });
@@ -738,9 +991,10 @@ const nodeAction = async (n: FleetNode, act: string, btn: HTMLButtonElement, li:
   if (act === 'app') return showAndroidQr();
   if (act === 'local') return run(btn, async () => { await call('fleet_use_local'); state.pair = null; await loadFleet(); }, 'O celular volta a usar este computador');
   if (act === 'prefs') {
-    const val = (k: string) => $<HTMLInputElement>(`[data-pref="${k}"]`, li).value;
+    const field = (k: string) => $<HTMLInputElement>(`[data-pref="${k}"]`, li);
     return run(btn, async () => {
-      await call('fleet_prefs', { input: { dns: n.dnsName, user: val('user'), transport: val('transport'), httpsPort: Number(val('httpsPort')) || 0 } });
+      await call('fleet_prefs', { input: { dns: n.dnsName, user: field('user').value, transport: field('transport').value, httpsPort: Number(field('httpsPort').value) || 0 } });
+      for (const k of ['user', 'transport', 'httpsPort']) edits.delete(field(k).id);
       await loadFleet();
     }, 'Salvo');
   }
@@ -757,28 +1011,31 @@ const showAndroidQr = async () => {
   try {
     const svg = await call<string>('fleet_android_qr', { url });
     const m = modal(`<div class="req"><h3>App Dita para Android</h3><p class="muted">Aponte a câmera do celular para baixar.</p>
-      <div class="qr small-qr">${svg}</div><div class="code-copy"><code>${esc(url)}</code><button class="btn ghost sm" data-a="copy">Copiar</button></div>
-      <div class="row center"><button class="btn primary" data-a="x">Fechar</button></div></div>`);
-    $('[data-a="copy"]', m.el).addEventListener('click', () => void copy(url));
-    $('[data-a="x"]', m.el).addEventListener('click', () => m.close());
+      <div class="qr small-qr">${svg}</div><div class="code-copy"><code>${esc(url)}</code><button class="btn ghost sm" data-a="copy">${ico('copy')}Copiar</button></div>
+      <div class="row center"><button class="btn primary" data-a="x" autofocus>Fechar</button></div></div>`, { label: 'App Dita para Android' });
+    $('[data-a="copy"]', m.box).addEventListener('click', () => void copy(url));
+    $('[data-a="x"]', m.box).addEventListener('click', () => m.close());
   } catch (e) { toast(errText(e), 'err'); }
 };
 
 const planBody = (p: Plan, n: FleetNode) => {
   const a = p.action;
   const opts = a.kind === 'install' ? `<div class="plan-opts">
-      ${toggle('o-serve', a.serve, 'Publicar na tailnet', `Roda <code>tailscale serve --bg --https=${n.httpsPort}</code> lá. Muda o tailscale serve desse computador.`)}
-      ${n.os === 'linux' ? toggle('o-linger', a.linger, 'Manter rodando sem login', 'loginctl enable-linger, sem sudo; se precisar de sudo, o app mostra o comando.') : ''}
+      ${toggle('o-serve', a.serve, 'Deixar o celular alcançar esse computador', 'Pela Tailscale. Muda o que esse computador mostra na Tailscale (só esta porta).')}
+      ${n.os === 'linux' ? toggle('o-linger', a.linger, 'Deixar sempre ligado', 'Continua ligado mesmo sem ninguém conectado nele. Se precisar de administrador, o app mostra o comando.') : ''}
     </div>` : '';
-  return `<div class="plan-head">${nodeIcon(n)}<div class="grow"><h3>${esc(p.title)}</h3><p class="muted">${esc(p.intro)}</p></div></div>
-    <div class="plan-via"><span class="pill soft">via ${esc(p.transport)}</span><span class="mono small">${esc(p.host)}</span></div>
+  // Primeiro o que vai acontecer, em português; os comandos exatos ficam em "Ver comandos" (antes de confirmar).
+  return `<div class="plan-head">${nodeIcon(n)}<div class="grow"><h3 id="plan-title">${esc(p.title)}</h3><p class="muted">${esc(p.intro)}</p></div></div>
     ${opts}
-    <ol class="plan-steps">${p.steps.map((s, i) => `<li data-i="${i}"><div class="ps-head"><span class="ps-n">${i + 1}</span><b>${esc(s.label)}</b><span class="ps-st"></span></div>
-      <pre class="cmd">${esc(s.command)}</pre>${s.detail ? `<details class="ps-detail"><summary>PowerShell que vai no -EncodedCommand</summary><pre class="cmd">${esc(s.detail)}</pre></details>` : ''}</li>`).join('')}</ol>
+    <ol class="plan-steps">${p.steps.map((s, i) => `<li data-i="${i}"><span class="ps-n">${i + 1}</span><b>${esc(s.label)}</b><span class="ps-st" aria-hidden="true"></span></li>`).join('')}</ol>
     ${p.notes.length ? `<ul class="plan-notes">${p.notes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-    <div class="plan-log" hidden><div class="log-head"><b>Progresso</b><span class="muted small">segredos aparecem como ••••</span></div><pre></pre></div>
+    <details class="adv plan-cmds"><summary>${ico('terminal')}Ver comandos</summary>
+      <p class="muted small">Entra em <span class="mono">${esc(p.host)}</span> via ${esc(p.transport)}. O app roda exatamente isto, nesta ordem:</p>
+      <ol class="cmd-list">${p.steps.map((s) => `<li><pre class="cmd">${esc(s.command)}</pre>${s.detail ? `<details class="ps-detail"><summary>PowerShell que vai no -EncodedCommand</summary><pre class="cmd">${esc(s.detail)}</pre></details>` : ''}</li>`).join('')}</ol>
+    </details>
+    <div class="plan-log" hidden><div class="log-head"><b>Progresso</b><span class="muted small">chaves e senhas aparecem como ••••</span></div><pre></pre></div>
     <div class="plan-result" hidden></div>
-    <div class="row end plan-btns"><button class="btn ghost" data-a="cancel">Cancelar</button><button class="btn ${p.danger ? 'danger' : 'primary'}" data-a="run">${esc(p.okLabel)}</button></div>`;
+    <div class="row end plan-btns"><button class="btn ghost" data-a="cancel" autofocus>Cancelar</button><button class="btn ${p.danger ? 'danger' : 'primary'}" data-a="run">${esc(p.okLabel)}</button></div>`;
 };
 
 const openPlan = async (n: FleetNode, action: FleetAction, btn?: HTMLButtonElement) => {
@@ -794,17 +1051,18 @@ const openPlan = async (n: FleetNode, action: FleetAction, btn?: HTMLButtonEleme
   }
   let running = false;
   let finished = false;
-  const m = modal('', { cls: 'wide', sticky: true, onClose: () => { if (finished) void loadFleet(); } });
-  const box = $('.modal', m.el);
+  const m = modal('', { cls: 'wide', canClose: () => !running, onClose: () => { if (finished) void loadFleet(); }, label: plan.title });
+  const box = m.box;
   const render = () => {
     box.innerHTML = planBody(plan, n);
     $('[data-a="cancel"]', box).addEventListener('click', () => { if (!running) m.close(); });
     $('[data-a="run"]', box).addEventListener('click', () => void start());
     $$('pre.cmd', box).forEach((pre) => { pre.title = 'Clique para ver o comando inteiro'; pre.addEventListener('click', () => pre.classList.add('full')); });
     for (const id of ['o-serve', 'o-linger']) {
-      document.getElementById(id)?.addEventListener('change', async () => {
-        const next: FleetAction = { kind: 'install', serve: !!$<HTMLInputElement>('#o-serve', box).checked, linger: !!document.querySelector<HTMLInputElement>('#o-linger')?.checked };
-        try { plan = await call<Plan>('fleet_plan', { dns: n.dnsName, action: next }); render(); } catch (e) { toast(errText(e), 'err'); }
+      box.querySelector<HTMLInputElement>(`#${id}`)?.addEventListener('change', async () => {
+        const next: FleetAction = { kind: 'install', serve: !!box.querySelector<HTMLInputElement>('#o-serve')?.checked, linger: !!box.querySelector<HTMLInputElement>('#o-linger')?.checked };
+        const open = box.querySelector<HTMLDetailsElement>('.plan-cmds')?.open;
+        try { plan = await call<Plan>('fleet_plan', { dns: n.dnsName, action: next }); render(); if (open) box.querySelector<HTMLDetailsElement>('.plan-cmds')!.open = true; box.querySelector<HTMLElement>(`#${id}`)?.focus(); } catch (e) { toast(errText(e), 'err'); }
       });
     }
   };
@@ -816,6 +1074,7 @@ const openPlan = async (n: FleetNode, action: FleetAction, btn?: HTMLButtonEleme
     const runBtn = $<HTMLButtonElement>('[data-a="run"]', box);
     const cancel = $<HTMLButtonElement>('[data-a="cancel"]', box);
     runBtn.disabled = true;
+    runBtn.classList.add('busy');
     runBtn.textContent = 'Rodando…';
     cancel.disabled = true;
     const logBox = $('.plan-log', box);
@@ -842,15 +1101,16 @@ const openPlan = async (n: FleetNode, action: FleetAction, btn?: HTMLButtonEleme
     res.className = `plan-result ${out.ok ? 'ok' : 'fail'}`;
     const nodeMissing = !out.ok && out.inspect && !out.inspect.nodeOk;
     res.innerHTML = `${icon(out.ok, true)}<div class="grow"><b>${esc(out.message)}</b>
-      ${out.manual ? `<div class="code-copy"><code>${esc(out.manual)}</code><button class="btn ghost sm" data-a="copy">Copiar</button></div>` : ''}</div>`;
+      ${out.manual ? `<div class="code-copy"><code>${esc(out.manual)}</code><button class="btn ghost sm" data-a="copy">${ico('copy')}Copiar</button></div>` : ''}</div>`;
     $('[data-a="copy"]', res)?.addEventListener('click', () => void copy(out.manual!));
-    res.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    res.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
     cancel.hidden = true;
-    runBtn.disabled = false;
-    runBtn.className = 'btn primary';
-    runBtn.textContent = 'Fechar';
-    runBtn.replaceWith(runBtn.cloneNode(true));
-    $('[data-a="run"]', box).addEventListener('click', () => m.close());
+    const close = document.createElement('button');
+    close.className = 'btn primary';
+    close.textContent = 'Fechar';
+    close.addEventListener('click', () => m.close());
+    runBtn.replaceWith(close);
+    close.focus();
     if (nodeMissing) {
       const b = document.createElement('button');
       b.className = 'btn ghost';
@@ -860,11 +1120,12 @@ const openPlan = async (n: FleetNode, action: FleetAction, btn?: HTMLButtonEleme
     }
   };
   render();
+  m.el.setAttribute('aria-labelledby', 'plan-title');
 };
 
 const loadFleet = async () => {
   fleetState.loading = true;
-  if (state.screen === 'aparelhos') screens.aparelhos!();
+  render('aparelhos');
   try {
     fleetState.view = await call<FleetView>('fleet_list');
     fleetState.error = '';
@@ -873,7 +1134,7 @@ const loadFleet = async () => {
   } finally {
     fleetState.loading = false;
   }
-  if (state.screen === 'aparelhos') screens.aparelhos!();
+  render('aparelhos');
 };
 
 // ---------- Teclado (perfil sincronizado) ----------
@@ -897,9 +1158,13 @@ const sameTheme = (a: Theme, b: Theme) => a.mode === b.mode && a.accent.toUpperC
 
 screens.teclado = () => {
   const p = draft();
-  const sel = (id: string, v: string | undefined, opts: [string, string][]) => `<select id="${id}">${opts.map(([k, l]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const sel = (id: string, v: string | undefined, opts: [string, string][]) => `<select id="${id}">${opts.map(([k, l]) => `<option value="${esc(k)}" ${v === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   const enabled = p.enabledProviders ?? ['chatgpt', 'claude', 'local'];
+  const font = p.keyFont ?? 'system';
+  const fonts: [string, string][] = KEY_FONTS.map((f) => [f.id, f.name]);
+  if (!KEY_FONTS.some((f) => f.id === font)) fonts.push([font, 'Fonte instalada no celular']);
   $('#main').innerHTML = `
+    <div data-no-keep>
     <header class="page-head"><h1>Teclado</h1><p>Tema e preferências do Dita no celular. Fica sincronizado: o que você muda aqui aparece lá, e vice-versa.</p></header>
     <div class="kb-layout">
       <div class="kb-left">
@@ -913,38 +1178,52 @@ screens.teclado = () => {
           <h3>Ditado</h3>
           <div class="grid2 tight">
             <label class="field"><span>Idioma</span>${sel('p-lang', p.language ?? 'pt-BR', [['pt-BR', 'Português (Brasil)'], ['pt-PT', 'Português (Portugal)'], ['en-US', 'Inglês (EUA)'], ['es-ES', 'Espanhol'], ['fr-FR', 'Francês'], ['de-DE', 'Alemão'], ['it-IT', 'Italiano']])}</label>
-            <label class="field"><span>Motor padrão</span>${sel('p-prov', p.defaultProvider ?? 'chatgpt', PROVIDERS.map((x) => [x.id, x.label]))}</label>
+            <label class="field"><span>Quem transcreve primeiro</span>${sel('p-prov', p.defaultProvider ?? 'chatgpt', PROVIDERS.map((x) => [x.id, x.label]))}</label>
           </div>
-          <div class="field"><span>Motores que aparecem no teclado</span><div class="chips">${PROVIDERS.map((x) => `<label class="chip"><input type="checkbox" data-prov="${x.id}" ${enabled.includes(x.id) ? 'checked' : ''}><span>${x.label}</span></label>`).join('')}</div></div>
-          ${toggle('p-post', p.postprocess ?? false, 'Revisão com IA', 'Uma passada rápida corrige termos trocados (1 a 2 s a mais).')}
+          <div class="field"><span>Opções que aparecem no teclado</span><div class="chips">${PROVIDERS.map((x) => `<label class="chip"><input type="checkbox" data-prov="${x.id}" ${enabled.includes(x.id) ? 'checked' : ''}><span>${x.label}</span></label>`).join('')}</div></div>
+          ${toggle('p-post', p.postprocess ?? false, 'Revisão com IA', 'Uma passada rápida corrige palavras trocadas (1 a 2 s a mais).')}
           <label class="field"><span>Dicionário (um termo por linha, ou <code>errado =&gt; certo</code>)</span><textarea id="p-dict" rows="5" placeholder="deploy&#10;login =&gt; plugin">${esc(p.dictionary ?? '')}</textarea></label>
         </section>
         <section class="card">
           <h3>Escrita</h3>
           <div class="grid2 tight">
-            <label class="field"><span>Abrir em</span>${sel('p-open', p.openIn ?? 'KEYS', [['KEYS', 'Teclas'], ['VOICE', 'Ditado'], ['LAST', 'O último usado']])}</label>
-            <div class="field"><span>Altura</span><div class="seg" id="p-size">${(['COMPACT', 'NORMAL', 'TALL'] as const).map((s) => `<button data-v="${s}" class="${(p.kbSize ?? 'NORMAL') === s ? 'on' : ''}">${{ COMPACT: 'Compacta', NORMAL: 'Normal', TALL: 'Alta' }[s]}</button>`).join('')}</div></div>
+            <label class="field"><span>Abrir em</span>${sel('p-open', p.openIn ?? 'LAST', [['LAST', 'O último usado'], ['KEYS', 'Teclas'], ['VOICE', 'Ditado']])}</label>
+            <div class="field"><span>Altura</span>${seg('p-size', [['COMPACT', 'Compacta'], ['NORMAL', 'Normal'], ['TALL', 'Alta']], p.kbSize ?? 'NORMAL', 'Altura do teclado')}</div>
           </div>
+          <label class="field"><span>Letra das teclas</span>${sel('p-font', font, fonts)}</label>
+          <p class="muted small">No celular, a fonte é baixada na primeira vez. A prévia usa a fonte se ela estiver instalada neste computador.</p>
           ${toggle('p-num', p.numberRow ?? true, 'Linha de números')}
           ${toggle('p-glide', p.glide ?? true, 'Deslizar para digitar')}
-          ${toggle('p-hap', p.haptics ?? true, 'Vibração ao tocar')}
+          ${toggle('p-hap', p.haptics ?? true, 'Vibrar ao tocar')}
           ${toggle('p-learn', p.learn ?? true, 'Aprender palavras novas', 'Fica só no celular.')}
           ${toggle('p-right', p.toggleRight ?? true, 'Microfone à direita', 'Desligue para canhotos.')}
         </section>
       </div>
     </div>
-    <div class="savebar" id="savebar"><span id="save-msg"></span><button class="btn ghost" id="b-discard">Descartar</button><button class="btn primary" id="b-save-prof">Salvar no celular</button></div>`;
+    <div class="savebar" id="savebar" role="region" aria-label="Salvar alterações"><span id="save-msg"></span><button class="btn ghost" id="b-discard">Descartar</button><button class="btn primary" id="b-save-prof">Salvar no celular</button></div>
+    </div>`;
   renderPresets();
   renderThemeEditor();
   renderPreview();
   updateSaveBar();
-  $('#p-lang').addEventListener('change', (e) => setDraft('language', (e.target as HTMLSelectElement).value));
-  $('#p-prov').addEventListener('change', (e) => setDraft('defaultProvider', (e.target as HTMLSelectElement).value));
+  $('#p-lang').addEventListener('change', (e) => { setDraft('language', (e.target as HTMLSelectElement).value); renderPreview(); });
+  // O motor padrão precisa estar entre os visíveis.
+  $('#p-prov').addEventListener('change', (e) => {
+    const v = (e.target as HTMLSelectElement).value as Provider;
+    setDraft('defaultProvider', v);
+    const list = draft().enabledProviders ?? ['chatgpt', 'claude', 'local'];
+    if (!list.includes(v)) {
+      setDraft('enabledProviders', PROVIDERS.map((x) => x.id).filter((id) => id === v || list.includes(id)));
+      const c = document.querySelector<HTMLInputElement>(`[data-prov="${v}"]`);
+      if (c) c.checked = true;
+    }
+  });
   $('#p-open').addEventListener('change', (e) => setDraft('openIn', (e.target as HTMLSelectElement).value));
+  $('#p-font').addEventListener('change', (e) => { setDraft('keyFont', (e.target as HTMLSelectElement).value); renderPreview(); });
   $('#p-dict').addEventListener('input', (e) => setDraft('dictionary', (e.target as HTMLTextAreaElement).value));
   $$<HTMLInputElement>('[data-prov]').forEach((c) => c.addEventListener('change', () => {
     const list = $$<HTMLInputElement>('[data-prov]').filter((x) => x.checked).map((x) => x.dataset.prov as Provider);
-    if (!list.length) { c.checked = true; return toast('Deixe pelo menos um motor', 'err'); }
+    if (!list.length) { c.checked = true; return toast('Deixe pelo menos uma opção', 'err'); }
     setDraft('enabledProviders', list);
     if (!list.includes((draft().defaultProvider ?? 'chatgpt') as Provider)) { setDraft('defaultProvider', list[0]); $<HTMLSelectElement>('#p-prov').value = list[0]!; }
   }));
@@ -952,54 +1231,53 @@ screens.teclado = () => {
     $(`#${id}`).addEventListener('change', (e) => { setDraft(k, (e.target as HTMLInputElement).checked); renderPreview(); });
   }
   $$('#p-size button').forEach((b) => b.addEventListener('click', () => {
-    $$('#p-size button').forEach((x) => x.classList.toggle('on', x === b));
+    segPick($('#p-size'), b);
     setDraft('kbSize', b.dataset.v);
     renderPreview();
   }));
-  $('#b-discard').addEventListener('click', () => { state.draft = null; state.dirty.clear(); applyAppTheme(); screens.teclado!(); });
+  $('#b-discard').addEventListener('click', () => { state.draft = null; state.dirty.clear(); applyAppTheme(); render('teclado'); });
   $('#b-save-prof').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, saveProfile));
 };
 
 const themeSwatch = (t: NamedTheme, custom: boolean) => {
   const d = derive(t, resolveDark(t.mode, systemDark.matches));
   const active = sameTheme(t, currentTheme());
-  return `<button class="preset ${active ? 'on' : ''}" data-theme="${esc(t.id)}" data-custom="${custom ? 1 : 0}" title="${esc(t.mood ?? t.name)}">
-    <span class="sw" style="background:${d.board}"><i style="background:${d.key}"></i><i style="background:${d.key}"></i><i style="background:${d.accent}"></i></span>
-    <span class="pname">${esc(t.name)}</span>${custom ? `<span class="del" data-del="${esc(t.id)}" title="Apagar">×</span>` : ''}</button>`;
+  return `<span class="preset-wrap"><button class="preset ${active ? 'on' : ''}" data-theme="${esc(t.id)}" data-custom="${custom ? 1 : 0}" title="${esc(t.mood ?? t.name)}" aria-pressed="${active}">
+    <span class="sw" style="background:${d.board}">${['D', 'i', 't'].map((ch) => `<i style="background:${d.key};color:${d.label}">${ch}</i>`).join('')}<i style="background:${d.accent};color:${d.accentText}">a</i></span>
+    <span class="pname">${esc(t.name)}</span></button>${custom ? `<button class="del" data-del="${esc(t.id)}" aria-label="Apagar o tema ${esc(t.name)}">${ico('close')}</button>` : ''}</span>`;
 };
 
 const renderPresets = () => {
   const customs = draft().customThemes ?? [];
   $('#presets').innerHTML = PRESETS.map((t) => themeSwatch(t, false)).join('');
-  $('#customs').innerHTML = customs.map((t) => themeSwatch(t, true)).join('') + '<button class="preset add" id="b-addtheme"><span class="sw plus">+</span><span class="pname">Salvar o atual</span></button>';
-  $$('[data-theme]').forEach((b) => b.addEventListener('click', (e) => {
-    const del = (e.target as HTMLElement).dataset.del;
-    if (del) {
-      setDraft('customThemes', (draft().customThemes ?? []).filter((x) => x.id !== del));
-      return renderPresets();
-    }
+  $('#customs').innerHTML = customs.map((t) => themeSwatch(t, true)).join('') + `<button class="preset add" id="b-addtheme"><span class="sw plus">${ico('plus')}</span><span class="pname">Salvar o atual</span></button>`;
+  $$('[data-del]').forEach((b) => b.addEventListener('click', () => {
+    setDraft('customThemes', (draft().customThemes ?? []).filter((x) => x.id !== b.dataset.del));
+    renderPresets();
+  }));
+  $$('[data-theme]').forEach((b) => b.addEventListener('click', () => {
     const list = b.dataset.custom === '1' ? customs : PRESETS;
     const t = list.find((x) => x.id === b.dataset.theme);
     if (!t) return;
     setTheme({ mode: t.mode, accent: t.accent, base: t.base, key: t.key ?? null, finish: t.finish, presetId: t.id });
     renderPresets();
+    document.querySelector<HTMLElement>(`[data-theme="${CSS.escape(t.id)}"]`)?.focus({ preventScroll: true });
   }));
   $('#b-addtheme').addEventListener('click', () => {
-    const m = modal(`<h3>Salvar tema</h3><div class="modal-body"><label class="field"><span>Nome</span><input id="f-tname" maxlength="40" class="wide" placeholder="Meu tema"></label></div>
-      <div class="row end"><button class="btn ghost" data-a="x">Cancelar</button><button class="btn primary" data-a="ok">Salvar</button></div>`);
-    $('#f-tname', m.el).focus();
-    $$('button[data-a]', m.el).forEach((b) => b.addEventListener('click', () => {
-      if (b.dataset.a === 'ok') {
-        const name = $<HTMLInputElement>('#f-tname', m.el).value.trim() || 'Meu tema';
-        const t = currentTheme();
-        const id = `custom-${Date.now().toString(36)}`;
-        const nt: NamedTheme = { id, name, mode: t.mode, accent: t.accent, base: t.base, finish: t.finish, ...(isColor(t.key) ? { key: t.key } : {}) };
-        setDraft('customThemes', [...(draft().customThemes ?? []), nt]);
-        setTheme({ presetId: id });
-        renderPresets();
-      }
+    const m = modal(`<h3>Salvar tema</h3><div class="modal-body"><label class="field"><span>Nome</span><input id="f-tname" maxlength="40" class="wide" placeholder="Meu tema" autofocus></label></div>
+      <div class="row end"><button class="btn ghost" data-a="x">Cancelar</button><button class="btn primary" data-a="ok">Salvar</button></div>`, { label: 'Salvar tema' });
+    const ok = () => {
+      const name = $<HTMLInputElement>('#f-tname', m.box).value.trim() || 'Meu tema';
+      const t = currentTheme();
+      const id = `custom-${Date.now().toString(36)}`;
+      const nt: NamedTheme = { id, name, mode: t.mode, accent: t.accent, base: t.base, finish: t.finish, ...(isColor(t.key) ? { key: t.key } : {}) };
+      setDraft('customThemes', [...(draft().customThemes ?? []), nt]);
+      setTheme({ presetId: id });
+      renderPresets();
       m.close();
-    }));
+    };
+    $('#f-tname', m.box).addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+    $$('button[data-a]', m.box).forEach((b) => b.addEventListener('click', () => (b.dataset.a === 'ok' ? ok() : m.close())));
   });
 };
 
@@ -1008,28 +1286,35 @@ const renderThemeEditor = () => {
   if (!el) return;
   const t = currentTheme();
   const sw = (name: string, colors: (string | null)[], cur: string | null | undefined) =>
-    colors.map((c) => `<button class="color ${(cur ?? null)?.toUpperCase?.() === c?.toUpperCase() || (c === null && !isColor(cur)) ? 'on' : ''} ${c === null ? 'auto' : ''}" data-${name}="${c ?? ''}" style="${c ? `background:${c}` : ''}" title="${c ?? 'Automática'}">${c === null ? 'A' : ''}</button>`).join('') +
-    `<label class="color custom" title="Outra cor"><input type="color" data-pick="${name}" value="${isColor(cur) ? cur : '#888888'}"><span>+</span></label>`;
+    colors.map((c) => {
+      const on = (cur ?? null)?.toUpperCase?.() === c?.toUpperCase() || (c === null && !isColor(cur));
+      return `<button class="color ${on ? 'on' : ''} ${c === null ? 'auto' : ''}" data-${name}="${c ?? ''}" style="${c ? `background:${c}` : ''}" aria-label="${c ?? 'Automática'}" aria-pressed="${on}">${c === null ? 'A' : ''}</button>`;
+    }).join('') +
+    `<label class="color custom" title="Outra cor"><input type="color" data-pick="${name}" value="${isColor(cur) ? cur : '#888888'}" aria-label="Outra cor">${ico('plus')}</label>`;
   el.innerHTML = `
     <h3>Personalizar</h3>
-    <div class="field"><span>Modo</span><div class="seg" id="th-mode">${(['SYSTEM', 'LIGHT', 'DARK'] as Mode[]).map((m) => `<button data-v="${m}" class="${t.mode === m ? 'on' : ''}">${{ SYSTEM: 'Sistema', LIGHT: 'Claro', DARK: 'Escuro' }[m]}</button>`).join('')}</div></div>
+    <div class="field"><span>Modo</span><div>${seg('th-mode', [['SYSTEM', 'Sistema'], ['LIGHT', 'Claro'], ['DARK', 'Escuro']], t.mode, 'Modo')}</div></div>
     <div class="field"><span>Cor principal</span><div class="colors">${sw('accent', ACCENTS, t.accent)}</div></div>
     <div class="field"><span>Cor alternativa (fundo)</span><div class="colors">${sw('base', BASES, t.base)}</div></div>
     <div class="field"><span>Cor das teclas</span><div class="colors">${sw('key', KEYS, t.key)}</div></div>
-    <div class="field"><span>Acabamento</span><div class="chips">${FINISHES.map((f) => `<button class="chip-btn ${t.finish === f.id ? 'on' : ''}" data-finish="${esc(f.id)}">${esc(f.label)}</button>`).join('')}</div></div>
+    <div class="field"><span>Acabamento</span><div class="chips">${FINISHES.map((f) => `<button class="chip-btn ${t.finish === f.id ? 'on' : ''}" data-finish="${esc(f.id)}" aria-pressed="${t.finish === f.id}">${esc(f.label)}</button>`).join('')}</div></div>
     ${isGlossy(t.finish) ? lightingHtml() : ''}`;
-  $$('#th-mode button', el).forEach((b) => b.addEventListener('click', () => setTheme({ mode: b.dataset.v as Mode })));
-  $$('[data-accent]', el).forEach((b) => b.addEventListener('click', () => setTheme({ accent: b.dataset.accent! })));
-  $$('[data-base]', el).forEach((b) => b.addEventListener('click', () => setTheme({ base: b.dataset.base! })));
-  $$('[data-key]', el).forEach((b) => b.addEventListener('click', () => setTheme({ key: b.dataset.key || null })));
-  $$('[data-finish]', el).forEach((b) => b.addEventListener('click', () => setTheme({ finish: b.dataset.finish as Finish })));
+  initSegs(el);
+  const keepFocus = (sel: string) => requestAnimationFrame(() => document.querySelector<HTMLElement>(sel)?.focus({ preventScroll: true }));
+  $$('#th-mode button', el).forEach((b) => b.addEventListener('click', () => { setTheme({ mode: b.dataset.v as Mode }); keepFocus(`#th-mode [data-v="${b.dataset.v}"]`); }));
+  $$('[data-accent]', el).forEach((b) => b.addEventListener('click', () => { setTheme({ accent: b.dataset.accent! }); keepFocus(`[data-accent="${b.dataset.accent}"]`); }));
+  $$('[data-base]', el).forEach((b) => b.addEventListener('click', () => { setTheme({ base: b.dataset.base! }); keepFocus(`[data-base="${b.dataset.base}"]`); }));
+  $$('[data-key]', el).forEach((b) => b.addEventListener('click', () => { setTheme({ key: b.dataset.key || null }); keepFocus(`[data-key="${b.dataset.key}"]`); }));
+  $$('[data-finish]', el).forEach((b) => b.addEventListener('click', () => { setTheme({ finish: b.dataset.finish as Finish }); keepFocus(`[data-finish="${b.dataset.finish}"]`); }));
   $$<HTMLInputElement>('[data-pick]', el).forEach((i) => i.addEventListener('change', () => setTheme({ [i.dataset.pick!]: i.value.toUpperCase() } as Partial<Theme>)));
   bindLighting(el);
   if (document.getElementById('presets')) {
     $$('.preset[data-theme]').forEach((b) => {
       const list = b.dataset.custom === '1' ? draft().customThemes ?? [] : PRESETS;
       const x = list.find((y) => y.id === b.dataset.theme);
-      b.classList.toggle('on', !!x && sameTheme(x, t));
+      const on = !!x && sameTheme(x, t);
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
     });
   }
 };
@@ -1041,10 +1326,10 @@ const lightingHtml = () => {
   const motion = p.lightMotion ?? false;
   const v = lightVector(angle);
   return `<div class="field"><span>Iluminação</span>
-    <div><div class="seg" id="th-light"><button data-v="fixed" class="${motion ? '' : 'on'}">Fixa</button><button data-v="motion" class="${motion ? 'on' : ''}">Segue o movimento</button></div></div>
+    <div>${seg('th-light', [['fixed', 'Fixa'], ['motion', 'Segue o movimento']], motion ? 'motion' : 'fixed', 'Iluminação')}</div>
     <div class="light-row">
-      <div class="dial" title="Direção da luz"><i style="left:${v.px}%;top:${v.py}%"></i></div>
-      <input type="range" id="th-angle" min="0" max="359" step="1" value="${angle}" aria-label="Ângulo da luz">
+      <div class="dial" aria-hidden="true"><i style="left:${v.px}%;top:${v.py}%"></i></div>
+      <input type="range" id="th-angle" min="0" max="359" step="1" value="${angle}" aria-label="De onde vem a luz, em graus">
       <b class="angle-val" id="th-angle-v">${angle}°</b>
     </div>
     <small class="muted">${motion ? 'No celular a luz acompanha a inclinação; o ângulo é o ponto de partida.' : 'De onde vem a luz (315° = de cima à esquerda).'}</small></div>`;
@@ -1067,11 +1352,15 @@ const bindLighting = (el: HTMLElement) => {
     setDraft('lightMotion', b.dataset.v === 'motion');
     renderThemeEditor();
     renderPreview();
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`#th-light [data-v="${b.dataset.v}"]`)?.focus({ preventScroll: true }));
   }));
 };
 
-/** Aplica o ângulo da luz na prévia (variáveis CSS usadas pelos gradientes dos acabamentos). */
+let preview: PreviewHandle | null = null;
+
+/** Aplica o ângulo da luz na prévia (WebGL: redesenha; CSS: variáveis dos gradientes). */
 const setLight = (angle: number) => {
+  if (preview) return preview.setLight(angle);
   const kb = document.querySelector<HTMLElement>('#preview .kb');
   if (!kb) return;
   const v = lightVector(angle);
@@ -1084,10 +1373,10 @@ const setLight = (angle: number) => {
 let motionRaf = 0;
 const animateLight = () => {
   cancelAnimationFrame(motionRaf);
+  if (reducedMotion.matches) return;
   const tick = (now: number) => {
     const p = state.draft ?? state.profile.profile;
-    const kb = document.querySelector('#preview .kb');
-    if (!kb || !p.lightMotion || !isGlossy(currentTheme().finish) || state.screen !== 'teclado') return;
+    if (!document.getElementById('preview') || !p.lightMotion || !isGlossy(currentTheme().finish) || state.screen !== 'teclado') return;
     setLight(Math.round((p.lightAngle ?? 315) + 30 * Math.sin(now / 900)));
     motionRaf = requestAnimationFrame(tick);
   };
@@ -1096,12 +1385,8 @@ const animateLight = () => {
 
 const ROWS = [['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'], ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'], ['⇧', 'z', 'x', 'c', 'v', 'b', 'n', 'm', '⌫']];
 
-const renderPreview = () => {
-  const el = document.getElementById('preview');
-  if (!el) return;
-  const p = draft();
-  const t = currentTheme();
-  const dark = resolveDark(t.mode, systemDark.matches);
+/** Prévia em CSS: só quando não há WebGL. */
+const renderPreviewCss = (el: HTMLElement, p: Profile, t: Theme, dark: boolean) => {
   const c = derive(t, dark);
   const keyH = { COMPACT: 36, NORMAL: 42, TALL: 48 }[p.kbSize ?? 'NORMAL'];
   const right = p.toggleRight ?? true;
@@ -1109,33 +1394,59 @@ const renderPreview = () => {
   const special = new Set(['⇧', '⌫']);
   const rows = [...((p.numberRow ?? true) ? [['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']] : []), ...ROWS];
   el.innerHTML = `
-    <div class="kb finish-${t.finish.toLowerCase().replaceAll('_', '-')} ${dark ? 'dark' : 'light'}" style="--kb-board:${c.board};--kb-key:${c.key};--kb-special:${c.special};--kb-text:${c.keyText};--kb-stext:${c.specialText};--kb-accent:${c.accent};--kb-atext:${c.accentText};--kb-h:${keyH}px">
-      <div class="kb-bar">${right ? '<span class="bar-ico">⚙</span>' : '<span class="bar-ico mic">🎙</span>'}<span class="sugg">dita</span><span class="sugg on">ditado</span><span class="sugg">ditar</span>${right ? '<span class="bar-ico mic">🎙</span>' : '<span class="bar-ico">⚙</span>'}</div>
+    <div class="kb finish-${t.finish.toLowerCase().replaceAll('_', '-')} ${dark ? 'dark' : 'light'}" style="--kb-board:${c.board};--kb-key:${c.key};--kb-special:${c.special};--kb-text:${c.label};--kb-stext:${c.specialLabel};--kb-onboard:${c.onBoard};--kb-accent:${c.accent};--kb-atext:${c.accentText};--kb-h:${keyH}px;font-family:${fontCss(p.keyFont)}">
+      <div class="kb-bar"><span class="bar-ico">${right ? '⚙' : ''}</span><span class="sugg">dita</span><span class="sugg on">ditado</span><span class="sugg">ditar</span><span class="bar-ico mic">${right ? '●' : ''}</span></div>
       ${rows.map((r, i) => `<div class="kb-row ${rows.length - i === 2 ? 'indent' : ''}">${r.map((x) => k(x, special.has(x) ? 'sp wide' : '')).join('')}</div>`).join('')}
-      <div class="kb-row">${k('?123', 'sp wide')}${k('🙂', 'sp')}${k(',', 'sp')}${k('Dita', 'space')}${k('.', 'sp')}${k('↵', 'enter wide')}</div>
+      <div class="kb-row">${k('?123', 'sp wide')}${k('☺', 'sp')}${k(',')}${k('Português', 'space')}${k('.')}${k('↵', 'enter wide')}</div>
     </div>`;
+};
+
+const renderPreview = () => {
+  const el = document.getElementById('preview');
+  if (!el) return;
+  const p = draft();
+  const t = currentTheme();
+  const dark = resolveDark(t.mode, systemDark.matches);
+  preview = mountPreview(el, {
+    theme: t, dark, kbSize: p.kbSize ?? 'NORMAL', numberRow: p.numberRow ?? true, toggleRight: p.toggleRight ?? true,
+    language: p.language ?? 'pt-BR', font: fontCss(p.keyFont), lightAngle: p.lightAngle ?? 315,
+  });
+  if (!preview) renderPreviewCss(el, p, t, dark);
   const preset = [...PRESETS, ...(p.customThemes ?? [])].find((x) => x.id === t.presetId);
   $('#preview-caption').textContent = `${preset ? preset.name : 'Personalizado'} · ${finishLabel(t.finish)} · ${dark ? 'escuro' : 'claro'}${t.mode === 'SYSTEM' ? ' (sistema)' : ''}${isGlossy(t.finish) ? ` · luz ${p.lightMotion ? 'em movimento' : `${p.lightAngle ?? 315}°`}` : ''}`;
   setLight(p.lightAngle ?? 315);
   if (p.lightMotion && isGlossy(t.finish)) animateLight();
 };
 
+let resizeTimer = 0;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = window.setTimeout(() => { if (state.screen === 'teclado') renderPreview(); initSegs($('#main')); }, 120); });
+
 const updateSaveBar = () => {
   const bar = document.getElementById('savebar');
   if (!bar) return;
   const dirty = state.dirty.size > 0;
-  bar.classList.toggle('show', dirty || !state.overview?.relay.running);
-  $('#save-msg').textContent = !state.overview?.relay.running
-    ? 'O relay está parado: dá para ver o perfil salvo, mas salvar precisa dele no ar.'
+  const up = !!state.overview?.relay.running;
+  bar.classList.toggle('show', dirty || !up);
+  $('#save-msg').textContent = !up
+    ? 'O Dita está desligado: dá para ver o que está salvo, mas salvar precisa dele ligado.'
     : dirty ? 'Alterações não salvas' : '';
-  $<HTMLButtonElement>('#b-save-prof').disabled = !dirty || !state.overview?.relay.running;
+  $<HTMLButtonElement>('#b-save-prof').disabled = !dirty || !up;
   $<HTMLButtonElement>('#b-discard').disabled = !dirty;
+};
+
+/** Só os campos editados aqui, por cima do perfil mais novo do servidor. */
+const withEdits = (base: Profile, local: Profile): Profile => {
+  const out: Profile = { ...base };
+  for (const k of state.dirty) {
+    if (local[k] === undefined) delete out[k]; else out[k] = local[k];
+  }
+  return out;
 };
 
 const saveProfile = async () => {
   const local = draft();
   let base = state.profile.version;
-  let body: Profile = local;
+  let body = withEdits(state.profile.profile, local);
   for (let attempt = 0; attempt < 3; attempt++) {
     const r = await call<{ saved: boolean; state: ProfileState }>('profile_put', { baseVersion: base, profile: body });
     if (r.saved) {
@@ -1143,16 +1454,15 @@ const saveProfile = async () => {
       state.draft = null;
       state.dirty.clear();
       applyAppTheme();
-      if (state.screen === 'teclado') screens.teclado!();
+      render('teclado');
       toast('Salvo. O celular recebe na próxima sincronização.');
       return;
     }
-    // conflito: o celular mudou algo; mantém as mudanças daqui por cima do que veio de lá
+    // Conflito (409): o celular mudou algo; refaz só com os campos editados aqui por cima do que veio de lá.
     const remote = r.state;
-    body = { ...remote.profile };
-    for (const k of state.dirty) body[k] = local[k];
-    base = remote.version;
     state.profile = { version: remote.version, updatedAt: remote.updatedAt, profile: remote.profile };
+    body = withEdits(remote.profile, local);
+    base = remote.version;
   }
   throw new Error('O perfil mudou várias vezes seguidas; tente de novo.');
 };
@@ -1162,12 +1472,16 @@ const loadProfile = async () => {
     const p = await call<ProfileState>('profile_get');
     const changed = p.version !== state.profile.version;
     state.profile = { version: p.version ?? 0, updatedAt: p.updatedAt ?? 0, profile: p.profile ?? {} };
-    if (changed && state.dirty.size === 0) {
+    if (!changed) return;
+    if (state.dirty.size === 0) {
       state.draft = null;
       applyAppTheme();
-      if (state.screen === 'teclado') screens.teclado!();
+      render('teclado');
+    } else if (state.draft) {
+      // Mudou no celular enquanto você edita aqui: os outros campos acompanham, os seus ficam.
+      state.draft = withEdits(state.profile.profile, state.draft);
     }
-  } catch { /* relay parado */ }
+  } catch { /* desligado */ }
 };
 
 // ---------- Logs ----------
@@ -1176,13 +1490,13 @@ let logFollow = true;
 
 screens.logs = () => {
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Logs</h1><p>Saída do relay. Tokens e chaves aparecem mascarados (••••). O relay nunca registra o texto ditado.</p></header>
-    <section class="card logs-card">
-      <div class="card-head"><label class="small"><input type="checkbox" id="l-follow" ${logFollow ? 'checked' : ''}> Acompanhar</label><div class="row"><button class="btn ghost sm" id="b-copylogs">Copiar</button></div></div>
-      <pre id="logbox"></pre>
+    <header class="page-head"><h1>Logs</h1><p>O que o Dita deste computador fez por último. Chaves e senhas aparecem escondidas (••••), e o texto que você dita nunca fica registrado.</p></header>
+    <section class="card logs-card" data-no-keep>
+      <div class="card-head">${toggle('l-follow', logFollow, 'Acompanhar as novas linhas')}<button class="btn ghost sm" id="b-copylogs">${ico('copy')}Copiar</button></div>
+      <pre id="logbox" tabindex="0" aria-label="Registro"></pre>
     </section>`;
   const box = $('#logbox');
-  box.textContent = state.logs.join('\n');
+  box.textContent = state.logs.join('\n') || 'Nada por enquanto.';
   box.scrollTop = box.scrollHeight;
   $('#l-follow').addEventListener('change', (e) => (logFollow = (e.target as HTMLInputElement).checked));
   $('#b-copylogs').addEventListener('click', () => void copy(state.logs.join('\n')));
@@ -1193,7 +1507,7 @@ const appendLog = (line: string) => {
   if (state.logs.length > 2000) state.logs.splice(0, state.logs.length - 2000);
   const box = document.getElementById('logbox');
   if (box) {
-    box.textContent += (box.textContent ? '\n' : '') + line;
+    box.textContent = state.logs.length === 1 ? line : `${box.textContent}\n${line}`;
     if (logFollow) box.scrollTop = box.scrollHeight;
   }
 };
@@ -1206,6 +1520,7 @@ const boot = async () => {
   go('inicio');
   state.logs = await call<string[]>('logs').catch(() => []);
   state.autostart = await call<boolean>('autostart_get').catch(() => false);
+  render('inicio');
   void loadChecks();
   void loadNetwork();
   void loadProfile();
@@ -1213,7 +1528,7 @@ const boot = async () => {
   await listen<PendingRequest[]>('pair-requests', (e) => showRequests(e.payload));
   await listen<boolean>('relay-state', async () => {
     await refreshOverview();
-    if (['inicio', 'parear'].includes(state.screen)) screens[state.screen]!();
+    if (['inicio', 'parear'].includes(state.screen)) render();
     if (state.screen === 'teclado') updateSaveBar();
     if (state.overview?.relay.running) { void loadProfile(); void loadDevices(); }
   });
@@ -1221,13 +1536,13 @@ const boot = async () => {
     const was = `${state.overview?.relay.running}-${state.overview?.healthy}`;
     await refreshOverview();
     const now = `${state.overview?.relay.running}-${state.overview?.healthy}`;
-    if (was !== now && state.screen === 'inicio') screens.inicio!();
+    if (was !== now && state.screen === 'inicio') render('inicio');
     if (was !== now && state.screen === 'parear' && state.overview?.healthy && !state.pair) void loadPair(false);
   }, 2500);
   setInterval(pollRequests, 1500);
   setInterval(loadProfile, 4000);
   setInterval(() => { if (state.screen === 'rede' || state.screen === 'tailscale') void loadNetwork(); }, 10000);
-  setInterval(() => { if (state.screen === 'aparelhos' && !fleetState.loading && !document.querySelector('.modal-wrap')) void loadFleet(); }, 30000);
+  setInterval(() => { if (state.screen === 'aparelhos' && !fleetState.loading && !document.querySelector('dialog[open]')) void loadFleet(); }, 30000);
 };
 
 const origFleet = screens.aparelhos;
@@ -1235,11 +1550,11 @@ screens.aparelhos = () => {
   origFleet!();
   if (!fleetState.view && !fleetState.loading && !fleetState.error) void loadFleet();
 };
-const origGo = screens.parear;
+const origPair = screens.parear;
 screens.parear = () => {
-  origGo!();
+  origPair!();
   if (!state.pair && !state.pairError) void loadPair(false);
-  if (!state.devices.length) void loadDevices();
+  if (!state.devicesLoaded) void loadDevices();
 };
 
 void boot();

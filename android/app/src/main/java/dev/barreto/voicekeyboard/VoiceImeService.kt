@@ -37,6 +37,7 @@ sealed interface Phase {
     data class Recording(val provider: ProviderId, val tapMode: Boolean, val startedAt: Long) : Phase
     data class Transcribing(val provider: ProviderId) : Phase
     data class Message(val text: String, val isError: Boolean, val openSettings: Boolean = false) : Phase
+    data class Done(val text: String, val provider: ProviderId, val elapsedMs: Long) : Phase
 }
 
 class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistryOwner {
@@ -95,7 +96,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         settings = prefs.load()
         if (!restarting) lastInserted = null
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-        if (phase is Phase.Message) phase = Phase.Idle
+        if (phase is Phase.Message || phase is Phase.Done) phase = Phase.Idle
         if (!settings.isConfigured) {
             phase = Phase.Message("Configure URL e token do relay", isError = true, openSettings = true)
         }
@@ -118,32 +119,41 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         super.onDestroy()
     }
 
-    // ---- Gestos dos botões de provider ----
+    // ---- Microfone (estilo ditado do Gboard) ----
 
-    fun onProviderPress(provider: ProviderId) {
+    /** Provider ativo (chips do topo); fica salvo. */
+    fun selectProvider(provider: ProviderId) {
+        haptic()
+        prefs.saveProvider(provider)
+        settings = settings.copy(defaultProvider = provider)
+        val p = phase
+        if (p is Phase.Recording) phase = p.copy(provider = provider)
+    }
+
+    fun onMicPress() {
         haptic()
         when (val p = phase) {
             is Phase.Recording -> if (p.tapMode) {
-                // Modo toque: o segundo toque (em qualquer provider) envia para ele.
+                // Segundo toque: envia.
                 ignoreNextRelease = true
-                stopAndSend(provider)
+                stopAndSend(p.provider)
             }
             is Phase.Transcribing -> Unit
-            else -> startRecording(provider)
+            else -> startRecording(settings.defaultProvider)
         }
     }
 
-    fun onProviderRelease(provider: ProviderId) {
+    fun onMicRelease() {
         if (ignoreNextRelease) {
             ignoreNextRelease = false
             return
         }
         val p = phase as? Phase.Recording ?: return
-        if (p.tapMode || p.provider != provider) return
+        if (p.tapMode) return
         if (SystemClock.elapsedRealtime() - pressAt >= HOLD_THRESHOLD_MS) {
-            stopAndSend(provider)
+            stopAndSend(p.provider) // segurou: push-to-talk
         } else {
-            phase = p.copy(tapMode = true)
+            phase = p.copy(tapMode = true) // tocou: continua ouvindo até o próximo toque
         }
     }
 
@@ -161,7 +171,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            phase = Phase.Message("Permita o microfone no app Voice Keyboard", isError = true, openSettings = true)
+            ignoreNextRelease = true
+            phase = Phase.Message("Libere o microfone e toque de novo", isError = false)
+            startActivity(Intent(this, PermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return
         }
         try {
@@ -189,7 +201,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     phase = Phase.Message("Nada reconhecido", isError = false)
                 } else {
                     insert(result.text)
-                    phase = Phase.Message("${provider.short} · ${"%.1f".format(result.elapsedMs / 1000.0)} s", isError = false)
+                    phase = Phase.Done(result.text, provider, result.elapsedMs)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

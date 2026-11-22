@@ -15,6 +15,15 @@ val keystoreProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// URL e token do relay embutidos no APK (zero configuração no celular).
+// Arquivo FORA do repo: ~/.config/voice-keyboard/relay.properties (relayUrl, relayToken).
+val relayProps = Properties().apply {
+    val f = file(System.getenv("VOICE_KEYBOARD_RELAY_PROPS")
+        ?: "${System.getProperty("user.home")}/.config/voice-keyboard/relay.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun quoted(v: String?) = "\"" + (v ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "dev.barreto.voicekeyboard"
     compileSdk = 36
@@ -23,8 +32,10 @@ android {
         applicationId = "dev.barreto.voicekeyboard"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        buildConfigField("String", "RELAY_URL", quoted(relayProps.getProperty("relayUrl", "https://homelab.sua-tailnet.ts.net:8460")))
+        buildConfigField("String", "RELAY_TOKEN", quoted(relayProps.getProperty("relayToken", "")))
     }
 
     signingConfigs {
@@ -51,7 +62,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 kotlin {

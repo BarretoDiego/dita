@@ -9,7 +9,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/voice-keyboard-0.1.0.apk`: APK assinado (keystore local fora do repo).
+- `dist/voice-keyboard-0.2.0.apk`: APK assinado, já configurado (URL e token do relay embutidos).
 
 ## Providers: o que cada um usa
 
@@ -30,7 +30,8 @@ O relay **só lê** os arquivos de credenciais. Quando precisa renovar, quem ren
 - **Claude**: se faltar menos de 5 min, ou em 401, o relay roda `claude -p "Responda apenas: ok" --model haiku --max-turns 1 --no-session-persistence` (chamada mínima), e o Claude Code renova com o lock dele. O refresh token do Claude rotaciona, por isso o relay nunca renova sozinho.
 
 ### O que não foi possível e por quê
-- **Gemini pela assinatura Google (Antigravity/Gemini CLI)**: o Gemini CLI do homelab não está logado. O Antigravity está, mas a interface ACP dele declara `audio: false` (não aceita áudio). Usar o token OAuth dele por fora significaria imitar o cliente oficial contra a API interna `cloudcode-pa`. O Google já suspendeu contas por usar tokens do Antigravity em ferramentas de terceiros, então não vale o risco para a conta principal. Por isso, chave gratuita do AI Studio.
+- **Gemini CLI (login Google do Mac)**: testado em 21/11/2026; o Google respondeu "This client is no longer supported for Gemini Code Assist for individuals… migrate to Antigravity". Não existe chave do AI Studio no Mac nem no homelab.
+- **Gemini pela assinatura Google (Antigravity)**: o Gemini CLI do homelab não está logado. O Antigravity está, mas a interface ACP dele declara `audio: false` (não aceita áudio). Usar o token OAuth dele por fora significaria imitar o cliente oficial contra a API interna `cloudcode-pa`. O Google já suspendeu contas por usar tokens do Antigravity em ferramentas de terceiros, então não vale o risco para a conta principal. Por isso, chave gratuita do AI Studio.
 - **Claude** funcionou, ao contrário do esperado: o Claude Code tem ditado próprio pela assinatura.
 
 ## Privacidade
@@ -98,29 +99,39 @@ Ainda não liguei ao SDK de plugins do T3, porque a assinatura exata de `host.ht
 ### Build (Mac)
 ```bash
 cd android
-export JAVA_HOME=$(mise where java@17.0.21.1+2)   # AGP 8.11 precisa de JDK 17 (o Java 27 do sistema é novo demais)
+export JAVA_HOME=$(mise where java)   # android/mise.toml fixa o JDK 17 (AGP 8.11; o Java 27 do sistema é novo demais)
 ./gradlew assembleRelease                          # → app/build/outputs/apk/release/app-release.apk
 ```
 SDK em `/opt/homebrew/share/android-commandlinetools` (`android/local.properties`, fora do git). Assinatura: `~/.config/voice-keyboard/keystore.properties` + `release.jks`, fora do repo (**guarde um backup**: sem ela, atualizações exigem desinstalar). Sem esse arquivo, o build assina com a chave de debug.
 
 ### Instalar no S24
-**Por arquivo**: copie `dist/voice-keyboard-0.1.0.apk` para o celular (Drive, Quick Share, cabo) e abra. Permita "instalar apps desconhecidos" para o app usado. Se o Play Protect avisar, escolha "Instalar mesmo assim" (app não publicado).
+**Por arquivo**: copie `dist/voice-keyboard-0.2.0.apk` para o celular (Drive, Quick Share, cabo) e abra. Permita "instalar apps desconhecidos" para o app usado. Se o Play Protect avisar, escolha "Instalar mesmo assim" (app não publicado).
 
 **Por adb** (depuração USB ligada em Opções do desenvolvedor):
 ```bash
-adb install -r dist/voice-keyboard-0.1.0.apk
+adb install -r dist/voice-keyboard-0.2.0.apk
 ```
 
-### Configurar
-1. Tailscale ligado no celular (mesma tailnet do homelab).
-2. Abra **Voice Keyboard**:
+### Zero configuração
+O build embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo; recrie com o token do homelab se trocar). No celular só falta:
+1. Tailscale ligado (mesma tailnet do homelab).
+2. Ativar o teclado: Configurações > Gerenciamento geral > Lista de teclados e padrão > Teclados na tela > ligar **Teclado de voz** (ou pelo app, botão **Abrir**).
+3. No primeiro toque no microfone, o Android pede a permissão; toque em "Durante o uso do app".
+
+Download pela tailnet: `https://homelab.sua-tailnet.ts.net:8461/voice-keyboard.apk` (servidor temporário `vk-download` no homelab; some ao reiniciar). O APK contém o token do relay: não compartilhe fora da sua tailnet.
+
+### Configurar (opcional)
+Abra **Voice Keyboard** para mudar algo:
    - Primeiros passos: **Microfone → Permitir**; **Ativar o teclado → Abrir** e ligue "Teclado de voz" (o Android avisa que teclados podem ler o que você digita: o app só lê o texto antes do cursor para acertar espaço e maiúscula).
    - **URL**: já vem `https://homelab.sua-tailnet.ts.net:8460`. **Token**: cole o do comando acima. Toque em **Testar conexão**: deve listar GPT, Claude e Local com ✓.
    - Provider padrão (botão grande), quais aparecem, idioma (pt-BR), pós-processamento e dicionário.
 3. Dica: no Samsung Keyboard/Gboard, o botão de troca de teclado (ou "Teclado de voz" em Configurações > Gerenciamento geral > Teclado) alterna para ele.
 
-### Uso
-- **Segurar** um botão (GPT, Claude, Gemini, Local): grava enquanto segura e envia ao soltar.
-- **Tocar** rápido: começa a gravar; toque de novo em **qualquer** botão para enviar a ele (dá para falar e só depois escolher o provider).
-- **✕** cancela; **↶** desfaz o último ditado; espaço, apagar (segure para repetir) e enter.
-- **⌨** volta ao teclado anterior (Gboard/Samsung). Segurar o ⌨ abre o seletor de teclados. A engrenagem abre as configurações.
+### Uso (painel no estilo do ditado do Gboard)
+- **Chips no topo** (GPT · Claude · Local): escolhem o provider; a escolha fica salva. Gemini aparece quando ativado nas configurações.
+- **Microfone central**: toque para começar a falar e toque de novo para terminar, ou segure para falar e solte para enviar. O anel em volta segue o volume da voz.
+- **⌨** volta ao teclado anterior (Gboard/Samsung); segurar abre o seletor de teclados. **↶** desfaz o último ditado (vira **✕** cancelar durante a gravação). **⌫** apaga (segure para repetir), **↵** enter/enviar. A engrenagem abre as configurações.
+
+| Repouso | Gravando | Tema escuro |
+|---|---|---|
+| ![](docs/screenshots/teclado.png) | ![](docs/screenshots/teclado-gravando.png) | ![](docs/screenshots/teclado-escuro.png) |

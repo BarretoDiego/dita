@@ -33,7 +33,7 @@ const core = createVoiceCore({
   logger,
 });
 
-const handler = createHttpHandler(core, { token });
+const handler = createHttpHandler(core, { token, ffmpegBin: env.VOICE_FFMPEG_BIN });
 const server = createServer(async (req, res) => {
   const handled = await handler(req, res);
   if (!handled) {

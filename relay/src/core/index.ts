@@ -14,6 +14,8 @@ import type { Logger, Provider, ProviderId, ProviderStatus, TranscribeInput, Tra
 export * from './types.ts';
 export { parseDictionary, applyReplacements } from './dictionary.ts';
 export { normalizeAudio, encodeWav, parseWav } from './audio.ts';
+export { makeSticker, sniffMedia, parseWebpInfo, gifFrameCount } from './sticker.ts';
+export type { StickerOptions, StickerResult, MediaFormat } from './sticker.ts';
 
 export interface VoiceCoreConfig {
   codexHome?: string;

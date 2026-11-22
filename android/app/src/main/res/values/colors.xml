@@ -1,3 +1,4 @@
 <resources>
-    <color name="ic_launcher_background">#1F4E79</color>
+    <color name="brand_paper">#F3F5FA</color>
+    <color name="brand_night">#0C1324</color>
 </resources>

@@ -5,6 +5,12 @@
     <subtype
         android:imeSubtypeLocale="pt_BR"
         android:languageTag="pt-BR"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_label" />
+    <!-- Outros teclados que chamam "digitação por voz" abrem o Dita direto no ditado. -->
+    <subtype
+        android:imeSubtypeLocale="pt_BR"
+        android:languageTag="pt-BR"
         android:imeSubtypeMode="voice"
         android:label="@string/subtype_label" />
 </input-method>

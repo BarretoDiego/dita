@@ -5,6 +5,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Para checar se o WhatsApp está instalado e oferecer "Adicionar ao WhatsApp". -->
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -29,6 +35,31 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/Theme.VoiceKeyboard.Transparent" />
+
+        <activity
+            android:name=".StickersActivity"
+            android:exported="false"
+            android:label="Figurinhas"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Figurinhas enviadas pelo teclado (commitContent). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- Pacotes que o WhatsApp lê ao tocar "Adicionar ao WhatsApp". -->
+        <provider
+            android:name=".WhatsAppStickerProvider"
+            android:authorities="${applicationId}.stickercontentprovider"
+            android:enabled="true"
+            android:exported="true"
+            android:readPermission="com.whatsapp.sticker.READ" />
 
         <service
             android:name=".VoiceImeService"

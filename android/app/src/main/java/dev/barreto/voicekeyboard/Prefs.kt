@@ -4,10 +4,11 @@ import android.content.Context
 import androidx.core.content.edit
 
 enum class ProviderId(val wire: String, val short: String, val title: String) {
-    CHATGPT("chatgpt", "GPT", "ChatGPT (login do Codex)"),
-    CLAUDE("claude", "Claude", "Claude (ditado do Claude Code)"),
-    GEMINI("gemini", "Gemini", "Gemini (chave AI Studio)"),
-    LOCAL("local", "Local", "Local (Qwen3-ASR no homelab)");
+    // Nome curto nos chips; o que cada um usa aparece nas configurações.
+    CHATGPT("chatgpt", "GPT", "ChatGPT"),
+    CLAUDE("claude", "Claude", "Claude"),
+    GEMINI("gemini", "Gemini", "Gemini"),
+    LOCAL("local", "Local", "Local");
 
     companion object {
         fun fromWire(value: String?): ProviderId? = entries.firstOrNull { it.wire == value }
@@ -23,7 +24,30 @@ data class AppSettings(
     val dictionary: String = DEFAULT_DICTIONARY,
     // Gemini só funciona com chave do AI Studio no relay: oculto até configurar.
     val enabledProviders: Set<ProviderId> = setOf(ProviderId.CHATGPT, ProviderId.CLAUDE, ProviderId.LOCAL),
+    val openIn: OpenIn = OpenIn.LAST,
+    val lastMode: KbMode = KbMode.KEYS,
+    val glide: Boolean = true,
+    val haptics: Boolean = true,
+    val learn: Boolean = true,
+    /** Botão de troca (microfone/teclado) à direita; configurações à esquerda. Bom para destros. */
+    val toggleRight: Boolean = true,
+    /** Muda quando o usuário apaga o que o teclado aprendeu. */
+    val learnedResetAt: Long = 0L,
 ) {
+    val startMode: KbMode get() = when (openIn) {
+        OpenIn.KEYS -> KbMode.KEYS
+        OpenIn.VOICE -> KbMode.VOICE
+        OpenIn.LAST -> lastMode
+    }
+
+    /** Termos de uma palavra do dicionário, para o teclado sugerir e reconhecer no deslizar. */
+    val dictionaryWords: List<String>
+        get() = dictionary.lines().map { it.substringBefore("=>").trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.contains(' ') }
+
+    val dictionaryCount: Int
+        get() = dictionary.lines().count { it.isNotBlank() && !it.trimStart().startsWith("#") }
+
     /** Providers visíveis nos chips do teclado (ordem fixa). */
     val keyboardProviders: List<ProviderId>
         get() = ProviderId.entries.filter { it in enabledProviders || it == defaultProvider }
@@ -38,6 +62,15 @@ data class AppSettings(
         ).joinToString("\n")
     }
 }
+
+const val LEARNED_FILE = "learned.tsv"
+
+/** Quantas palavras o teclado já aprendeu (linhas do arquivo). */
+fun learnedWordCount(filesDir: java.io.File): Int =
+    java.io.File(filesDir, LEARNED_FILE).takeIf { it.exists() }?.readLines()?.count { it.isNotBlank() } ?: 0
+
+enum class KbMode { KEYS, VOICE, EMOJI }
+enum class OpenIn { KEYS, VOICE, LAST }
 
 class Prefs(context: Context) {
     private val sp = context.applicationContext.getSharedPreferences("voice_keyboard", Context.MODE_PRIVATE)
@@ -59,12 +92,36 @@ class Prefs(context: Context) {
             postprocess = sp.getBoolean("postprocess", d.postprocess),
             dictionary = sp.getString("dictionary", d.dictionary) ?: d.dictionary,
             enabledProviders = enabled ?: d.enabledProviders,
+            openIn = runCatching { OpenIn.valueOf(sp.getString("openIn", null)!!) }.getOrDefault(d.openIn),
+            lastMode = runCatching { KbMode.valueOf(sp.getString("mode", null)!!) }.getOrDefault(d.lastMode),
+            glide = sp.getBoolean("glide", d.glide),
+            haptics = sp.getBoolean("haptics", d.haptics),
+            learn = sp.getBoolean("learn", d.learn),
+            toggleRight = sp.getBoolean("toggleRight", d.toggleRight),
+            learnedResetAt = sp.getLong("learnedResetAt", 0L),
         )
     }
 
     /** Troca só o provider ativo (chips do teclado). */
     fun saveProvider(p: ProviderId) {
         sp.edit { putString("default", p.wire) }
+    }
+
+    fun saveMode(m: KbMode) {
+        sp.edit { putString("mode", if (m == KbMode.VOICE) m.name else KbMode.KEYS.name) }
+    }
+
+    fun recentEmojis(): List<String> = sp.getString("recentEmoji", "")!!.split(' ').filter { it.isNotBlank() }
+
+    fun pushRecentEmoji(e: String) {
+        val list = (listOf(e) + recentEmojis().filter { it != e }).take(32)
+        sp.edit { putString("recentEmoji", list.joinToString(" ")) }
+    }
+
+    /** Apaga as palavras aprendidas (o teclado percebe na próxima vez que abrir). */
+    fun resetLearned(filesDir: java.io.File) {
+        java.io.File(filesDir, LEARNED_FILE).delete()
+        sp.edit { putLong("learnedResetAt", System.currentTimeMillis()) }
     }
 
     fun save(s: AppSettings) {
@@ -76,6 +133,11 @@ class Prefs(context: Context) {
             putBoolean("postprocess", s.postprocess)
             putString("dictionary", s.dictionary)
             putStringSet("enabled", s.enabledProviders.map { it.wire }.toSet())
+            putString("openIn", s.openIn.name)
+            putBoolean("glide", s.glide)
+            putBoolean("haptics", s.haptics)
+            putBoolean("learn", s.learn)
+            putBoolean("toggleRight", s.toggleRight)
         }
     }
 }

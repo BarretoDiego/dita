@@ -66,6 +66,28 @@ object RelayClient {
             }
         }
 
+    /** GIF, vídeo ou imagem -> figurinha WebP 512x512 (conversão com ffmpeg no relay). */
+    suspend fun sticker(settings: AppSettings, bytes: ByteArray, mime: String): ByteArray = withContext(Dispatchers.IO) {
+        val conn = open(settings, "/v1/sticker")
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.setRequestProperty("Content-Type", mime)
+            conn.setRequestProperty("Accept", "image/webp")
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val body = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
+                throw RelayException(msg ?: if (code == 404) "O relay ainda não converte figurinhas animadas" else "HTTP $code")
+            }
+            conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun providers(settings: AppSettings): List<ProviderState> = withContext(Dispatchers.IO) {
         val conn = open(settings, "/v1/providers")
         try {

@@ -1,6 +1,8 @@
-# Voice Keyboard
+# Dita
 
-Teclado de voz Android (IME) que transcreve **pelas assinaturas que você já paga** (ChatGPT/Codex, Claude, Gemini) em vez de chaves de API pagas, mais um modelo local gratuito. Feito para ditar em pt-BR misturando termos técnicos em inglês (plugin, fork, merge, deploy, PR, nightly).
+![Dita](docs/brand/dita-feature.png)
+
+Teclado Android completo (teclas com deslizar para digitar, emojis e figurinhas) com ditado que transcreve **pelas assinaturas que você já paga** (ChatGPT/Codex, Claude, Gemini) em vez de chaves de API pagas, mais um modelo local gratuito. Feito para ditar em pt-BR misturando termos técnicos em inglês (plugin, fork, merge, deploy, PR, nightly).
 
 ```
 Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatGPT / Claude / Gemini / Qwen3 local
@@ -9,7 +11,8 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/voice-keyboard-0.2.0.apk`: APK assinado, já configurado (URL e token do relay embutidos).
+- `dist/dita-0.3.0.apk`: APK assinado, já configurado (URL e token do relay embutidos).
+- `docs/brand/`: ícone (SVG e PNG 512) e imagem de divulgação.
 
 ## Providers: o que cada um usa
 
@@ -36,6 +39,7 @@ O relay **só lê** os arquivos de credenciais. Quando precisa renovar, quem ren
 
 ## Privacidade
 - O relay não grava áudio: decodifica em memória (ffmpeg só por pipes, quando o formato não é WAV 16 kHz) e descarta. O log registra provider, duração e tempo, nunca o texto.
+- Figurinhas: a mídia fica só numa pasta temporária própria (no `/tmp` privado do serviço) durante a conversão e é apagada ao responder, com sucesso ou erro.
 - O áudio sai para o provider escolhido: OpenAI (GPT e pós-processamento, que só recebe texto), Anthropic (Claude), Google (Gemini). **Local** não sai do homelab.
 - A resposta do ChatGPT inclui `asset_ttl: 30d`: a OpenAI guarda o áudio do lado dela por até 30 dias. Para algo sensível, use **Local**.
 - O token do relay fica no app em armazenamento privado, com backup e transferência entre aparelhos desligados.
@@ -71,12 +75,13 @@ ssh homelab 'sed -i "s/^GEMINI_API_KEY=.*/GEMINI_API_KEY=SUA_CHAVE/" ~/.config/v
 ssh homelab 'cd ~/.local/share/voice-relay/app && set -a && . ~/.config/voice-relay/env && set +a && node scripts/smoke.ts /caminho/audio.wav'
 ```
 
-Variáveis em `env`: `VOICE_RELAY_TOKEN`, `VOICE_RELAY_PORT`, `VOICE_CODEX_HOME` (padrão `~/.codex`; o shell do homelab usa `~/.codex-profiles/work`, mesma conta), `VOICE_CLAUDE_CONFIG_DIR`, `LOCAL_MODEL_PATH`, `VOICE_DEFAULT_LANGUAGE`, `VOICE_DICTIONARY`, `VOICE_POSTPROCESS` (`off` desliga no servidor), `VOICE_POSTPROCESS_MODEL`, `VOICE_DISABLED_PROVIDERS`, `GEMINI_API_KEY`, `GEMINI_MODEL`.
+Variáveis em `env`: `VOICE_RELAY_TOKEN`, `VOICE_RELAY_PORT`, `VOICE_CODEX_HOME` (padrão `~/.codex`; o shell do homelab usa `~/.codex-profiles/work`, mesma conta), `VOICE_CLAUDE_CONFIG_DIR`, `LOCAL_MODEL_PATH`, `VOICE_DEFAULT_LANGUAGE`, `VOICE_DICTIONARY`, `VOICE_POSTPROCESS` (`off` desliga no servidor), `VOICE_POSTPROCESS_MODEL`, `VOICE_DISABLED_PROVIDERS`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `VOICE_FFMPEG_BIN` (ffmpeg das figurinhas; precisa de `libwebp`).
 
 ### API
 - `GET /healthz`
 - `GET /v1/providers` → estado de cada provider (com `Authorization: Bearer <token>`)
 - `POST /v1/transcribe?provider=chatgpt|claude|gemini|local&language=pt-BR&postprocess=0|1`: corpo é o áudio (WAV 16 kHz mono de preferência; outros formatos passam por ffmpeg); header opcional `X-Voice-Dictionary` (base64 do dicionário em UTF-8). Resposta: `{ text, raw, provider, language, postprocessed, audioMs, elapsedMs }`.
+- `POST /v1/sticker?start=0&duration=5`: corpo é uma imagem (png, jpeg, webp, gif) ou vídeo curto (mp4, webm, mov), até 25 MB; o formato vem dos bytes (o `Content-Type` só ajuda). Devolve figurinha do WhatsApp em `image/webp`: 512x512 com fundo transparente, estática < 100 KB, ou animada (GIF com vários quadros ou vídeo) < 500 KB, até 10 s e 15 fps, em loop. `start`/`duration` (segundos, `duration` ≤ 10) escolhem o trecho. Se não couber, o relay baixa qualidade, fps e duração; se mesmo assim passar, responde 422. Headers `X-Sticker-Animated: 1|0` e `X-Sticker-Bytes`. A mídia passa por uma pasta temporária apagada ao responder.
 
 ### Desenvolvimento
 ```bash
@@ -94,44 +99,62 @@ const handler = createHttpHandler(core, { token, basePath: '/voice' }); // (req,
 ```
 Ainda não liguei ao SDK de plugins do T3, porque a assinatura exata de `host.http.register` precisa ser conferida. O handler segue o formato `node:http` e devolve `false` quando a rota não é dele.
 
-## App Android
+## App Android (Dita)
+
+**Identidade.** Nome: **Dita** (de "ditado"; também é o imperativo "dita!"). O ícone é um cursor de texto âmbar de onde saem duas ondas de voz; juntos formam um D. Paleta "tinta e sinal": azul-marinho de tinta (`#14213D`) e o âmbar da luz de "no ar" (`#FFB224`), que acende quando você fala. Títulos em Bricolage Grotesque (OFL), o resto na fonte do sistema. Arquivos em `docs/brand/`.
+
+| Teclas | Ditado | Emojis | Figurinhas |
+|---|---|---|---|
+| ![](docs/screenshots/teclas.png) | ![](docs/screenshots/ditado.png) | ![](docs/screenshots/emojis.png) | ![](docs/screenshots/figurinhas.png) |
+
+| Tema claro | | App | Figurinhas |
+|---|---|---|---|
+| ![](docs/screenshots/teclas-claro.png) | ![](docs/screenshots/ditado-claro.png) | ![](docs/screenshots/app.png) | ![](docs/screenshots/app-figurinhas.png) |
+
+Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
+
+### Uso
+- **Teclas**: linha de números no topo; segure um número para o símbolo do canto (`2` → `@`, `3` → `#`…). Segure uma vogal para acentos (á ã à â), o `c` para ç, o `.` para `? ! , : ; …`, a `,` para `@ # ; :`. Dois espaços viram ". ". Maiúscula automática no início de frase; toque duplo no shift trava. Arraste na barra de espaço para mover o cursor; segure o espaço para trocar de teclado.
+- **Deslizar para digitar**: passe o dedo pelas letras sem soltar. O espaço entra sozinho; as outras opções aparecem na barra e trocam a palavra com um toque. Funciona com palavras em português, inglês do dia a dia e os termos do dicionário.
+- **Sugestões** na barra conforme você digita (`nao` → "não"), e um **emoji sugerido** quando a palavra tem um (`pizza` → 🍕, `kkk` → 😂).
+- **Aprende com o uso**: palavras que você digita, desliza, escolhe ou dita sobem nas sugestões e no deslizar; palavras novas (nomes, gírias, termos) passam a ser sugeridas depois de usadas duas vezes, com a grafia que você usou (`GitHub`). Fica só no aparelho (`files/learned.tsv`); dá para desligar ou apagar em Configurações > Teclado.
+- **Ditado**: o microfone da barra abre o ditado já ouvindo; o disco "voa" da barra para o centro. Toque para terminar, ou segure para falar e solte para enviar. Chips trocam o motor (GPT · Claude · Local). **⌨** volta às teclas (segure: outros teclados), **↶** desfaz o último ditado, **␣**, **⌫** e **↵** ficam à mão.
+- **Lado do botão**: por padrão o microfone (nas teclas) e o ⌨ (no ditado) ficam à **direita**, e a engrenagem à esquerda. Para canhotos: Configurações > Teclado > "Microfone à direita".
+- **Emojis**: tecla 🙂 ao lado do `?123`. Recentes, 9 categorias, tons de pele (segure, ponto no canto indica), e **busca em português** pelas palavras-chave do Unicode CLDR (`coração`, `valeu`, `kkk`).
+- **Figurinhas**: aba ao lado de Emojis. Toque para enviar: no WhatsApp entra como figurinha de verdade (`image/webp.wasticker` via `commitContent`); em outros apps, como imagem.
+
+### Figurinhas (Configurações > Figurinhas)
+- **De uma foto**: recorte automático do fundo (ML Kit Subject Segmentation, no aparelho; o módulo é baixado pelo Google Play services na primeira vez), legenda com contorno e o emoji que ela representa.
+- **De GIF ou vídeo**: o app manda o arquivo ao relay, que converte com ffmpeg (`POST /v1/sticker`) para WebP animado 512×512, até 10 s, dentro dos 500 KB do WhatsApp, e apaga tudo ao responder.
+- **Baixar pacotes** de fontes abertas:
+  - *Emojis animados do Google* (Noto Animated Emoji, CC BY 4.0), 30 emojis.
+  - *Catálogo do signalstickers.org*: mais de 8 mil pacotes da comunidade, com busca por tema. Cada pacote vem cifrado na CDN do Signal; o app decifra com a chave do próprio link (HKDF + AES-CBC + HMAC). Cada pacote tem a licença do autor.
+  - *Link de pacote*: cole um `signal.art/addstickers/#pack_id=…&pack_key=…`.
+- **Adicionar ao WhatsApp**: botão em cada pacote com 3 ou mais figurinhas. Usa o contrato oficial dos apps de figurinhas do WhatsApp (ContentProvider `dev.barreto.voicekeyboard.stickercontentprovider`). Estáticas e animadas ficam em pacotes separados, como o WhatsApp exige.
 
 ### Build (Mac)
 ```bash
 cd android
 export JAVA_HOME=$(mise where java)   # android/mise.toml fixa o JDK 17 (AGP 8.11; o Java 27 do sistema é novo demais)
-./gradlew assembleRelease                          # → app/build/outputs/apk/release/app-release.apk
+./gradlew testDebugUnitTest assembleRelease   # → app/build/outputs/apk/release/app-release.apk
 ```
 SDK em `/opt/homebrew/share/android-commandlinetools` (`android/local.properties`, fora do git). Assinatura: `~/.config/voice-keyboard/keystore.properties` + `release.jks`, fora do repo (**guarde um backup**: sem ela, atualizações exigem desinstalar). Sem esse arquivo, o build assina com a chave de debug.
 
-### Instalar no S24
-**Por arquivo**: copie `dist/voice-keyboard-0.2.0.apk` para o celular (Drive, Quick Share, cabo) e abra. Permita "instalar apps desconhecidos" para o app usado. Se o Play Protect avisar, escolha "Instalar mesmo assim" (app não publicado).
+Testes na JVM (`app/src/test`): decodificador do deslizar, sugestões, aprendizado, busca de emoji e decifragem de um pacote real do Signal (pulado sem rede).
 
-**Por adb** (depuração USB ligada em Opções do desenvolvedor):
-```bash
-adb install -r dist/voice-keyboard-0.2.0.apk
-```
+Dados embutidos em `app/src/main/assets/`:
+- `lexicon.txt`: 46 mil palavras com frequência, de FrequencyWords (hermitdave, CC BY-SA 4.0), pt-BR + 10 mil do inglês + termos técnicos.
+- `emoji.tsv`: Unicode 16 (`emoji-test.txt`) + nomes e palavras-chave em português do CLDR 46.
+
+### Instalar no S24
+O pacote continua `dev.barreto.voicekeyboard`: a 0.3.0 instala **por cima** da versão anterior (mesma assinatura), mantendo o que já foi configurado.
+
+Download pela tailnet: `https://homelab.sua-tailnet.ts.net:8461/voice-keyboard.apk` (servidor temporário `vk-download` no homelab; some ao reiniciar). Ou por adb: `adb install -r dist/dita-0.3.0.apk`. O APK contém o token do relay: não compartilhe fora da sua tailnet.
 
 ### Zero configuração
-O build embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo; recrie com o token do homelab se trocar). No celular só falta:
+O build embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:
 1. Tailscale ligado (mesma tailnet do homelab).
-2. Ativar o teclado: Configurações > Gerenciamento geral > Lista de teclados e padrão > Teclados na tela > ligar **Teclado de voz** (ou pelo app, botão **Abrir**).
-3. No primeiro toque no microfone, o Android pede a permissão; toque em "Durante o uso do app".
+2. Ligar o teclado: Configurações > Gerenciamento geral > Lista de teclados e padrão > ligar **Dita** (o app mostra o passo com o botão **Abrir**) e escolher o Dita como teclado (botão **Escolher**).
+3. No primeiro toque no microfone, aceitar a permissão.
 
-Download pela tailnet: `https://homelab.sua-tailnet.ts.net:8461/voice-keyboard.apk` (servidor temporário `vk-download` no homelab; some ao reiniciar). O APK contém o token do relay: não compartilhe fora da sua tailnet.
-
-### Configurar (opcional)
-Abra **Voice Keyboard** para mudar algo:
-   - Primeiros passos: **Microfone → Permitir**; **Ativar o teclado → Abrir** e ligue "Teclado de voz" (o Android avisa que teclados podem ler o que você digita: o app só lê o texto antes do cursor para acertar espaço e maiúscula).
-   - **URL**: já vem `https://homelab.sua-tailnet.ts.net:8460`. **Token**: cole o do comando acima. Toque em **Testar conexão**: deve listar GPT, Claude e Local com ✓.
-   - Provider padrão (botão grande), quais aparecem, idioma (pt-BR), pós-processamento e dicionário.
-3. Dica: no Samsung Keyboard/Gboard, o botão de troca de teclado (ou "Teclado de voz" em Configurações > Gerenciamento geral > Teclado) alterna para ele.
-
-### Uso (painel no estilo do ditado do Gboard)
-- **Chips no topo** (GPT · Claude · Local): escolhem o provider; a escolha fica salva. Gemini aparece quando ativado nas configurações.
-- **Microfone central**: toque para começar a falar e toque de novo para terminar, ou segure para falar e solte para enviar. O anel em volta segue o volume da voz.
-- **⌨** volta ao teclado anterior (Gboard/Samsung); segurar abre o seletor de teclados. **↶** desfaz o último ditado (vira **✕** cancelar durante a gravação). **⌫** apaga (segure para repetir), **↵** enter/enviar. A engrenagem abre as configurações.
-
-| Repouso | Gravando | Tema escuro |
-|---|---|---|
-| ![](docs/screenshots/teclado.png) | ![](docs/screenshots/teclado-gravando.png) | ![](docs/screenshots/teclado-escuro.png) |
+O app abre com um painel de estado ("Pronto para ditar" ou os passos que faltam), um campo para experimentar o teclado, e as seções Transcrição, Escrita, Teclado, Figurinhas e Servidor. O relay já vem configurado e só aparece em Servidor, se precisar trocar.

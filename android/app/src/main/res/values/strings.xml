@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Voice Keyboard</string>
-    <string name="ime_name">Teclado de voz</string>
-    <string name="subtype_label">Voz (pt-BR)</string>
+    <string name="app_name">Dita</string>
+    <string name="ime_name">Dita</string>
+    <string name="subtype_label">Português (Brasil)</string>
 </resources>

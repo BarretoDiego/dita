@@ -100,6 +100,8 @@ internal fun SettingsHome(
             RowDivider(CategoryInset)
             CategoryRow(Pane.KEYBOARD, keyboardSummary(s)) { onOpen(Pane.KEYBOARD) }
             RowDivider(CategoryInset)
+            CategoryRow(Pane.SHORTCUTS, shortcutsSummary(s)) { onOpen(Pane.SHORTCUTS) }
+            RowDivider(CategoryInset)
             CategoryRow(Pane.DICTATION, dictationSummary(s)) { onOpen(Pane.DICTATION) }
         }
         Group(null, top = Gap.gutter) {

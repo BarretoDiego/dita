@@ -2,4 +2,6 @@
 <paths>
     <files-path name="stickers" path="stickers/" />
     <cache-path name="share" path="share/" />
+    <!-- Fotos e imagens temporárias dos atalhos (apagadas depois do envio). -->
+    <cache-path name="capture" path="capture/" />
 </paths>

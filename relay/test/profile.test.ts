@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { request } from 'node:http';
 import { createHttpHandler } from '../src/core/http.ts';
 import type { VoiceCore } from '../src/core/index.ts';
-import { ProfileStore, validateProfile } from '../src/core/profile.ts';
+import { MAX_PINNED_SHORTCUTS, ProfileStore, SHORTCUTS, validateProfile } from '../src/core/profile.ts';
 import { startListeners } from '../src/listen.ts';
 
 const TOKEN = 'q'.repeat(64);
@@ -22,6 +22,7 @@ const sample = {
   language: 'pt-BR', postprocess: true, dictionary: 'deploy\nlogin => plugin', defaultProvider: 'claude',
   enabledProviders: ['chatgpt', 'claude', 'local'], openIn: 'LAST', glide: true, haptics: false, learn: true,
   toggleRight: true, kbSize: 'NORMAL', numberRow: false, lightMotion: true, lightAngle: 315, futuroCampo: { x: 1 },
+  shortcuts: { enabled: ['paste', 'clipboard', 'camera', 'undo'], pinned: ['paste', 'camera'] },
 };
 
 test('validateProfile: campos conhecidos com tipo certo, desconhecidos passam', () => {
@@ -40,6 +41,29 @@ test('validateProfile: campos conhecidos com tipo certo, desconhecidos passam', 
   assert.ok(validateProfile({ defaultProvider: 'siri' }).length);
   assert.ok(validateProfile({ enabledProviders: ['chatgpt', 'x'] }).length);
   assert.ok(validateProfile({ kbSize: 'HUGE', glide: 'sim' }).length === 2);
+});
+
+test('validateProfile: atalhos (ids conhecidos ou no formato, fixos dentro dos ligados, até 4)', () => {
+  const ok = (shortcuts: unknown) => assert.deepEqual(validateProfile({ shortcuts }), [], JSON.stringify(shortcuts));
+  const bad = (shortcuts: unknown, hint: string) =>
+    assert.ok(validateProfile({ shortcuts }).some((e) => e.includes(hint)), `${JSON.stringify(shortcuts)} deveria falhar com ${hint}`);
+  ok({ enabled: [], pinned: [] });
+  ok({ enabled: ['paste', 'camera'] });
+  ok({ enabled: ['paste', 'futureThing_2'], pinned: ['futureThing_2'] });
+  ok({ enabled: SHORTCUTS, pinned: SHORTCUTS.slice(0, MAX_PINNED_SHORTCUTS) });
+  bad('paste', 'shortcuts');
+  bad([], 'shortcuts');
+  bad({ pinned: [] }, 'shortcuts.enabled');
+  bad({ enabled: 'paste' }, 'shortcuts.enabled');
+  bad({ enabled: ['paste', 3] }, 'shortcuts.enabled');
+  bad({ enabled: ['paste', 'paste'] }, 'shortcuts.enabled');
+  bad({ enabled: ['a'.repeat(33)] }, 'shortcuts.enabled');
+  bad({ enabled: ['com espaço'] }, 'shortcuts.enabled');
+  bad({ enabled: ['1paste'] }, 'shortcuts.enabled');
+  bad({ enabled: Array.from({ length: 65 }, (_, i) => `x${i}`) }, 'shortcuts.enabled');
+  bad({ enabled: ['paste'], pinned: ['camera'] }, 'fora de enabled');
+  bad({ enabled: SHORTCUTS, pinned: SHORTCUTS.slice(0, 5) }, 'shortcuts.pinned');
+  bad({ enabled: ['paste'], pinned: 'paste' }, 'shortcuts.pinned');
 });
 
 test('HTTP: GET/PUT /v1/profile, 409 com o atual, limite de 256 KB, arquivo 0600', async (t) => {

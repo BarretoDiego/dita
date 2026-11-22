@@ -21,6 +21,14 @@ const MODES = ['SYSTEM', 'LIGHT', 'DARK'];
 // Acabamentos: a lista oficial está em shared/themes.json e cresce com o app; o relay aceita qualquer nome no formato.
 const FINISH = /^[A-Z][A-Z_]{1,31}$/;
 const PROVIDERS = ['chatgpt', 'claude', 'gemini', 'local'];
+/** Atalhos que o app conhece hoje; versões novas trazem outros, então qualquer id no formato passa. */
+export const SHORTCUTS = [
+  'paste', 'clipboard', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera', 'gallery',
+  'scanText', 'scanQr', 'dictation', 'emoji', 'stickers', 'bitwarden', 'switchKeyboard', 'settings',
+];
+const SHORTCUT_ID = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+export const MAX_PINNED_SHORTCUTS = 4;
+const MAX_SHORTCUTS = 64;
 
 type Check = (v: unknown) => boolean;
 const isBool: Check = (v) => typeof v === 'boolean';
@@ -45,6 +53,26 @@ const themeErrors = (t: unknown, where: string, needId: boolean): string[] => {
   return errs;
 };
 
+const isShortcutId = (v: unknown): v is string => typeof v === 'string' && (SHORTCUTS.includes(v) || SHORTCUT_ID.test(v));
+
+/** `shortcuts: { enabled: [ids na ordem do painel], pinned: [ids na barra] }`, com pinned ⊆ enabled e no máximo 4. */
+const shortcutErrors = (v: unknown): string[] => {
+  if (!isObj(v)) return ['shortcuts deve ser objeto'];
+  const errs: string[] = [];
+  const list = (k: 'enabled' | 'pinned', max: number): string[] | null => {
+    const a = v[k];
+    if (!Array.isArray(a) || a.length > max || !a.every(isShortcutId) || new Set(a).size !== a.length) {
+      errs.push(`shortcuts.${k} inválido`);
+      return null;
+    }
+    return a as string[];
+  };
+  const enabled = list('enabled', MAX_SHORTCUTS);
+  const pinned = v.pinned === undefined ? [] : list('pinned', MAX_PINNED_SHORTCUTS);
+  if (enabled && pinned && !pinned.every((id) => enabled.includes(id))) errs.push('shortcuts.pinned fora de enabled');
+  return errs;
+};
+
 /** Confere os campos conhecidos; campos desconhecidos passam (versões futuras do app). */
 export const validateProfile = (p: unknown): string[] => {
   if (!isObj(p)) return ['profile deve ser objeto'];
@@ -66,6 +94,7 @@ export const validateProfile = (p: unknown): string[] => {
   opt('lightMotion', isBool);
   opt('lightAngle', (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 359);
   opt('keyFont', isStr(64));
+  if (p.shortcuts !== undefined) errs.push(...shortcutErrors(p.shortcuts));
   return errs;
 };
 

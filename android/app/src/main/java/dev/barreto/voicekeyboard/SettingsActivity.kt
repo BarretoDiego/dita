@@ -369,6 +369,7 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppe
                     )
                     Pane.APPEARANCE -> AppearancePane(s, { s = it }, back)
                     Pane.KEYBOARD -> KeyboardPane(s, { s = it }, resumeTick, onResetLearned = { prefs.resetLearned(ctx.filesDir) }, onBack = back)
+                    Pane.SHORTCUTS -> ShortcutsPane(s, { s = it }, back)
                     Pane.DICTATION -> DictationPane(s, { s = it }, server, onLanguage = { sheet = "language" }, onDictionary = { sheet = "dictionary" }, onBack = back)
                     Pane.PASSWORDS -> PasswordsPane(s, { s = it }, back)
                     Pane.SERVER -> ServerPane(

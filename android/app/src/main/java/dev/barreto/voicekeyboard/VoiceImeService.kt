@@ -47,6 +47,8 @@ sealed interface Phase {
 class InlineChip(val id: Long, val view: android.widget.inline.InlineContentView, val pinned: Boolean)
 
 enum class Shift { OFF, ONCE, LOCK }
+/** Painel aberto no lugar das teclas (mesma altura): atalhos, copiados ou cursor. */
+enum class KbPanel { NONE, SHORTCUTS, CLIPBOARD, CURSOR }
 enum class EnterAction { RETURN, SEARCH, SEND, GO, NEXT, PREVIOUS, DONE }
 
 class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistryOwner {
@@ -77,6 +79,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     var shift by mutableStateOf(Shift.OFF)
         private set
     var suggestions by mutableStateOf<List<String>>(emptyList())
+        private set
+    /** Há uma palavra sendo digitada (a faixa mostra sugestões, não os atalhos). */
+    var typingWord by mutableStateOf(false)
         private set
     var enterAction by mutableStateOf(EnterAction.RETURN)
         private set
@@ -118,6 +123,32 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         private set
 
     private var lastProfilePull = 0L
+
+    // ---- Atalhos, copiados e captura ----
+    var panel by mutableStateOf(KbPanel.NONE)
+        private set
+    private val clipboard = ClipboardHistory()
+    /** Histórico do que foi copiado (fixados primeiro). Só neste celular, nunca sincronizado. */
+    var clips by mutableStateOf<List<Clip>>(emptyList())
+        private set
+    /** Último copiado nos últimos 2 minutos, para o chip "Colar" da barra (some depois de usado). */
+    var recentClip by mutableStateOf<Clip?>(null)
+        private set
+    private var chipUsedAt = -1L
+    private var recentJob: Job? = null
+    private var clipListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
+    /** Seleção atual no campo (copiar/recortar só com algo selecionado). */
+    var hasSelection by mutableStateOf(false)
+        private set
+    /** Painel do cursor: setas estendem a seleção. */
+    var selecting by mutableStateOf(false)
+    private var bitwardenInstalled = false
+    /** O campo recebe imagem pelo teclado (commitContent)? Câmera e galeria ficam apagadas se não. */
+    var acceptsImages by mutableStateOf(false)
+        private set
+    /** O que o campo atual permite nos atalhos. */
+    val shortcutContext: ShortcutContext
+        get() = ShortcutContext(secret = this.field.isSecret, voice = this.field.voice, emoji = this.field.emoji, bitwardenInstalled = bitwardenInstalled)
 
     // ---- Luz que segue o movimento (só com o teclado aberto e acabamento brilhante) ----
     var tiltLight by mutableStateOf(lightVector(315))
@@ -188,6 +219,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         mode = settings.startMode
         recentEmojis = prefs.recentEmojis()
         loadLexicon()
+        startClipboard()
+        CaptureInbox.sweep(this)
         scope.launch {
             val paint = android.graphics.Paint()
             emojiData = withContext(Dispatchers.Default) { assets.open("emoji.tsv").use { EmojiData.load(it) { e -> paint.hasGlyph(e) } } }
@@ -273,6 +306,10 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         enterSession(attribute, restarting)
+        // Voltou da câmera/galeria/leitor para o app de origem: o resultado entra neste campo.
+        if (attribute != null && attribute.inputType != InputType.TYPE_NULL) {
+            scope.launch { delay(250); deliverCapture() }
+        }
     }
 
     /**
@@ -318,6 +355,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         loadLexicon()
         stickerTick++
         emojiQuery = null
+        if (!restarting) { panel = KbPanel.NONE; selecting = false }
+        refreshClips()
         if (!restarting) {
             lastInserted = null
             lastGlide = null
@@ -361,7 +400,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val opts = info?.imeOptions ?: 0
         field = FieldSpec.from(type, opts)
         plainField = !field.suggestions
-        bitwardenFallback = Bitwarden.wantsFallback(field.kind, info?.hintText?.toString()) && Bitwarden.installedPackage(this) != null
+        bitwardenInstalled = Bitwarden.installedPackage(this) != null
+        bitwardenFallback = Bitwarden.wantsFallback(field.kind, info?.hintText?.toString()) && bitwardenInstalled
+        hasSelection = (info?.initialSelEnd ?: 0) > (info?.initialSelStart ?: 0)
+        acceptsImages = info != null && Mime.acceptsImage(androidx.core.view.inputmethod.EditorInfoCompat.getContentMimeTypes(info).toList())
+        // Campo de senha: fecha o que ele não permite (copiados), mas deixa o painel e o cursor.
+        if (panel == KbPanel.CLIPBOARD && !Shortcuts.available(ShortcutId.CLIPBOARD, shortcutContext)) panel = KbPanel.NONE
         page = field.page
         if (field.isSecret) abortDictation()
         // Senha nunca vai para a nuvem: sai do ditado.
@@ -383,6 +427,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        hasSelection = newSelEnd != newSelStart
         val g = lastGlide
         if (g != null && currentInputConnection?.getTextBeforeCursor(g.length, 0)?.toString() != g) {
             lastGlide = null
@@ -546,6 +591,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     override fun onDestroy() {
         updateSensor(false)
+        clipListener?.let { getSystemService(android.content.ClipboardManager::class.java)?.removePrimaryClipChangedListener(it) }
         recorder.cancel()
         scope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
@@ -561,6 +607,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (phase !is Phase.Transcribing) phase = Phase.Idle
         level = 0f
         emojiQuery = null
+        panel = KbPanel.NONE
         setModeInternal(KbMode.KEYS)
     }
 
@@ -571,6 +618,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (!field.emoji) return
         haptic()
         emojiQuery = null
+        panel = KbPanel.NONE
         if (phase is Phase.Recording) recorder.cancel()
         if (phase !is Phase.Transcribing) phase = Phase.Idle
         mode = KbMode.EMOJI
@@ -635,6 +683,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun startDictationFromKeys() {
         if (!field.voice) return
         haptic()
+        panel = KbPanel.NONE
         setModeInternal(KbMode.VOICE)
         if (phase is Phase.Recording || phase is Phase.Transcribing) return
         phase = Phase.Idle
@@ -1005,6 +1054,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     private fun refreshSuggestions() {
+        typingWord = lastGlide != null || currentWord().isNotEmpty()
         emojiSuggestion = if (plainField || mode != KbMode.KEYS) null else {
             val w = if (lastGlide != null) lastGlide!!.trim() else currentWord()
             if (w.length >= 3) emojiData?.forWord(w, 1)?.firstOrNull()?.char else null
@@ -1059,6 +1109,257 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun haptic() = feel(Haptic.TAP)
 
+    // ---- Atalhos ----
+
+    /** Botão de atalhos da barra: abre o painel; com um painel aberto, volta às teclas (ou aos emojis). */
+    fun togglePanel() {
+        haptic()
+        emojiQuery = null
+        selecting = false
+        panel = if (panel == KbPanel.NONE) KbPanel.SHORTCUTS else KbPanel.NONE
+    }
+
+    /** Troca de painel por dentro (voltar dos copiados ou do cursor para os atalhos). */
+    fun runPanel(p: KbPanel) {
+        haptic()
+        selecting = false
+        panel = p
+    }
+
+    fun closePanel() {
+        selecting = false
+        panel = KbPanel.NONE
+    }
+
+    fun runShortcut(id: ShortcutId) {
+        if (!Shortcuts.available(id, shortcutContext)) { feel(Haptic.REJECT); return }
+        val ic = currentInputConnection
+        when (id) {
+            ShortcutId.PASTE -> { haptic(); paste(); closePanel() }
+            ShortcutId.CLIPBOARD -> { haptic(); refreshClips(); panel = KbPanel.CLIPBOARD }
+            ShortcutId.CURSOR -> { haptic(); selecting = false; panel = KbPanel.CURSOR }
+            ShortcutId.COPY, ShortcutId.CUT -> {
+                if (ic == null || ic.getSelectedText(0).isNullOrEmpty()) {
+                    feel(Haptic.REJECT)
+                    toast(if (id == ShortcutId.COPY) "Selecione um texto para copiar" else "Selecione um texto para recortar")
+                    return
+                }
+                feel(Haptic.CONFIRM)
+                ic.performContextMenuAction(if (id == ShortcutId.COPY) android.R.id.copy else android.R.id.cut)
+                closePanel()
+            }
+            ShortcutId.SELECT_ALL -> { haptic(); ic?.performContextMenuAction(android.R.id.selectAll) }
+            ShortcutId.UNDO -> { haptic(); chord(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON) }
+            ShortcutId.REDO -> { haptic(); chord(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON) }
+            ShortcutId.CAMERA -> startCapture(CaptureMode.CAMERA)
+            ShortcutId.GALLERY -> startCapture(CaptureMode.GALLERY)
+            ShortcutId.SCAN_TEXT -> startCapture(CaptureMode.SCAN_TEXT)
+            ShortcutId.SCAN_QR -> startCapture(CaptureMode.SCAN_QR)
+            ShortcutId.DICTATION -> { closePanel(); startDictationFromKeys() }
+            ShortcutId.EMOJI -> { emojiTab = 0; showEmoji() }
+            ShortcutId.STICKERS -> { emojiTab = 1; showEmoji() }
+            ShortcutId.BITWARDEN -> { closePanel(); openBitwarden() }
+            ShortcutId.SWITCH_KEYBOARD -> { closePanel(); switchKeyboard() }
+            ShortcutId.SETTINGS -> { haptic(); closePanel(); openSettings() }
+        }
+    }
+
+    /** Tecla com modificadores (Ctrl+Z, Ctrl+Shift+Z), como um teclado físico. */
+    private fun chord(code: Int, meta: Int) {
+        val ic = currentInputConnection ?: return
+        lastGlide = null
+        autoSpaced = false
+        val t = SystemClock.uptimeMillis()
+        val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, meta, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags))
+        ic.sendKeyEvent(KeyEvent(t, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0, meta, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags))
+    }
+
+    /** Painel do cursor: setas, início e fim. Com "Selecionar" ligado, estende a seleção (Shift). */
+    fun cursorKey(code: Int) {
+        val ic = currentInputConnection ?: return
+        feel(Haptic.TICK)
+        lastGlide = null
+        autoSpaced = false
+        if (!selecting) { sendDownUpKeyEvents(code); return }
+        val t = SystemClock.uptimeMillis()
+        val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+        val shift = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        val vk = android.view.KeyCharacterMap.VIRTUAL_KEYBOARD
+        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 0, shift, vk, 0, flags))
+        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, shift, vk, 0, flags))
+        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, shift, vk, 0, flags))
+        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0, vk, 0, flags))
+    }
+
+    /** Repete a seta enquanto pressionada. */
+    suspend fun repeatCursor(code: Int, isPressed: () -> Boolean) {
+        cursorKey(code)
+        delay(380)
+        while (isPressed()) {
+            cursorKey(code)
+            delay(55)
+        }
+    }
+
+    fun toggleSelecting() {
+        haptic()
+        selecting = !selecting
+    }
+
+    /** Colar do sistema (o que está copiado agora); se o app não tiver o menu, insere o texto. */
+    fun paste() {
+        val ic = currentInputConnection ?: return
+        chipUsedAt = recentClip?.at ?: chipUsedAt
+        recentClip = null
+        lastGlide = null
+        autoSpaced = false
+        if (field.kind == FieldKind.RAW || !ic.performContextMenuAction(android.R.id.paste)) {
+            val text = runCatching { getSystemService(android.content.ClipboardManager::class.java)?.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+            if (!text.isNullOrEmpty()) ic.commitText(text, 1)
+        }
+    }
+
+    /** Chip "Colar" ou item dos copiados: insere aquele texto. */
+    fun pasteClip(clip: Clip) {
+        val ic = currentInputConnection ?: return
+        haptic()
+        chipUsedAt = clip.at
+        recentClip = null
+        lastGlide = null
+        autoSpaced = false
+        lastInserted = null
+        ic.commitText(clip.text, 1)
+        refreshSuggestions()
+    }
+
+    fun pinClip(clip: Clip, pinned: Boolean) {
+        if (!clipboard.setPinned(clip.id, pinned)) {
+            feel(Haptic.REJECT)
+            toast("Até ${ClipboardHistory.MAX_PINNED} fixados")
+            return
+        }
+        feel(Haptic.CONFIRM)
+        savePinnedClips()
+        refreshClips()
+    }
+
+    fun removeClip(clip: Clip) {
+        haptic()
+        clipboard.remove(clip.id)
+        if (clip.pinned) savePinnedClips()
+        refreshClips()
+    }
+
+    fun clearClips() {
+        feel(Haptic.CONFIRM)
+        clipboard.clear()
+        refreshClips()
+    }
+
+    private fun startClipboard() {
+        val file = java.io.File(noBackupFilesDir, PINNED_CLIPS)
+        if (file.exists()) clipboard.restorePinned(runCatching { file.readText() }.getOrDefault("[]"))
+        val cm = getSystemService(android.content.ClipboardManager::class.java) ?: return
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener { onClipChanged(cm) }
+        cm.addPrimaryClipChangedListener(listener)
+        clipListener = listener
+        refreshClips()
+    }
+
+    private fun onClipChanged(cm: android.content.ClipboardManager) {
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
+        // Gerenciadores de senha e o sistema marcam o que é sensível: isso nunca entra no histórico.
+        val sensitive = clip.description?.extras?.getBoolean(EXTRA_IS_SENSITIVE) == true
+        val text = if (clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
+        val incognito = (currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+        if (ClipboardHistory.shouldRecord(text, sensitive, field.isSecret, incognito)) clipboard.add(text!!)
+        refreshClips()
+    }
+
+    private fun refreshClips() {
+        clips = clipboard.items()
+        val r = clipboard.recent()?.takeIf { it.at != chipUsedAt }
+        recentClip = r
+        recentJob?.cancel()
+        if (r != null) {
+            recentJob = scope.launch {
+                delay((ClipboardHistory.RECENT_MS - (System.currentTimeMillis() - r.at)).coerceAtLeast(0) + 100)
+                refreshClips()
+            }
+        }
+    }
+
+    private fun savePinnedClips() {
+        val data = clipboard.pinnedJson()
+        scope.launch(Dispatchers.IO) {
+            val f = java.io.File(noBackupFilesDir, PINNED_CLIPS)
+            val tmp = java.io.File(noBackupFilesDir, "$PINNED_CLIPS.tmp")
+            tmp.writeText(data)
+            tmp.renameTo(f)
+        }
+    }
+
+    // ---- Câmera, galeria e leitores ----
+
+    private fun startCapture(mode: CaptureMode) {
+        val info = currentInputEditorInfo
+        val pkg = info?.packageName
+        if (pkg == null || currentInputConnection == null) { feel(Haptic.REJECT); toast("Toque num campo de texto primeiro"); return }
+        if (mode == CaptureMode.CAMERA || mode == CaptureMode.GALLERY) {
+            val accepted = androidx.core.view.inputmethod.EditorInfoCompat.getContentMimeTypes(info).toList()
+            if (!Mime.acceptsImage(accepted)) {
+                feel(Haptic.REJECT)
+                toast("Este app não aceita imagens pelo teclado. Use o botão de anexo do app.")
+                return
+            }
+        }
+        haptic()
+        closePanel()
+        CaptureInbox.request(pkg)
+        startActivity(CaptureActivity.intent(this, mode))
+    }
+
+    private fun deliverCapture() {
+        val info = currentInputEditorInfo ?: return
+        val ic = currentInputConnection ?: return
+        when (val r = CaptureInbox.take(info.packageName) ?: return) {
+            is CaptureInbox.Result.Text -> {
+                ic.commitText(r.text, 1)
+                lastInserted = null
+                lastGlide = null
+                autoSpaced = false
+                feel(Haptic.CONFIRM)
+            }
+            is CaptureInbox.Result.Image -> {
+                val err = commitImage(info, ic, r)
+                if (err != null) { feel(Haptic.REJECT); toast(err) } else feel(Haptic.CONFIRM)
+            }
+        }
+    }
+
+    /** Manda a foto/imagem como conteúdo (commitContent). O arquivo é apagado minutos depois (o app já leu). */
+    private fun commitImage(info: EditorInfo, ic: android.view.inputmethod.InputConnection, r: CaptureInbox.Result.Image): String? {
+        val accepted = androidx.core.view.inputmethod.EditorInfoCompat.getContentMimeTypes(info).toList()
+        val target = Mime.forImage(r.mime, accepted)
+        if (target == null) { r.file.delete(); return "Este app não aceita imagens pelo teclado" }
+        val file = if (target == r.mime) r.file else CaptureImages.convert(r.file, target, CaptureInbox.dir(this)).also { r.file.delete() }
+        if (file == null) return "Não deu para preparar a imagem"
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, StickerSender.authority(this), file)
+        val content = androidx.core.view.inputmethod.InputContentInfoCompat(uri, android.content.ClipDescription("Foto", arrayOf(target)), null)
+        val ok = androidx.core.view.inputmethod.InputConnectionCompat.commitContent(
+            ic, info, content, androidx.core.view.inputmethod.InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null,
+        )
+        if (!ok) { file.delete(); return "O app recusou a imagem" }
+        scope.launch {
+            delay(CAPTURE_KEEP_MS)
+            withContext(Dispatchers.IO) { file.delete() }
+        }
+        return null
+    }
+
+    private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+
     fun feel(kind: Haptic) {
         if (settings.haptics) composeView?.haptic(kind)
     }
@@ -1067,5 +1368,10 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         const val HOLD_THRESHOLD_MS = 350L
         const val MIN_AUDIO_MS = 300L
         const val MAX_INLINE = 6
+        private const val PINNED_CLIPS = "clips_pinned.json"
+        /** ClipDescription.EXTRA_IS_SENSITIVE (API 33); o mesmo nome vale para quem marca antes disso. */
+        private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
+        /** Tempo para o app de destino ler a foto antes de ela ser apagada. */
+        private const val CAPTURE_KEEP_MS = 10 * 60 * 1000L
     }
 }

@@ -258,13 +258,23 @@
             android:noHistory="true"
             android:theme="@style/Theme.VoiceKeyboard.Transparent" />
 
+        <!-- Câmera, galeria e leitores abertos pelos atalhos do teclado. Tarefa própria (taskAffinity vazio):
+             ao fechar, volta para a conversa, nunca para as configurações do Dita. -->
+        <activity
+            android:name=".CaptureActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.VoiceKeyboard.Transparent" />
+
         <activity
             android:name=".StickersActivity"
             android:exported="false"
             android:label="Figurinhas"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- Figurinhas enviadas pelo teclado (commitContent). -->
+        <!-- Figurinhas, fotos e imagens enviadas pelo teclado (commitContent). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

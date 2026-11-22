@@ -187,13 +187,24 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 }
                 val gear: @Composable () -> Unit = { StripIcon(Icons.Outlined.Settings, "Configurações do Dita", onClick = ime::openSettings) }
                 val micOrSpacer: @Composable () -> Unit = { if (ime.field.voice) mic() else Spacer(Modifier.width(44.dp)) }
-                if (right) gear() else micOrSpacer()
+                // Atalhos ao lado das configurações, do lado oposto ao microfone.
+                if (right) { gear(); ShortcutsButton(ime) } else micOrSpacer()
                 // Nos emojis a faixa de cima vira a barra de abas: sobra mais altura para a grade (ainda mais deitado).
-                androidx.compose.animation.Crossfade(ime.mode == KbMode.EMOJI, Modifier.weight(1f), tween(160), label = "stripCenter") { emoji ->
-                    if (emoji) EmojiTabs(ime, Modifier.fillMaxWidth()) else StripCenter(ime, Modifier.fillMaxWidth())
+                // Com um painel aberto, mostra o título dele.
+                val center = when {
+                    ime.panel != KbPanel.NONE -> 2
+                    ime.mode == KbMode.EMOJI -> 1
+                    else -> 0
+                }
+                androidx.compose.animation.Crossfade(center, Modifier.weight(1f), tween(160), label = "stripCenter") { which ->
+                    when (which) {
+                        2 -> PanelTitle(ime, Modifier.fillMaxWidth())
+                        1 -> EmojiTabs(ime, Modifier.fillMaxWidth())
+                        else -> StripCenter(ime, Modifier.fillMaxWidth())
+                    }
                 }
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = ime.emojiSuggestion != null,
+                    visible = ime.emojiSuggestion != null && ime.panel == KbPanel.NONE,
                     enter = scaleIn(Motion.settle, initialScale = 0.4f) + fadeIn(tween(120)),
                     exit = scaleOut(tween(120), targetScale = 0.6f) + fadeOut(tween(100)),
                 ) {
@@ -209,22 +220,36 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                     androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
                     }
                 }
-                if (right) micOrSpacer() else gear()
+                if (right) micOrSpacer() else { ShortcutsButton(ime); gear() }
             }
         }
         with(anim) {
+            // Corpo: teclas, emojis ou um painel de atalhos (todos na mesma altura).
+            val body = if (ime.panel != KbPanel.NONE) ime.panel.name else if (ime.mode == KbMode.EMOJI) "EMOJI" else "KEYS"
             AnimatedContent(
-                targetState = ime.mode == KbMode.EMOJI,
+                targetState = body,
                 transitionSpec = {
-                    (fadeIn(tween(200, delayMillis = 40)) + slideInVertically(tween(240)) { it / 14 }) togetherWith fadeOut(tween(120))
+                    val panels = targetState !in setOf("KEYS", "EMOJI") || initialState !in setOf("KEYS", "EMOJI")
+                    if (panels) {
+                        // Painel abre crescendo de leve a partir do botão; fecha só esmaecendo, rápido.
+                        (fadeIn(Motion.quick(180)) + scaleIn(Motion.settle, initialScale = 0.96f)) togetherWith fadeOut(Motion.quick(110))
+                    } else {
+                        (fadeIn(tween(200, delayMillis = 40)) + slideInVertically(tween(240)) { it / 14 }) togetherWith fadeOut(tween(120))
+                    }
                 },
-                label = "emoji",
+                label = "body",
                 modifier = Modifier.animateEnterExit(
                     enter = fadeIn(tween(220, delayMillis = 60)) + slideInVertically(tween(260)) { it / 10 },
                     exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 12 },
                 ),
-            ) { emoji: Boolean ->
-                if (emoji) EmojiPanel(ime) else KeysPanel(ime)
+            ) { which: String ->
+                when (which) {
+                    "SHORTCUTS" -> ShortcutsGrid(ime)
+                    "CLIPBOARD" -> ClipboardPanel(ime)
+                    "CURSOR" -> CursorPanel(ime)
+                    "EMOJI" -> EmojiPanel(ime)
+                    else -> KeysPanel(ime)
+                }
             }
         }
     }
@@ -237,7 +262,13 @@ private fun StripCenter(ime: VoiceImeService, modifier: Modifier) {
     when {
         chips.isNotEmpty() -> InlineAutofillRow(chips, modifier)
         ime.bitwardenFallback -> BitwardenShortcut(ime, modifier)
-        else -> Suggestions(ime, modifier)
+        else -> {
+            // Sem palavra em andamento: o chip "Colar" e os atalhos fixados ocupam a faixa.
+            val idle = ime.suggestions.isEmpty() && (ime.plainField || !ime.typingWord)
+            androidx.compose.animation.Crossfade(idle, modifier, tween(160), label = "idleStrip") { i ->
+                if (i) IdleStrip(ime, Modifier.fillMaxWidth()) else Suggestions(ime, Modifier.fillMaxWidth())
+            }
+        }
     }
 }
 

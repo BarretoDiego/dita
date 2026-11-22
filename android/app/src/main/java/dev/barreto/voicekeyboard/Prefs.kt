@@ -57,6 +57,8 @@ data class AppSettings(
     val customThemes: String = "[]",
     /** Muda quando o usuário apaga o que o teclado aprendeu. */
     val learnedResetAt: Long = 0L,
+    /** Atalhos ligados (na ordem do painel) e os fixos na barra. */
+    val shortcuts: ShortcutPrefs = Shortcuts.DEFAULT,
 ) {
     val allUrls: List<String> get() = (listOf(relayUrl) + relayFallbacks.lines()).map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
 
@@ -162,6 +164,10 @@ class Prefs(context: Context) {
             lightAngle = sp.getInt("lightAngle", d.lightAngle),
             keyFont = sp.getString("keyFont", d.keyFont)?.takeIf { it.isNotBlank() } ?: d.keyFont,
             learnedResetAt = sp.getLong("learnedResetAt", 0L),
+            // Sem a chave: padrão do catálogo. Vazia: o usuário desligou todos.
+            shortcuts = if (sp.contains("shortcutsEnabled")) {
+                Shortcuts.normalize(Shortcuts.decode(sp.getString("shortcutsEnabled", "")!!), Shortcuts.decode(sp.getString("shortcutsPinned", "")!!))
+            } else d.shortcuts,
         )
     }
 
@@ -216,6 +222,9 @@ class Prefs(context: Context) {
             putBoolean("lightMotion", s.lightMotion)
             putInt("lightAngle", s.lightAngle)
             putString("keyFont", s.keyFont.ifBlank { "system" })
+            val sc = Shortcuts.normalize(s.shortcuts.enabled, s.shortcuts.pinned)
+            putString("shortcutsEnabled", Shortcuts.encode(sc.enabled))
+            putString("shortcutsPinned", Shortcuts.encode(sc.pinned))
         }
     }
 }

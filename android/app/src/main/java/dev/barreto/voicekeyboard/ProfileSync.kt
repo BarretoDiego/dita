@@ -56,6 +56,7 @@ object ProfileSync {
             .put("numberRow", s.numberRow)
             .put("lightMotion", s.lightMotion)
             .put("lightAngle", s.lightAngle)
+            .put("shortcuts", Shortcuts.toJson(s.shortcuts))
             .apply { if (!KeyFonts.isLocalOnly(s.keyFont)) put("keyFont", s.keyFont) }
     }
 
@@ -107,6 +108,7 @@ object ProfileSync {
         if (p.has("numberRow")) out = out.copy(numberRow = p.getBoolean("numberRow"))
         if (p.has("lightMotion")) out = out.copy(lightMotion = p.getBoolean("lightMotion"))
         if (p.has("lightAngle")) out = out.copy(lightAngle = p.getInt("lightAngle").mod(360))
+        Shortcuts.fromJson(p.optJSONObject("shortcuts"))?.let { out = out.copy(shortcuts = it) }
         p.optString("keyFont").takeIf { it.isNotBlank() && (!KeyFonts.isLocalOnly(it) || fontExists(it)) }
             ?.let { out = out.copy(keyFont = it) }
         return out

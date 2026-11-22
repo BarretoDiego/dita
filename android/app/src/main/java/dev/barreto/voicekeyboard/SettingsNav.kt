@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
@@ -40,6 +41,7 @@ internal enum class Pane(val title: String, val icon: ImageVector) {
     HOME("Dita", Icons.Outlined.Palette),
     APPEARANCE("Aparência", Icons.Outlined.Palette),
     KEYBOARD("Teclado", Icons.Outlined.Keyboard),
+    SHORTCUTS("Atalhos", Icons.Outlined.GridView),
     DICTATION("Ditado", Icons.Outlined.Mic),
     PASSWORDS("Senhas", Icons.Outlined.Key),
     STICKERS("Figurinhas", Icons.Outlined.EmojiEmotions),

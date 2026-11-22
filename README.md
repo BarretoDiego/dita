@@ -12,7 +12,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 - `desktop/`: Dita Desktop (Tauri), roda o relay no seu computador e pareia o celular por QR.
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/dita-0.3.1.apk`: APK pessoal do dono (URL e token do relay embutidos, build com `-Pdita.personal=true`). Builds de release comuns saem sem token e pedem o QR do Dita Desktop na primeira abertura.
+- `dist/dita-0.10.0.apk` é o instalador que permite parear pelo QR do Dita Desktop. O instalador pessoal `dist/dita-0.10.0-pessoal.apk` já inclui a URL e o token do relay do dono.
 - `docs/brand/`: ícone (SVG e PNG 512) e imagem de divulgação.
 
 ## Providers: o que cada um usa
@@ -84,8 +84,26 @@ Variáveis em `env`: `VOICE_RELAY_TOKEN`, `VOICE_RELAY_PORT`, `VOICE_CODEX_HOME`
 - `GET /v1/pair` → `{ name, version, providers }` (Bearer; confirma o pareamento). `POST /v1/pair/claim`, `GET /v1/pair/claim/<id>` (segredo no header `X-Pair-Secret`; `?secret=` continua aceito para apps antigos) e `POST /v1/pair/claim/<id>/ack` são o pareamento por QR, sem Bearer e com limite por IP (atrás do `tailscale serve`, vale o último salto do `X-Forwarded-For`) (ver "App de desktop e pareamento"). Tokens aceitos: o mestre (`VOICE_RELAY_TOKEN`) e os de cada aparelho pareado.
 - `GET /v1/profile`, `PUT /v1/profile` (`{baseVersion, updatedAt, profile}`; 409 com o atual se a versão mudou; até 256 KB) e `GET /v1/profile/events` (SSE): tema e preferências do teclado, sincronizados entre celular e desktop.
 - `POST /v1/transcribe?provider=chatgpt|claude|gemini|local&language=pt-BR&postprocess=0|1`: corpo é o áudio (WAV 16 kHz mono de preferência; outros formatos passam por ffmpeg); header opcional `X-Voice-Dictionary` (base64 do dicionário em UTF-8). Resposta: `{ text, raw, provider, language, postprocessed, audioMs, elapsedMs }`. Com `provider=local` o relay ignora `postprocess=1` (o texto do motor local nunca vai para a correção na nuvem).
+- `POST /v1/rewrite` recebe JSON com `text` (até 4.000 caracteres), `agent` (`ollama`, `codex`, `claude` ou `api`) e `tone` (`professional`, `casual`, `direct` ou `kind`). Exige o token do relay e devolve `{ text }`. Codex usa o login ChatGPT e Claude usa o Claude Code em modo texto, com ferramentas desligadas.
 - `POST /v1/sticker?start=0&duration=5`: corpo é uma imagem (png, jpeg, webp, gif) ou vídeo curto (mp4, webm, mov), até 25 MB; o formato vem dos bytes (o `Content-Type` só ajuda). Devolve figurinha do WhatsApp em `image/webp`: 512x512 com fundo transparente, estática < 100 KB, ou animada (GIF com vários quadros ou vídeo) < 500 KB, até 10 s e 15 fps, em loop. `start`/`duration` (segundos, `duration` ≤ 10) escolhem o trecho. Se não couber, o relay baixa qualidade, fps e duração; se mesmo assim passar, responde 422. Headers `X-Sticker-Animated: 1|0` e `X-Sticker-Bytes`. A mídia passa por uma pasta temporária apagada ao responder.
 - `GET /v1/search?source=youtube|ytmusic|spotify&q=<texto>&limit=<1..10, padrão 8>` (Bearer): busca do atalho **Buscar** do teclado. Resposta: `{ results: [{ title, subtitle, url, thumb?, durationS? }] }`. YouTube e YouTube Music passam pelo `yt-dlp` (sem shell, no máximo 3 ao mesmo tempo, 15 s cada); o Spotify usa a Web API com Client Credentials e só funciona com as chaves configuradas. Erros: 400 `invalid_search` (texto vazio, com mais de 200 caracteres ou fonte desconhecida), 404 `spotify_off` (Spotify sem chaves), 502 `search_failed` (falha ou tempo esgotado). Privacidade: o texto da busca vai para o YouTube ou para o Spotify; o relay não grava nada em disco, só guarda os resultados em memória por 10 minutos (até 200 buscas), e o log registra apenas a fonte e o tempo, nunca o texto.
+
+### Servidor de reescrita
+
+Em **Configurações → Teclado → Reescrita**, ative o atalho e escolha o agente inicial. Ollama é o padrão. A escolha de API envia a mensagem ao provedor configurado. Uma falha devolve um erro ao teclado e mantém o rascunho.
+
+No Dita Desktop, abra **Rede → Reescrita de mensagens** para configurar o servidor Ollama e o modelo. Em **API compatível com OpenAI**, informe a URL base do provedor, o modelo e, se necessário, a chave. Essas opções se aplicam aos celulares que usam aquele computador como relay.
+
+No homelab, ajuste as variáveis em `~/.config/voice-relay/env` e execute `systemctl --user restart voice-relay`. Use os seguintes valores conforme a instalação.
+
+| Variável | Valor |
+|---|---|
+| `DITA_REWRITE_ENABLED` | `off` desativa a reescrita para todos os clientes do relay. O padrão é ligado. |
+| `DITA_OLLAMA_URL` | Endereço do Ollama visto pelo relay. Padrão `http://127.0.0.1:11434`. Também aceita um servidor na LAN. |
+| `DITA_OLLAMA_MODEL` | Nome de um modelo instalado. Padrão `gemma3:4b`. |
+| `DITA_REWRITE_API_BASE` | URL base da API compatível com Chat Completions, incluindo o prefixo da versão, como `https://api.example.com/v1`. |
+| `DITA_REWRITE_API_MODEL` | Identificador do modelo nesse provedor. |
+| `DITA_REWRITE_API_KEY` | Chave Bearer do provedor, se exigida. Guarde no arquivo privado do relay. |
 
 ### Desenvolvimento
 ```bash
@@ -137,6 +155,7 @@ Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
 ### Uso
 - **Teclas**: linha de números no topo; segure um número para o símbolo do canto (`2` → `@`, `3` → `#`…). Segure uma vogal para acentos (á ã à â), o `c` para ç, o `.` para `? ! , : ; …`, a `,` para `@ # ; :`. Dois espaços viram ". ". Maiúscula automática no início de frase; toque duplo no shift trava. Arraste na barra de espaço para mover o cursor; segure o espaço para trocar de teclado.
 - **Deslizar para digitar**: passe o dedo pelas letras sem soltar. O espaço entra sozinho; as outras opções aparecem na barra e trocam a palavra com um toque. Funciona com palavras em português, inglês do dia a dia e os termos do dicionário.
+- **Correção automática** vem ligada em **Configurações → Teclado → Digitação**. Espaço, pontuação e Enter corrigem acentos frequentes e erros com uma alternativa clara. Toque em apagar logo depois do espaço ou da pontuação para recuperar a grafia digitada. O cálculo acontece no celular.
 - **Sugestões** na barra conforme você digita (`nao` → "não"), e um **emoji sugerido** quando a palavra tem um (`pizza` → 🍕, `kkk` → 😂).
 - **Aprende com o uso**: palavras que você digita, desliza, escolhe ou dita sobem nas sugestões e no deslizar; palavras novas (nomes, gírias, termos) passam a ser sugeridas depois de usadas duas vezes, com a grafia que você usou (`GitHub`). Fica só no aparelho (`files/learned.tsv`); dá para desligar ou apagar em Configurações > Teclado.
 - **Ditado**: o microfone da barra abre o ditado já ouvindo; o disco "voa" da barra para o centro. Toque para terminar, ou segure para falar e solte para enviar. Chips trocam o motor (GPT · Claude · Local). **⌨** volta às teclas (segure: outros teclados), **↶** desfaz o último ditado, **␣**, **⌫** e **↵** ficam à mão.
@@ -145,11 +164,12 @@ Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
 - **Emojis**: tecla 🙂 ao lado do `?123`. Recentes, 9 categorias, tons de pele (segure, ponto no canto indica), e **busca em português** pelas palavras-chave do Unicode CLDR (`coração`, `valeu`, `kkk`).
 - **Figurinhas**: aba ao lado de Emojis. Toque para enviar: no WhatsApp entra como figurinha de verdade (`image/webp.wasticker` via `commitContent`); em outros apps, como imagem.
 - **Atalhos**: o botão de grade na barra (ao lado da engrenagem) abre um painel na mesma altura das teclas: Colar, Copiados, Copiar, Recortar, Selecionar tudo, Desfazer/Refazer (Ctrl+Z / Ctrl+Shift+Z), Cursor (setas, início/fim, seleção com as setas), Câmera, Galeria, Ler texto, Ler QR, Ditar, Emojis, Figurinhas, Bitwarden, Trocar teclado e Configurações. Até 4 ficam fixados na barra quando não há palavras sugeridas; logo depois de copiar, um chip **Colar** com a prévia aparece por 2 minutos. Na própria grade, toque em **Organizar**. Segure e arraste um atalho ou toque nele, role a grade e toque na posição de destino. **Pronto** volta ao uso normal. Em Configurações > Atalhos: ligar/desligar, arrastar para reordenar (TalkBack: "Mover para cima/baixo"), fixar na barra. Sincroniza com o Desktop como `shortcuts: {enabled, pinned}`.
+  - **Reescrever** usa a seleção ou a mensagem inteira. Escolha **Profissional**, **Casual**, **Direto** ou **Gentil**. **Gerar** envia o trecho ao agente escolhido pelo relay. **Aplicar** substitui o trecho depois da revisão. **Cancelar** preserva o original.
   - **Buscar** (lupa com globo): busca digitada com as próprias teclas, em três abas, e cola o link no campo. Durante a digitação, a área de resultados mantém a altura e o texto da consulta rola até o cursor. Tocar num resultado cola o link (✓ e vibração); o ↗ abre no app; na sugestão do Google, ↖ refina a busca. Com texto selecionado, a busca já começa com ele.
     - *Google*: sugestões abertas do Google; o link é o da pesquisa.
     - *YouTube*: vídeos pelo relay (`/v1/search`, yt-dlp no computador), com miniatura, canal e duração. Sem o computador pareado, oferece o link da busca no YouTube.
     - *Música*: catálogo da Apple (iTunes Search, Brasil), sem chave, com capa, artista e duração. O link sai no serviço marcado (o último fica guardado): Spotify (pela chave do Spotify no relay; sem ela, o link da busca no Spotify), YouTube Music e YouTube (relay), Apple Music (direto) e Deezer (API aberta).
-    - Privacidade: o que você digita na busca vai para o serviço da aba (Google, Apple, e YouTube/Spotify pelo relay); fora da busca, nada do que você digita sai do teclado.
+    - Privacidade: o que você digita na busca vai para o serviço da aba (Google, Apple, e YouTube/Spotify pelo relay); a digitação comum e a correção automática são locais.
   - **Copiados**: o que foi copiado na última hora, só no aparelho (memória; os fixados num arquivo privado). Nunca guarda o que o app marcou como sensível (`EXTRA_IS_SENSITIVE`, ex.: Bitwarden) nem o que foi copiado com um campo de senha ou anônimo em foco. Nunca vai para o perfil sincronizado.
   - **Câmera e Galeria**: o app de câmera do sistema tira a foto (o Dita não pede a permissão da câmera) e ela entra no campo de origem por `commitContent` quando a conversa volta; se o app não aceita imagem pelo teclado, o atalho fica apagado e avisa. A foto temporária (`cache/capture`) é apagada 10 minutos depois do envio.
   - **Ler texto**: foto → ML Kit Text Recognition no aparelho → revisar → inserir; a foto é apagada logo após a leitura. **Ler QR** usa o leitor do Google Play services.
@@ -199,9 +219,7 @@ Dados embutidos em `app/src/main/assets/`:
 - `emoji.tsv`: Unicode 16 (`emoji-test.txt`) + nomes e palavras-chave em português do CLDR 46.
 
 ### Instalar no S24
-O pacote continua `dev.barreto.voicekeyboard`: a 0.3.1 instala **por cima** da versão anterior (mesma assinatura), mantendo o que já foi configurado.
-
-Download pela tailnet: `https://homelab.sua-tailnet.ts.net:8461/voice-keyboard.apk` (servidor temporário `vk-download` no homelab; some ao reiniciar). Ou por adb: `adb install -r dist/dita-0.3.1.apk`. O APK contém o token do relay: não compartilhe fora da sua tailnet.
+Com o S24 conectado e a depuração USB autorizada, execute `adb install -r dist/dita-0.10.0.apk` a partir da raiz do projeto. A assinatura e o identificador `dev.barreto.voicekeyboard` permitem atualizar a instalação e preservar as preferências. Para instalar a edição pessoal no seu próprio aparelho, use `dist/dita-0.10.0-pessoal.apk`. Esse arquivo contém a credencial do seu relay.
 
 ### Zero configuração
 O build pessoal (`-Pdita.personal=true`) embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:

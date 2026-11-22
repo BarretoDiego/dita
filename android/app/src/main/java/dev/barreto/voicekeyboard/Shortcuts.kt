@@ -18,6 +18,7 @@ enum class ShortcutId(
     PASTE("paste", "Colar", "Colar", "O que está copiado agora"),
     CLIPBOARD("clipboard", "Copiados", "Copiados", "O que você copiou na última hora"),
     SEND_TO_COMPUTER("sendclip", "Enviar ao PC", "Enviar ao computador", "Manda o que está copiado para o computador"),
+    REWRITE("rewrite", "Reescrever", "Reescrever mensagem", "Muda o tom com o agente escolhido"),
     SEARCH("search", "Buscar", "Buscar e compartilhar", "Google, YouTube e música: toque para colar o link"),
     COPY("copy", "Copiar", "Copiar", "O texto selecionado"),
     CUT("cut", "Recortar", "Recortar", "Copia e apaga a seleção"),
@@ -48,6 +49,7 @@ data class ShortcutContext(
     val secret: Boolean = false,
     val voice: Boolean = true,
     val emoji: Boolean = true,
+    val rewrite: Boolean = true,
     val bitwardenInstalled: Boolean = false,
 )
 
@@ -125,6 +127,7 @@ object Shortcuts {
     fun available(id: ShortcutId, c: ShortcutContext): Boolean = when (id) {
         ShortcutId.CLIPBOARD, ShortcutId.SEND_TO_COMPUTER, ShortcutId.SEARCH, ShortcutId.COPY, ShortcutId.CUT,
         ShortcutId.CAMERA, ShortcutId.GALLERY, ShortcutId.SCAN_TEXT, ShortcutId.SCAN_QR -> !c.secret
+        ShortcutId.REWRITE -> c.rewrite && !c.secret
         ShortcutId.DICTATION -> c.voice && !c.secret
         ShortcutId.EMOJI, ShortcutId.STICKERS -> c.emoji && !c.secret
         ShortcutId.BITWARDEN -> c.bitwardenInstalled

@@ -50,7 +50,7 @@ class InlineChip(val id: Long, val view: android.widget.inline.InlineContentView
 
 enum class Shift { OFF, ONCE, LOCK }
 /** Painel aberto no lugar das teclas (mesma altura): atalhos, copiados ou cursor. */
-enum class KbPanel { NONE, SHORTCUTS, ORDER, CLIPBOARD, CURSOR }
+enum class KbPanel { NONE, SHORTCUTS, ORDER, CLIPBOARD, CURSOR, REWRITE }
 enum class EnterAction { RETURN, SEARCH, SEND, GO, NEXT, PREVIOUS, DONE }
 
 class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistryOwner {
@@ -141,8 +141,19 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var lastProfilePull = 0L
 
     // ---- Atalhos, copiados e captura ----
-    var panel by mutableStateOf(KbPanel.NONE)
+    private var activePanel by mutableStateOf(KbPanel.NONE)
+    var panel: KbPanel
+        get() = activePanel
+        private set(value) {
+            if (activePanel == KbPanel.REWRITE && value != activePanel) {
+                rewriteJob?.cancel()
+                rewriteState = null
+            }
+            activePanel = value
+        }
+    var rewriteState by mutableStateOf<RewriteState?>(null)
         private set
+    private var rewriteJob: Job? = null
     private val clipboard = ClipboardHistory()
     /** Histórico do que foi copiado (fixados primeiro). Só neste celular, nunca sincronizado. */
     var clips by mutableStateOf<List<Clip>>(emptyList())
@@ -170,7 +181,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         private set
     /** O que o campo atual permite nos atalhos. */
     val shortcutContext: ShortcutContext
-        get() = ShortcutContext(secret = this.field.isSecret, voice = this.field.voice, emoji = this.field.emoji, bitwardenInstalled = bitwardenInstalled)
+        get() = ShortcutContext(rewrite = settings.rewriteEnabled && this.field.canRewrite, secret = this.field.isSecret, voice = this.field.voice, emoji = this.field.emoji, bitwardenInstalled = bitwardenInstalled)
 
     // ---- Luz que segue o movimento (só com o teclado aberto e acabamento brilhante) ----
     var tiltLight by mutableStateOf(lightVector(315))
@@ -215,6 +226,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Espaço posto por nós depois de uma sugestão; pontuação logo depois "come" esse espaço. */
     private var autoSpaced = false
     private var lastSpaceAt = 0L
+    private var typedLetters = ""
+    private data class Correction(val start: Int, val typed: String, val inserted: String)
+    private var undoCorrection: Correction? = null
     private var lastShiftAt = 0L
 
     private var pressAt = 0L
@@ -286,11 +300,51 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
     }
 
-    /** Palavra digitada letra a letra que acabou (espaço, pontuação, enter). */
-    private fun learnTypedWord() {
+    /** Finaliza só a palavra que o Dita acabou de digitar, no limite real do texto. */
+    private fun finishTypedWord(separator: String) {
+        val typed = typedLetters
+        typedLetters = ""
+        undoCorrection = null
         if (lastGlide != null || autoSpaced) return
-        val w = currentWord()
-        if (w.isNotEmpty()) learn(w)
+        val word = currentWord()
+        if (word.isEmpty()) return
+        val newWord = if (settings.autoCorrect && field.canCorrect && word == typed) lexicon?.correction(word) else null
+        val ic = currentInputConnection
+        if (newWord != null && ic != null) {
+            val around = ic.getSurroundingText(word.length + 1, 1, 0)
+            if (around != null && around.offset >= 0 && around.selectionStart == around.selectionEnd) {
+                val cursor = around.selectionStart
+                val left = around.text.subSequence(0, cursor).toString()
+                val preceding = left.dropLast(word.length).lastOrNull()
+                val following = around.text.getOrNull(cursor)
+                val atStart = preceding?.let { it.isWhitespace() || it in "([{«“" } ?: (around.offset == 0)
+                val atEnd = following == null || following.isWhitespace() || following in ".,;:!?…)]}»”"
+                val start = around.offset + cursor - word.length
+                if (atStart && atEnd && left.endsWith(word) && ic.setSelection(start, start + word.length)) {
+                    if (ic.commitText(newWord, 1)) {
+                        if (separator.isNotEmpty()) undoCorrection = Correction(start, typed, newWord + separator)
+                        learn(newWord)
+                        return
+                    }
+                    ic.setSelection(start + word.length, start + word.length)
+                }
+            }
+        }
+        learn(word)
+    }
+
+    private fun undoWordCorrection(ic: android.view.inputmethod.InputConnection): Boolean {
+        val last = undoCorrection ?: return false
+        undoCorrection = null
+        val around = ic.getSurroundingText(last.inserted.length, 0, 0) ?: return false
+        if (around.offset != last.start || around.selectionStart != around.selectionEnd ||
+            around.selectionStart != last.inserted.length || around.text.toString() != last.inserted) return false
+        ic.beginBatchEdit()
+        return try {
+            ic.setSelection(last.start, last.start + last.inserted.length) && ic.commitText(last.typed, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -351,6 +405,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun newSession() {
         sessionGen++
+        typedLetters = ""
+        undoCorrection = null
+        if (panel == KbPanel.REWRITE) closePanel()
         abortDictation()
     }
 
@@ -649,6 +706,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Teclado escondido: nada fica conectado em segundo plano. */
     override fun onWindowHidden() {
         super.onWindowHidden()
+        if (panel == KbPanel.REWRITE) closePanel()
         clipLink.stop()
     }
 
@@ -718,7 +776,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         haptic()
         val ic = currentInputConnection ?: return
         val b = before(1)
-        learnTypedWord()
+        finishTypedWord("")
         ic.commitText((if (b.isNotEmpty() && !b[0].isWhitespace()) " " else "") + e + " ", 1)
         prefs.pushRecentEmoji(e)
         recentEmojis = prefs.recentEmojis()
@@ -1041,6 +1099,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         // Terminal e afins não expõem o texto: manda a tecla direto.
         if (field.kind == FieldKind.RAW) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL); return }
         val ic = currentInputConnection
+        typedLetters = typedLetters.dropLast(1)
+        if (ic != null && undoWordCorrection(ic)) { refreshSuggestions(); return }
         val sel = ic?.getSelectedText(0)
         if (ic != null && sel.isNullOrEmpty() && before(1).isEmpty()) return
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
@@ -1053,7 +1113,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun enter() {
         haptic()
-        learnTypedWord()
+        finishTypedWord("")
         lastGlide = null
         autoSpaced = false
         val info = currentInputEditorInfo
@@ -1142,8 +1202,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
         var text = if (s.length == 1 && s[0].isLetter() && shift != Shift.OFF) s.uppercase() else s
         val punct = text.length == 1 && text[0] in ".,!?;:…"
-        if (punct) learnTypedWord()
         ic.beginBatchEdit()
+        if (punct) finishTypedWord(text) else {
+            undoCorrection = null
+            typedLetters = if (settings.autoCorrect && field.canCorrect && text.length == 1 && text[0].isLetter())
+                (typedLetters + text).takeLast(32) else ""
+        }
         if (punct && autoSpaced && before(1) == " ") {
             ic.deleteSurroundingText(1, 0)
             if (text[0] in ".!?…,;:") text += " "
@@ -1162,7 +1226,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val ic = currentInputConnection ?: return
         val now = SystemClock.uptimeMillis()
         val b = before(2)
-        learnTypedWord()
+        ic.beginBatchEdit()
+        finishTypedWord(" ")
         lastInserted = null
         lastGlide = null
         // Dois espaços seguidos viram ". "
@@ -1178,6 +1243,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             ic.commitText(" ", 1)
             lastSpaceAt = now
         }
+        ic.endBatchEdit()
         autoSpaced = false
         if (page == Page.SYMBOLS || page == Page.SYMBOLS2) page = Page.LETTERS
         autoShift()
@@ -1223,6 +1289,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     fun pickSuggestion(word: String) {
+        typedLetters = ""
+        undoCorrection = null
         haptic()
         val ic = currentInputConnection ?: return
         ic.beginBatchEdit()
@@ -1277,8 +1345,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             return
         }
         val upper = w.first().isUpperCase()
-        val list = lex.complete(w, 3).map { lex.display(it) }.map { if (upper) it.replaceFirstChar { c -> c.uppercaseChar() } else it }
-        suggestions = list
+        val correction = if (field.canCorrect) lex.correction(w) else null
+        val list = (listOfNotNull(correction) + lex.complete(w, 3)).map { lex.display(it) }.map { if (upper) it.replaceFirstChar { c -> c.uppercaseChar() } else it }
+        suggestions = list.distinct().take(3)
     }
 
     private fun autoShift() {
@@ -1367,10 +1436,70 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             ShortcutId.EMOJI -> { emojiTab = 0; showEmoji() }
             ShortcutId.STICKERS -> { emojiTab = 1; showEmoji() }
             ShortcutId.BITWARDEN -> { closePanel(); openBitwarden() }
+            ShortcutId.REWRITE -> openRewrite()
             ShortcutId.SEARCH -> startLinkSearch()
             ShortcutId.SWITCH_KEYBOARD -> { closePanel(); switchKeyboard() }
             ShortcutId.SETTINGS -> { haptic(); closePanel(); openSettings() }
         }
+    }
+
+    private fun openRewrite() {
+        if (!settings.rewriteEnabled || !field.canRewrite) return
+        if (!settings.isConfigured) { toast("Conecte o teclado ao relay em Ajustes"); return }
+        val target = currentInputConnection?.readRewriteTarget()
+        if (target == null) { toast("Digite ou selecione uma mensagem de até 4.000 caracteres"); return }
+        panel = KbPanel.REWRITE
+        rewriteState = RewriteState(target, settings.rewriteAgent)
+    }
+
+    fun chooseRewrite(agent: WritingAgent? = null, tone: WritingTone? = null) {
+        val state = rewriteState ?: return
+        if (!state.busy) rewriteState = state.copy(agent = agent ?: state.agent, tone = tone ?: state.tone, result = null, error = null)
+    }
+
+    fun generateRewrite() {
+        val state = rewriteState ?: return
+        if (state.busy || panel != KbPanel.REWRITE) return
+        if (!checkRewriteTarget(state)) return
+        val generation = sessionGen
+        rewriteState = state.copy(busy = true, error = null)
+        rewriteJob = scope.launch {
+            try {
+                val result = RelayClient.rewrite(settings, state.target.original, state.agent.wire, state.tone)
+                if (sessionGen == generation && panel == KbPanel.REWRITE && checkRewriteTarget(state)) {
+                    rewriteState = state.copy(result = result)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                if (sessionGen == generation && panel == KbPanel.REWRITE) {
+                    rewriteState = state.copy(error = e.localizedMessage ?: "Falha ao falar com o relay")
+                }
+            }
+        }
+    }
+
+    private fun checkRewriteTarget(state: RewriteState): Boolean {
+        if (settings.rewriteEnabled && field.canRewrite && currentInputConnection?.readRewriteTarget() == state.target) return true
+        closePanel()
+        toast("O texto ou a seleção mudou. Abra Reescrever novamente.")
+        return false
+    }
+
+    fun applyRewrite() {
+        val state = rewriteState ?: return
+        val result = state.result ?: return
+        val ic = currentInputConnection ?: return
+        if (!checkRewriteTarget(state)) return
+        ic.beginBatchEdit()
+        val applied = try {
+            val target = state.target
+            (target.selected || ic.setSelection(target.start, target.end)) &&
+                ic.getSelectedText(0)?.toString() == target.original && ic.commitText(result, 1)
+        } finally { ic.endBatchEdit() }
+        if (!applied) toast("O aplicativo não permitiu substituir o texto")
+        typedLetters = ""
+        undoCorrection = null
+        closePanel()
     }
 
     /** Tecla com modificadores (Ctrl+Z, Ctrl+Shift+Z), como um teclado físico. */

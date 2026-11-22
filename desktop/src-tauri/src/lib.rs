@@ -126,7 +126,13 @@ pub fn build_env(cfg: &Config, cfg_dir: &Path, cert: Option<&tls::CertInfo>, lan
         ("VOICE_RELAY_PROFILE_FILE".into(), cfg_dir.join("profile.json").display().to_string()),
         ("VOICE_DEFAULT_LANGUAGE".into(), "pt-BR".into()),
         ("NODE_NO_WARNINGS".into(), "1".into()),
+        ("DITA_REWRITE_ENABLED".into(), if cfg.writing.enabled { "on" } else { "off" }.into()),
     ];
+    for (key, value) in [("DITA_OLLAMA_URL", &cfg.writing.ollama_url), ("DITA_OLLAMA_MODEL", &cfg.writing.ollama_model),
+        ("DITA_REWRITE_API_BASE", &cfg.writing.api_base), ("DITA_REWRITE_API_MODEL", &cfg.writing.api_model),
+        ("DITA_REWRITE_API_KEY", &cfg.writing_api_key)] {
+        if !value.trim().is_empty() { env.push((key.into(), value.trim().into())); }
+    }
     if let Some(c) = cert.filter(|_| cfg.lan_enabled) {
         env.push(("VOICE_RELAY_TLS_CERT".into(), c.cert_path.display().to_string()));
         env.push(("VOICE_RELAY_TLS_KEY".into(), c.key_path.display().to_string()));
@@ -171,6 +177,7 @@ fn start_relay(handle: &AppHandle) -> Res<()> {
         secrets.push(cfg.gemini_api_key.clone());
     }
     secrets.extend(cfg.clip_tokens.values().cloned());
+    if !cfg.writing_api_key.is_empty() { secrets.push(cfg.writing_api_key.clone()); }
     let h = handle.clone();
     let sink: relay::LogSink = Arc::new(move |line| {
         let _ = h.emit("relay-log", line);
@@ -227,6 +234,8 @@ struct ConfigView {
     lan_port: u16,
     custom_urls: Vec<String>,
     has_gemini_key: bool,
+    writing: config::WritingServer,
+    has_writing_api_key: bool,
     local_model_path: String,
     node_path: String,
     relay_dir: String,
@@ -243,6 +252,8 @@ fn view(c: &Config) -> ConfigView {
         lan_port: c.lan_port,
         custom_urls: c.custom_urls.clone(),
         has_gemini_key: !c.gemini_api_key.is_empty(),
+        writing: c.writing.clone(),
+        has_writing_api_key: !c.writing_api_key.is_empty(),
         local_model_path: c.local_model_path.clone(),
         node_path: c.node_path.clone(),
         relay_dir: c.relay_dir.clone(),
@@ -338,6 +349,8 @@ struct SettingsInput {
     custom_urls: Option<Vec<String>>,
     /// `Some("")` apaga a chave.
     gemini_api_key: Option<String>,
+    writing: Option<config::WritingServer>,
+    writing_api_key: Option<String>,
     local_model_path: Option<String>,
     node_path: Option<String>,
     relay_dir: Option<String>,
@@ -395,6 +408,18 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
         if let Some(k) = input.gemini_api_key {
             c.gemini_api_key = k.trim().to_string();
         }
+        if let Some(writing) = input.writing {
+            for (label, base) in [("Ollama", &writing.ollama_url), ("API", &writing.api_base)] {
+                if base.is_empty() { continue; }
+                let url = tauri::Url::parse(base).map_err(|_| format!("Endereço inválido para {label}"))?;
+                if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
+                    || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+                    return Err(format!("Use uma URL HTTP ou HTTPS para {label}, com a chave no campo próprio."));
+                }
+            }
+            c.writing = writing;
+        }
+        if let Some(key) = input.writing_api_key { c.writing_api_key = key.trim().into(); }
         if let Some(v) = input.local_model_path {
             c.local_model_path = v.trim().into();
         }
@@ -434,6 +459,7 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
             || old.lan_port != c.lan_port
             || old.device_name != c.device_name
             || old.gemini_api_key != c.gemini_api_key
+            || old.writing != c.writing || old.writing_api_key != c.writing_api_key
             || old.local_model_path != c.local_model_path
             || old.node_path != c.node_path
             || old.relay_dir != c.relay_dir;
@@ -1651,10 +1677,17 @@ mod tests {
         assert_eq!(get(&env, "GEMINI_API_KEY"), None);
         cfg.lan_enabled = true;
         cfg.gemini_api_key = "k".into();
+        cfg.writing.enabled = false;
+        cfg.writing.ollama_url = "http://modelo.local:11434".into();
+        cfg.writing_api_key = "test-secret".into();
         let env = build_env(&cfg, dir.path(), Some(&cert), "127.0.0.1", "/usr/bin", Some(Path::new("/x/ffmpeg")));
         assert_eq!(get(&env, "VOICE_RELAY_TLS_HOST").as_deref(), Some("127.0.0.1"));
         assert_eq!(get(&env, "VOICE_RELAY_TLS_PORT").as_deref(), Some("3141"));
         assert_eq!(get(&env, "VOICE_FFMPEG_BIN").as_deref(), Some("/x/ffmpeg"));
         assert_eq!(get(&env, "GEMINI_API_KEY").as_deref(), Some("k"));
+        assert_eq!(get(&env, "DITA_REWRITE_ENABLED").as_deref(), Some("off"));
+        assert_eq!(get(&env, "DITA_OLLAMA_URL").as_deref(), Some("http://modelo.local:11434"));
+        assert_eq!(get(&env, "DITA_REWRITE_API_KEY").as_deref(), Some("test-secret"));
+        assert!(!serde_json::to_string(&view(&cfg)).unwrap().contains("test-secret"));
     }
 }

@@ -23,7 +23,7 @@ const FINISH = /^[A-Z][A-Z_]{1,31}$/;
 const PROVIDERS = ['chatgpt', 'claude', 'gemini', 'local'];
 /** Atalhos que o app conhece hoje; versões novas trazem outros, então qualquer id no formato passa. */
 export const SHORTCUTS = [
-  'paste', 'clipboard', 'sendclip', 'search', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera',
+  'paste', 'clipboard', 'sendclip', 'rewrite', 'search', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera',
   'gallery', 'scanText', 'scanQr', 'dictation', 'emoji', 'stickers', 'bitwarden', 'switchKeyboard', 'settings',
 ];
 const SHORTCUT_ID = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
@@ -88,13 +88,14 @@ export const validateProfile = (p: unknown): string[] => {
     if (!Array.isArray(p.customThemes) || p.customThemes.length > 100) errs.push('customThemes inválido');
     else p.customThemes.forEach((t, i) => errs.push(...themeErrors(t, `customThemes[${i}]`, true)));
   }
+  opt('rewriteAgent', oneOf(['ollama', 'codex', 'claude', 'api']));
   opt('language', isStr(35));
   opt('postprocess', isBool);
   opt('dictionary', isStr(64 * 1024));
   opt('defaultProvider', oneOf(PROVIDERS));
   opt('enabledProviders', (v) => Array.isArray(v) && v.every((x) => PROVIDERS.includes(x as string)));
   opt('openIn', oneOf(['KEYS', 'VOICE', 'LAST']));
-  for (const k of ['glide', 'haptics', 'learn', 'inlineAutofill', 'toggleRight', 'numberRow']) opt(k, isBool);
+  for (const k of ['rewriteEnabled', 'glide', 'autoCorrect', 'haptics', 'learn', 'inlineAutofill', 'toggleRight', 'numberRow']) opt(k, isBool);
   opt('kbSize', oneOf(['COMPACT', 'NORMAL', 'TALL']));
   opt('lightMotion', isBool);
   opt('lightAngle', (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 359);

@@ -35,6 +35,11 @@ const version = (() => {
 })();
 
 const core = createVoiceCore({
+  writing: {
+    enabled: env.DITA_REWRITE_ENABLED !== 'off',
+    ollamaUrl: env.DITA_OLLAMA_URL, ollamaModel: env.DITA_OLLAMA_MODEL,
+    apiUrl: env.DITA_REWRITE_API_BASE, apiModel: env.DITA_REWRITE_API_MODEL, apiKey: env.DITA_REWRITE_API_KEY,
+  },
   codexHome: env.VOICE_CODEX_HOME,
   claudeConfigDir: env.VOICE_CLAUDE_CONFIG_DIR,
   claudeKeychain: env.VOICE_CLAUDE_KEYCHAIN !== 'off',

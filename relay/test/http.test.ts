@@ -64,3 +64,48 @@ test('rotas, auth, parâmetros e erros', async (t) => {
   assert.equal(((await g.json()) as { error: string }).error, 'gemini_not_configured');
   assert.equal((await fetch(`${s.base}/outro`)).status, 404);
 });
+
+test('reescrita exige autenticação, valida agente, tom e tamanho antes de chamar o agente', async (t) => {
+  const seen: string[] = [];
+  const s = await startServer({
+    providers: async () => [], dispose: async () => {}, transcribe: async () => { throw Error(); },
+    rewrite: async ({ text, agent, tone }) => { seen.push(agent, tone, text); return 'Podemos conversar amanhã?'; },
+  });
+  t.after(s.close);
+  const payload = { text: 'falamos amanhã?', agent: 'codex', tone: 'professional' };
+  const post = (body: object, auth = true) => fetch(s.base + '/v1/rewrite', {
+    method: 'POST', headers: auth ? { Authorization: 'Bearer ' + TOKEN } : {}, body: JSON.stringify(body),
+  });
+  assert.equal((await post(payload, false)).status, 401);
+  for (const invalid of [{ tone: 'unknown' }, { agent: 'invalid' }, { text: '  ' }, { text: 'a'.repeat(4001) }]) {
+    assert.equal((await post({ ...payload, ...invalid })).status, 400);
+  }
+  const res = await post(payload);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { text: 'Podemos conversar amanhã?' });
+  assert.deepEqual(seen, ['codex', 'professional', 'falamos amanhã?']);
+});
+
+test('Ollama e API compatível usam somente o destino escolhido pelo administrador', async (t) => {
+  const { createVoiceCore } = await import('../src/core/index.ts');
+  const calls: { url: string; key?: string; model: string }[] = [];
+  const upstream = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    const request = JSON.parse(data);
+    calls.push({ url: req.url!, key: req.headers.authorization, model: request.model });
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(req.url === '/api/chat' ? { done: true, message: { content: 'Olá!' } }
+      : { choices: [{ finish_reason: 'stop', message: { content: 'Bom dia!' } }] }));
+  });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise<void>((r) => upstream.close(() => r())));
+  const url = 'http://127.0.0.1:' + (upstream.address() as AddressInfo).port;
+  const core = createVoiceCore({ writing: { ollamaUrl: url, ollamaModel: 'gemma3:4b', apiUrl: url + '/v1', apiModel: 'test', apiKey: 'test-key' } });
+  const signal = new AbortController().signal;
+  const draft = { text: 'oi', tone: 'kind' } as const;
+  assert.equal(await core.rewrite!({ ...draft, agent: 'ollama' }, signal), 'Olá!');
+  assert.equal(await core.rewrite!({ ...draft, agent: 'api' }, signal), 'Bom dia!');
+  await assert.rejects(createVoiceCore({ writing: { enabled: false } }).rewrite!({ ...draft, agent: 'ollama' }, signal), /desligada/);
+  assert.deepEqual(calls, [{ url: '/api/chat', key: undefined, model: 'gemma3:4b' }, { url: '/v1/chat/completions', key: 'Bearer test-key', model: 'test' }]);
+});

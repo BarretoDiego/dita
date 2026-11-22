@@ -28,6 +28,8 @@ pub struct Config {
     pub custom_urls: Vec<String>,
     /// Chave gratuita do Google AI Studio (opcional). Segredo.
     pub gemini_api_key: String,
+    pub writing: WritingServer,
+    pub writing_api_key: String,
     /// Modelo local (Qwen3-ASR .gguf), opcional.
     pub local_model_path: String,
     /// Caminho do node, se quiser fixar um (vazio = detectar).
@@ -44,6 +46,23 @@ pub struct Config {
     /// Token deste computador no Dita de outro nó (para a área de transferência), pelo nome DNS do nó.
     /// Segredo: nunca vai para log nem para a tela. Só vale para aquele nó.
     pub clip_tokens: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WritingServer {
+    pub enabled: bool,
+    pub ollama_url: String,
+    pub ollama_model: String,
+    pub api_base: String,
+    pub api_model: String,
+}
+
+impl Default for WritingServer {
+    fn default() -> Self {
+        Self { enabled: true, ollama_url: "http://127.0.0.1:11434".into(), ollama_model: "gemma3:4b".into(),
+            api_base: String::new(), api_model: String::new() }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -83,6 +102,8 @@ impl Default for Config {
             lan_port: 3141,
             custom_urls: Vec::new(),
             gemini_api_key: String::new(),
+            writing: WritingServer::default(),
+            writing_api_key: String::new(),
             local_model_path: String::new(),
             node_path: String::new(),
             relay_dir: String::new(),

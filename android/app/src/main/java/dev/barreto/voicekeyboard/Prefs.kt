@@ -33,6 +33,9 @@ data class AppSettings(
     val openIn: OpenIn = OpenIn.LAST,
     val lastMode: KbMode = KbMode.KEYS,
     val glide: Boolean = true,
+    val rewriteEnabled: Boolean = true,
+    val rewriteAgent: WritingAgent = WritingAgent.OLLAMA,
+    val autoCorrect: Boolean = true,
     val haptics: Boolean = true,
     val learn: Boolean = true,
     /** Logins do serviço de preenchimento (Bitwarden) na barra do teclado. */
@@ -149,6 +152,9 @@ class Prefs(context: Context) {
             enabledProviders = enabled ?: d.enabledProviders,
             openIn = runCatching { OpenIn.valueOf(sp.getString("openIn", null)!!) }.getOrDefault(d.openIn),
             lastMode = runCatching { KbMode.valueOf(sp.getString("mode", null)!!) }.getOrDefault(d.lastMode),
+            rewriteEnabled = sp.getBoolean("rewriteEnabled", d.rewriteEnabled),
+            rewriteAgent = WritingAgent.fromWire(sp.getString("rewriteAgent", null)),
+            autoCorrect = sp.getBoolean("autoCorrect", d.autoCorrect),
             glide = sp.getBoolean("glide", d.glide),
             haptics = sp.getBoolean("haptics", d.haptics),
             learn = sp.getBoolean("learn", d.learn),
@@ -229,6 +235,9 @@ class Prefs(context: Context) {
             putString("dictionary", s.dictionary)
             putStringSet("enabled", s.enabledProviders.map { it.wire }.toSet())
             putString("openIn", s.openIn.name)
+            putBoolean("rewriteEnabled", s.rewriteEnabled)
+            putString("rewriteAgent", s.rewriteAgent.wire)
+            putBoolean("autoCorrect", s.autoCorrect)
             putBoolean("glide", s.glide)
             putBoolean("haptics", s.haptics)
             putBoolean("learn", s.learn)

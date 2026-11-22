@@ -38,44 +38,48 @@ export class CodexPostProcessor implements PostProcessor {
     this.#log = opts.logger ?? silentLogger;
   }
 
+  async generate(text: string, instructions: string, signal?: AbortSignal, timeoutMs = this.#timeoutMs): Promise<string> {
+    const creds = await this.#auth.get();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const res = await fetch(CODEX_RESPONSES_URL, {
+      method: 'POST',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: {
+        Authorization: `Bearer ${creds.accessToken}`,
+        'chatgpt-account-id': creds.accountId,
+        originator: 'codex_cli_rs',
+        'OpenAI-Beta': 'responses=experimental',
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify({
+        model: this.#model,
+        instructions,
+        input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
+        stream: true,
+        store: false,
+        reasoning: { effort: 'low' },
+      }),
+    });
+    if (!res.ok) throw new Error(`Codex HTTP ${res.status}`);
+    let out = '';
+    let complete = false;
+    for (const line of (await res.text()).split('\n')) {
+      if (!line.startsWith('data: ')) continue;
+      try {
+        const ev = JSON.parse(line.slice(6)) as { type?: string; delta?: string };
+        if (ev.type === 'response.completed') complete = true;
+        if (ev.type === 'response.output_text.delta' && ev.delta) out += ev.delta;
+      } catch { /* linha parcial */ }
+    }
+    if (!complete || !out.trim()) throw new Error('Resposta incompleta do Codex');
+    return out.trim();
+  }
+
   async correct(text: string, opts: { language: string; terms: string[]; signal?: AbortSignal }): Promise<string> {
     if (!text.trim()) return text;
     try {
-      const creds = await this.#auth.get();
-      const timeout = AbortSignal.timeout(this.#timeoutMs);
-      const res = await fetch(CODEX_RESPONSES_URL, {
-        method: 'POST',
-        signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
-        headers: {
-          Authorization: `Bearer ${creds.accessToken}`,
-          'chatgpt-account-id': creds.accountId,
-          originator: 'codex_cli_rs',
-          'OpenAI-Beta': 'responses=experimental',
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        body: JSON.stringify({
-          model: this.#model,
-          instructions: buildInstructions(opts.language, opts.terms),
-          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
-          stream: true,
-          store: false,
-          reasoning: { effort: 'low' },
-        }),
-      });
-      if (!res.ok) {
-        this.#log.warn('pós-processamento HTTP falhou; usando texto cru', { status: res.status });
-        return text;
-      }
-      let out = '';
-      for (const line of (await res.text()).split('\n')) {
-        if (!line.startsWith('data: ')) continue;
-        try {
-          const ev = JSON.parse(line.slice(6)) as { type?: string; delta?: string };
-          if (ev.type === 'response.output_text.delta' && ev.delta) out += ev.delta;
-        } catch { /* linha parcial */ }
-      }
-      out = out.trim().replace(/^"(.*)"$/s, '$1');
+      const out = (await this.generate(text, buildInstructions(opts.language, opts.terms), opts.signal)).replace(/^"(.*)"$/s, '$1');
       if (!isPlausibleCorrection(text, out)) {
         this.#log.warn('pós-processamento implausível; usando texto cru');
         return text;

@@ -21,6 +21,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'paste', label: 'Colar', title: 'Colar', detail: 'O que está copiado agora' },
   { id: 'clipboard', label: 'Copiados', title: 'Copiados', detail: 'O que você copiou na última hora' },
   { id: 'sendclip', label: 'Enviar ao PC', title: 'Enviar ao computador', detail: 'Manda o que está copiado para o computador' },
+  { id: 'rewrite', label: 'Reescrever', title: 'Reescrever mensagem', detail: 'Muda o tom com o agente escolhido' },
   { id: 'search', label: 'Buscar', title: 'Buscar e compartilhar', detail: 'Google, YouTube e música: toque para colar o link' },
   { id: 'copy', label: 'Copiar', title: 'Copiar', detail: 'O texto selecionado' },
   { id: 'cut', label: 'Recortar', title: 'Recortar', detail: 'Copia e apaga a seleção' },
@@ -50,7 +51,7 @@ const ID = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 export interface ShortcutPrefs { enabled: string[]; pinned: string[]; off: string[] }
 
 /** O que o campo e o aparelho permitem (o mesmo ShortcutContext do Android). */
-export interface ShortcutContext { secret?: boolean; voice?: boolean; emoji?: boolean; bitwardenInstalled?: boolean }
+export interface ShortcutContext { rewrite?: boolean; secret?: boolean; voice?: boolean; emoji?: boolean; bitwardenInstalled?: boolean }
 
 const BY_ID = new Map(SHORTCUTS.map((s) => [s.id, s]));
 export const shortcutDef = (id: string): ShortcutDef | undefined => BY_ID.get(id);
@@ -165,6 +166,7 @@ export const available = (id: string, c: ShortcutContext = {}): boolean => {
   const secret = !!c.secret;
   switch (id) {
     case 'clipboard': case 'sendclip': case 'search': case 'copy': case 'cut': case 'camera': case 'gallery': case 'scanText': case 'scanQr': return !secret;
+    case 'rewrite': return (c.rewrite ?? true) && !secret;
     case 'dictation': return (c.voice ?? true) && !secret;
     case 'emoji': case 'stickers': return (c.emoji ?? true) && !secret;
     case 'bitwarden': return !!c.bitwardenInstalled;

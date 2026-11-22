@@ -30,6 +30,7 @@ class Lexicon private constructor(
     private val words: Array<String>,
     private val freq: LongArray,
     private val cased: Map<String, String>,
+    private val customWords: Set<String>,
 ) {
     /** Grafia de exibição: termos do dicionário e palavras aprendidas mantêm maiúsculas ("PR", "GitHub"). */
     fun display(word: String): String = learnedCase[word] ?: cased[word] ?: word
@@ -97,6 +98,34 @@ class Lexicon private constructor(
     val size: Int get() = words.size
 
     fun contains(word: String): Boolean = indexOf(word) >= 0 || learnedVisible(word.lowercase())
+
+    // O corpus também contém grafias informais frequentes. Só estas formas inequívocas
+    // podem substituir uma entrada já conhecida ("esta" e "está" continuam distintas).
+    private val commonByLength = words.indices.filter { freq[it] >= 2500L && words[it] !in customWords }.groupBy { base[it].length }
+
+    fun correction(typed: String): String? {
+        if (typed.length !in 3..28 || !typed.all(Char::isLetter) || typed.drop(1).any(Char::isUpperCase)) return null
+        val lower = typed.lowercase()
+        if (lower in customWords || learnedVisible(lower) && lower !in known) return null
+        val candidate = ACCENTS[lower] ?: run {
+            if (contains(lower) || lower.length < 4) return null
+            val key = baseWord(lower)
+            var best = -1
+            var second = 0L
+            for (length in key.length - 1..key.length + 1) {
+                for (idx in commonByLength[length].orEmpty()) {
+                    if (!oneEdit(key, base[idx])) continue
+                    if (best < 0 || freq[idx] > freq[best]) {
+                        if (best >= 0) second = freq[best]
+                        best = idx
+                    } else second = maxOf(second, freq[idx])
+                }
+            }
+            if (best < 0 || freq[best] < 4 * second) return null
+            display(words[best])
+        }
+        return if (typed.first().isUpperCase()) candidate.replaceFirstChar(Char::uppercaseChar) else candidate
+    }
 
     private fun indexOf(word: String): Int {
         val lw = word.lowercase()
@@ -218,6 +247,23 @@ class Lexicon private constructor(
     }
 
     companion object {
+        private val ACCENTS = listOf("não", "você", "vocês", "também", "amanhã", "então",
+            "alguém", "ninguém", "porém", "através", "possível", "difícil", "fácil", "reunião",
+            "coração", "atenção", "informação", "obrigação", "correção", "sugestão").associateBy(::baseWord)
+
+        /** Uma troca, inserção, remoção ou transposição adjacente. */
+        private fun oneEdit(a: String, b: String): Boolean {
+            val n = minOf(a.length, b.length)
+            var i = 0
+            while (i < n && a[i] == b[i]) i++
+            if (i == n) return true
+            if (a.length < b.length) return a.regionMatches(i, b, i + 1, n - i)
+            if (a.length > b.length) return a.regionMatches(i + 1, b, i, n - i)
+            if (a.regionMatches(i + 1, b, i + 1, n - i - 1)) return true
+            return i + 1 < n && a[i] == b[i + 1] && a[i + 1] == b[i] &&
+                a.regionMatches(i + 2, b, i + 2, n - i - 2)
+        }
+
         private const val N = 40
 
         private fun endsKey(a: Char, z: Char) = a.code * 128 + z.code
@@ -237,17 +283,19 @@ class Lexicon private constructor(
             }
             val top = f.maxOrNull() ?: 1L
             val cased = HashMap<String, String>()
+            val custom = mutableSetOf<String>()
             // Termos do dicionário do usuário entram com peso alto.
             for (raw in extra) {
                 val term = raw.trim()
                 val word = term.lowercase()
                 if (word.isEmpty() || word.contains(' ')) continue
+                custom.add(word)
                 if (term != word) cased[word] = term
                 val i = w.indexOf(word)
                 if (i >= 0) f[i] = maxOf(f[i], top / 100)
                 else if (seen.add(word)) { w.add(word); f.add(top / 100) }
             }
-            return Lexicon(w.toTypedArray(), f.toLongArray(), cased)
+            return Lexicon(w.toTypedArray(), f.toLongArray(), cased, custom)
         }
 
         fun dist(a: P, b: P): Float = hypot(a.x - b.x, a.y - b.y)

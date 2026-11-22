@@ -8,6 +8,8 @@ import { GeminiProvider } from './providers/gemini.ts';
 import { LocalProvider } from './providers/local.ts';
 import { CodexPostProcessor } from './postprocess.ts';
 import type { PostProcessor } from './postprocess.ts';
+import { claudeRewrite, modelRewrite, rewriteInstructions } from './rewrite.ts';
+import type { RewriteInput, WritingConfig } from './rewrite.ts';
 import { RelayError, silentLogger } from './types.ts';
 import type { Logger, Provider, ProviderId, ProviderStatus, TranscribeInput, TranscribeResult } from './types.ts';
 
@@ -18,6 +20,7 @@ export { makeSticker, sniffMedia, parseWebpInfo, gifFrameCount } from './sticker
 export type { StickerOptions, StickerResult, MediaFormat } from './sticker.ts';
 
 export interface VoiceCoreConfig {
+  writing?: WritingConfig;
   codexHome?: string;
   codexBin?: string;
   claudeConfigDir?: string;
@@ -40,6 +43,7 @@ export interface VoiceCoreConfig {
 }
 
 export interface VoiceCore {
+  rewrite?(input: RewriteInput, signal: AbortSignal): Promise<string>;
   providers(): Promise<ProviderStatus[]>;
   transcribe(input: TranscribeInput): Promise<TranscribeResult>;
   dispose(): Promise<void>;
@@ -101,12 +105,31 @@ export const createVoiceCore = (config: VoiceCoreConfig = {}): VoiceCore => {
     new GeminiProvider({ apiKey: config.geminiApiKey, model: config.geminiModel }),
     new LocalProvider({ modelPath: config.localModelPath, logger }),
   ];
-  return createVoiceCoreFrom(all.filter((p) => !disabled.has(p.id)), {
-    postprocessor: new CodexPostProcessor(codex, { model: config.postprocessModel, logger }),
+  const writer = new CodexPostProcessor(codex, { model: config.postprocessModel, logger });
+  const core = createVoiceCoreFrom(all.filter((p) => !disabled.has(p.id)), {
+    postprocessor: writer,
     postprocessEnabled: config.postprocessEnabled,
     dictionary: config.dictionary,
     defaultLanguage: config.defaultLanguage,
     ffmpegBin: config.ffmpegBin,
     logger,
   });
+  return {
+    ...core,
+    async rewrite({ agent, text, tone }, signal) {
+      if (config.writing?.enabled === false) throw new RelayError('rewrite_disabled', 'Reescrita desligada no relay', 503);
+      const instructions = rewriteInstructions(tone);
+      if (agent === 'ollama' || agent === 'api') return modelRewrite(agent, config.writing ?? {}, text, instructions, signal);
+      if (disabled.has(agent === 'codex' ? 'chatgpt' : 'claude')) throw new RelayError('agent_disabled', 'Este agente está desligado no relay', 503);
+      try {
+        const output = agent === 'codex' ? await writer.generate(text, instructions, signal, 45_000)
+          : await claudeRewrite(text, instructions, signal, config.claudeBin, config.claudeConfigDir);
+        if (!output || output.length > 8000) throw Error();
+        return output;
+      } catch (error) {
+        if (error instanceof RelayError && error.code === 'claude_subscription') throw error;
+        throw new RelayError('rewrite_failed', `O ${agent === 'codex' ? 'Codex' : 'Claude'} não concluiu a reescrita. Confira o login e o limite da assinatura no relay ou tente o outro agente.`, 503);
+      }
+    },
+  };
 };

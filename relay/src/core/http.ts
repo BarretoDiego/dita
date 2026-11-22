@@ -1,3 +1,4 @@
+import { parseRewrite } from './rewrite.ts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -229,12 +230,20 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         send(res, 404, { error: 'not_found' });
         return true;
       }
-      if (!['/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events', '/v1/clip', '/v1/clip/events', '/v1/search'].includes(path)) return false;
+      if (!['/v1/rewrite', '/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events', '/v1/clip', '/v1/clip/events', '/v1/search'].includes(path)) return false;
       if (!opts.profile && path.startsWith('/v1/profile')) return false;
       if (!opts.clips && path.startsWith('/v1/clip')) return false;
       if (!opts.search && path === '/v1/search') return false;
       if (!authorized(req)) {
         send(res, 401, { error: 'unauthorized', message: 'Token inválido' });
+        return true;
+      }
+      if (path === '/v1/rewrite' && req.method === 'POST') {
+        if (!core.rewrite) throw new RelayError('unavailable', 'Reescrita indisponível neste relay', 503);
+        const abort = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+        const input = parseRewrite(await readJson(req, 32 * 1024));
+        send(res, 200, { text: await core.rewrite(input, abort.signal) });
         return true;
       }
       if (path === '/v1/providers' && req.method === 'GET') {

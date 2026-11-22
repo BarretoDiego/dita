@@ -46,7 +46,7 @@ test('padrão e limites iguais ao Shortcuts.kt (até 4 fixos, 64 ligados, id de 
   // LEGACY (catálogo de antes do campo `off`) igual nos dois e fixo: o catálogo atual menos o enviar ao computador e o buscar.
   const legacy = /val LEGACY: List<String> = listOf\(([\s\S]*?)\)/.exec(src)?.[1] ?? '';
   assert.deepEqual([...legacy.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [...LEGACY]);
-  assert.deepEqual([...LEGACY], SHORTCUTS.map((s) => s.id).filter((id) => id !== 'sendclip' && id !== 'search'));
+  assert.deepEqual([...LEGACY], SHORTCUTS.map((s) => s.id).filter((id) => id !== 'sendclip' && id !== 'rewrite' && id !== 'search'));
 });
 
 test('todo atalho tem ícone, e o Android desenha cada um (shortcutIcon)', () => {
@@ -91,11 +91,11 @@ test('fromProfile: perfil inválido ou ausente → null (usa o padrão); pinned 
 
 test('perfil antigo (sem off): o que estava desligado continua; só os atalhos novos entram, no lugar certo', () => {
   const p = fromProfile({ enabled: ['camera', 'paste', 'clipboard', 'undo'], pinned: ['paste', 'clipboard'] });
-  assert.deepEqual(p, P(['camera', 'paste', 'clipboard', 'sendclip', 'search', 'undo'], ['paste', 'clipboard'],
+  assert.deepEqual(p, P(['camera', 'paste', 'clipboard', 'sendclip', 'rewrite', 'search', 'undo'], ['paste', 'clipboard'],
     LEGACY.filter((id) => !['camera', 'paste', 'clipboard', 'undo'].includes(id))));
   // Quem o precede no catálogo (Copiados) desligado: vai para o fim, e o buscar logo depois dele. Todos desligados: só os novos.
-  assert.deepEqual(fromProfile({ enabled: ['camera', 'paste'] })!.enabled, ['camera', 'paste', 'sendclip', 'search']);
-  assert.deepEqual(fromProfile({ enabled: [] })!.enabled, ['sendclip', 'search']);
+  assert.deepEqual(fromProfile({ enabled: ['camera', 'paste'] })!.enabled, ['camera', 'paste', 'sendclip', 'rewrite', 'search']);
+  assert.deepEqual(fromProfile({ enabled: [] })!.enabled, ['sendclip', 'rewrite', 'search']);
   assert.deepEqual(restore(['camera', 'paste', 'clipboard', 'undo'], ['paste', 'clipboard'], undefined), p);
 });
 

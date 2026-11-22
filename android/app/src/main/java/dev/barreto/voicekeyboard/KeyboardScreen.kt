@@ -259,6 +259,7 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 when (which) {
                     "SHORTCUTS", "ORDER" -> ShortcutsGrid(ime, which == "ORDER", moving) { moving = it }
                     "CLIPBOARD" -> ClipboardPanel(ime)
+                    "REWRITE" -> RewritePanel(ime)
                     "CURSOR" -> CursorPanel(ime)
                     "EMOJI" -> EmojiPanel(ime)
                     else -> KeysPanel(ime)

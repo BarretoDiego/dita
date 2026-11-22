@@ -47,6 +47,9 @@ object ProfileSync {
             .put("defaultProvider", s.defaultProvider.wire)
             .put("enabledProviders", JSONArray(s.enabledProviders.map { it.wire }))
             .put("openIn", s.openIn.name)
+            .put("rewriteEnabled", s.rewriteEnabled)
+            .put("rewriteAgent", s.rewriteAgent.wire)
+            .put("autoCorrect", s.autoCorrect)
             .put("glide", s.glide)
             .put("haptics", s.haptics)
             .put("learn", s.learn)
@@ -99,6 +102,9 @@ object ProfileSync {
             out = out.copy(enabledProviders = (0 until arr.length()).mapNotNull { ProviderId.fromWire(arr.optString(it)) }.toSet())
         }
         runCatching { OpenIn.valueOf(p.getString("openIn")) }.getOrNull()?.let { out = out.copy(openIn = it) }
+        if (p.has("rewriteEnabled")) out = out.copy(rewriteEnabled = p.getBoolean("rewriteEnabled"))
+        WritingAgent.entries.firstOrNull { it.wire == p.optString("rewriteAgent") }?.let { out = out.copy(rewriteAgent = it) }
+        if (p.has("autoCorrect")) out = out.copy(autoCorrect = p.getBoolean("autoCorrect"))
         if (p.has("glide")) out = out.copy(glide = p.getBoolean("glide"))
         if (p.has("haptics")) out = out.copy(haptics = p.getBoolean("haptics"))
         if (p.has("learn")) out = out.copy(learn = p.getBoolean("learn"))

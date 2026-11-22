@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
@@ -114,6 +115,7 @@ fun shortcutIcon(id: ShortcutId): ImageVector = when (id) {
     ShortcutId.PASTE -> Icons.Outlined.ContentPasteGo
     ShortcutId.CLIPBOARD -> Icons.Outlined.ContentPaste
     ShortcutId.SEND_TO_COMPUTER -> Icons.AutoMirrored.Outlined.ScreenShare
+    ShortcutId.REWRITE -> Icons.Outlined.AutoFixHigh
     ShortcutId.SEARCH -> Icons.Outlined.TravelExplore
     ShortcutId.COPY -> Icons.Outlined.ContentCopy
     ShortcutId.CUT -> Icons.Outlined.ContentCut
@@ -249,7 +251,7 @@ fun PanelTitle(ime: VoiceImeService, moving: ShortcutId?, modifier: Modifier) {
     val kc = LocalKeyColors.current
     val panel = ime.panel
     Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
-        if (panel == KbPanel.CLIPBOARD || panel == KbPanel.CURSOR) {
+        if (panel == KbPanel.CLIPBOARD || panel == KbPanel.CURSOR || panel == KbPanel.REWRITE) {
             Box(
                 Modifier.size(44.dp).clip(CircleShape).pressable("Voltar aos atalhos", Motion.ICON) { ime.runPanel(KbPanel.SHORTCUTS) }
                     .semantics { contentDescription = "Voltar aos atalhos" },
@@ -260,6 +262,7 @@ fun PanelTitle(ime: VoiceImeService, moving: ShortcutId?, modifier: Modifier) {
         }
         Text(
             when (panel) {
+                KbPanel.REWRITE -> "Reescrever"
                 KbPanel.CLIPBOARD -> "Copiados"
                 KbPanel.CURSOR -> "Cursor e seleção"
                 KbPanel.ORDER -> if (moving == null) "Escolha o atalho" else "Escolha a posição"

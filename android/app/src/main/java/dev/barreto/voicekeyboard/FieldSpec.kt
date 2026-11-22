@@ -25,6 +25,8 @@ data class FieldSpec(
     val isSecret: Boolean get() = kind == FieldKind.PASSWORD || kind == FieldKind.PIN
     val isTextLike: Boolean get() = kind == FieldKind.TEXT || kind == FieldKind.PERSON_NAME
     val suggestions: Boolean get() = isTextLike && !noSuggestionsFlag
+    val canRewrite: Boolean get() = kind == FieldKind.TEXT && !incognito
+    val canCorrect: Boolean get() = canRewrite && !noSuggestionsFlag
     val learn: Boolean get() = isTextLike && !incognito
     /** Senha nunca vai para transcrição na nuvem. */
     val voice: Boolean get() = !isSecret

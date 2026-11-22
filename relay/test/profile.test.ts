@@ -33,7 +33,8 @@ test('validateProfile: campos conhecidos com tipo certo, desconhecidos passam', 
   assert.deepEqual(validateProfile({ theme: { finish: 'METAL_BRUSHED' } }), [], 'acabamentos novos passam');
   assert.ok(validateProfile({ theme: { finish: 'madeira' } }).length);
   assert.ok(validateProfile({ inlineAutofill: 'sim' }).some((e) => e.includes('inlineAutofill')));
-  assert.deepEqual(validateProfile({ inlineAutofill: false }), []);
+  assert.deepEqual(validateProfile({ inlineAutofill: false, autoCorrect: false }), []);
+  assert.ok(validateProfile({ autoCorrect: 'false' }).some((e) => e.includes('autoCorrect')));
   assert.ok(validateProfile({ lightAngle: 360 }).length);
   assert.ok(validateProfile({ lightAngle: 12.5 }).length);
   assert.ok(validateProfile({ lightMotion: 'sim' }).length);

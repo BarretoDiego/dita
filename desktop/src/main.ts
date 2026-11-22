@@ -25,6 +25,8 @@ interface ConfigView {
   deviceName: string; relayPort: number; tailscaleEnabled: boolean; tailscaleHttpsPort: number;
   lanEnabled: boolean; lanPort: number; customUrls: string[]; hasGeminiKey: boolean; localModelPath: string;
   nodePath: string; relayDir: string; autoStartRelay: boolean;
+  writing: { enabled: boolean; ollamaUrl: string; ollamaModel: string; apiBase: string; apiModel: string };
+  hasWritingApiKey: boolean;
 }
 interface Overview { relay: RelayState; healthy: boolean; version?: string; relayDir?: string; config: ConfigView; configDir: string; os: string }
 interface Check { ok: boolean; found: boolean; detail: string; path?: string; version?: string; hint?: string }
@@ -45,7 +47,7 @@ interface ProfileState { version: number; updatedAt: number; profile: Profile; s
 interface Profile {
   theme?: Theme; customThemes?: NamedTheme[]; language?: string; postprocess?: boolean; dictionary?: string;
   defaultProvider?: Provider; enabledProviders?: Provider[]; openIn?: 'KEYS' | 'VOICE' | 'LAST';
-  glide?: boolean; haptics?: boolean; learn?: boolean; toggleRight?: boolean; kbSize?: 'COMPACT' | 'NORMAL' | 'TALL'; numberRow?: boolean;
+  rewriteEnabled?: boolean; rewriteAgent?: string; autoCorrect?: boolean; glide?: boolean; haptics?: boolean; learn?: boolean; toggleRight?: boolean; kbSize?: 'COMPACT' | 'NORMAL' | 'TALL'; numberRow?: boolean;
   /** Luz segue o movimento do celular. */
   lightMotion?: boolean;
   /** Graus horários a partir do topo (315 = de cima à esquerda). */
@@ -466,7 +468,9 @@ $$('#nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.
 
 const relayLabel = (o: Overview | null) => {
   const running = !!o?.relay.running;
-  return running ? (o?.healthy ? 'Pronto para o celular' : 'Ligando…') : 'Desligado';
+  if (!running) return 'Desligado';
+  if (!o?.healthy) return 'Ligando…';
+  return o.config.tailscaleEnabled || o.config.lanEnabled || o.config.customUrls.length ? 'Relay ativo' : 'Configurar conexão';
 };
 
 const refreshOverview = async () => {
@@ -529,8 +533,8 @@ screens.inicio = () => {
       <div class="hero-main">
         <span class="big-dot" aria-hidden="true"></span>
         <div>
-          <h2>${running ? (healthy ? 'Pronto para o celular' : 'Ligando…') : 'Desligado'}</h2>
-          <p>${running ? (healthy ? 'O celular já pode ditar usando este computador.' : 'Só um instante.') : esc(o?.relay.lastError ? `Parou: ${o.relay.lastError}` : 'Ligue para o celular conseguir ditar.')}</p>
+          <h2>${relayLabel(o)}</h2>
+          <p>${running ? (healthy ? 'Use Parear celular para conferir o endereço de conexão.' : 'Só um instante.') : esc(o?.relay.lastError ? `Parou: ${o.relay.lastError}` : 'Ligue para o celular conseguir ditar.')}</p>
         </div>
       </div>
       <div class="row">
@@ -708,7 +712,27 @@ screens.rede = () => {
         <label class="field inline"><span>Porta local</span><input id="f-port" type="number" min="1024" max="65535" value="${cfg?.relayPort ?? 3140}"></label>
       </details>
     </section>
+    <section class="card">
+      <div class="card-head"><h3>Reescrita de mensagens</h3>${toggle('w-enabled', cfg?.writing?.enabled ?? true, '', '', 'Permitir reescrita neste servidor')}</div>
+      <label class="field"><span>Endereço do Ollama</span><input id="w-url" type="url" value="${esc(cfg?.writing?.ollamaUrl ?? 'http://127.0.0.1:11434')}"></label>
+      <label class="field"><span>Modelo do Ollama</span><input id="w-model" value="${esc(cfg?.writing?.ollamaModel ?? 'gemma3:4b')}"></label>
+      <details class="adv"><summary>API compatível com OpenAI</summary>
+        <label class="field"><span>URL base da API</span><input id="w-api" type="url" placeholder="https://provedor.com/v1" value="${esc(cfg?.writing?.apiBase)}"></label>
+        <label class="field"><span>Modelo da API</span><input id="w-api-model" value="${esc(cfg?.writing?.apiModel)}"></label>
+        <button class="btn ghost sm" id="b-writing-key">${cfg?.hasWritingApiKey ? 'Gerenciar chave da API' : 'Adicionar chave da API'}</button>
+      </details>
+    </section>
     <div class="savebar" id="net-bar" role="region" aria-label="Salvar alterações da Rede" inert><span id="net-dirty"></span><button class="btn ghost" id="b-discard-net">Descartar</button><button class="btn primary" id="b-save-net">Salvar</button></div>`;
+  $('#b-writing-key').addEventListener('click', () => {
+    const m = modal(`<h3>Chave da API de reescrita</h3><input id="w-secret" type="password" autocomplete="off" aria-label="Chave da API" autofocus>
+      <div class="row end">${cfg?.hasWritingApiKey ? '<button class="btn ghost" data-a="del">Apagar chave</button>' : ''}<button class="btn ghost" data-a="cancel">Cancelar</button><button class="btn primary" data-a="ok">Salvar chave</button></div>`, { label: 'Chave da API de reescrita' });
+    $$('button[data-a]', m.box).forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.a === 'cancel') return m.close();
+      const key = b.dataset.a === 'del' ? '' : $<HTMLInputElement>('#w-secret', m.box).value.trim();
+      if (b.dataset.a === 'ok' && !key) return toast('Cole a chave da API', 'err');
+      void run(b as HTMLButtonElement, async () => { await save({ writingApiKey: key }); m.close(); render('rede'); });
+    }));
+  });
   $('[data-go]')?.addEventListener('click', (e) => { e.preventDefault(); go('tailscale'); });
   $('#b-discard-net').addEventListener('click', () => { editsOf('rede').clear(); render('rede'); toast('Alterações descartadas'); });
   $('#b-cert')?.addEventListener('click', async (e) => {
@@ -725,8 +749,14 @@ screens.rede = () => {
       lanEnabled: $<HTMLInputElement>('#t-lan').checked,
       lanPort: num('#f-lanport'),
       customUrls: $<HTMLTextAreaElement>('#f-custom').value.split('\n').map((s) => s.trim()).filter(Boolean),
+      writing: {
+        enabled: $<HTMLInputElement>('#w-enabled').checked,
+        ollamaUrl: $<HTMLInputElement>('#w-url').value.trim(), ollamaModel: $<HTMLInputElement>('#w-model').value.trim(),
+        apiBase: $<HTMLInputElement>('#w-api').value.trim(), apiModel: $<HTMLInputElement>('#w-api-model').value.trim(),
+      },
     });
     state.pair = null;
+    state.pairError = '';
     editsOf('rede').clear();
     await loadNetwork();
     if (!r.warnings.length) toast(r.restarted ? 'Salvo; o Dita reiniciou' : 'Salvo');
@@ -798,7 +828,7 @@ screens.parear = () => {
         ${p ? `<div class="qr">${p.svg}</div>
           <div class="qr-meta"><span id="qr-left"></span><button class="btn ghost sm" id="b-newqr">${ico('refresh')}Gerar novo QR</button></div>`
         : running && !state.pairError ? '<div class="qr sk-block" aria-busy="true" aria-label="Gerando o QR"></div>'
-        : `<div class="qr empty"><p>${esc(state.pairError || 'Ligue o Dita para gerar o QR.')}</p>${running ? '' : `<button class="btn primary" id="b-start2">${ico('power')}Ligar</button>`}</div>`}
+        : `<div class="qr empty"><p>${esc(state.pairError || 'Ligue o Dita para gerar o QR.')}</p>${running ? '<button class="btn primary" data-go="rede">Configurar rede</button><button class="btn ghost sm" id="b-retry-qr">Tentar novamente</button>' : `<button class="btn primary" id="b-start2">${ico('power')}Ligar</button>`}</div>`}
       </section>
       <section class="card">
         <h3>O que vai no QR</h3>
@@ -816,6 +846,7 @@ screens.parear = () => {
     </section>`;
   $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
   $('#b-start2')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_start'); await afterRelayChange(); setTimeout(() => void loadPair(false), 1200); }));
+  $('#b-retry-qr')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, () => loadPair(false)));
   $('#b-newqr')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, () => loadPair(true), 'QR novo'));
   $('#b-copy-uri')?.addEventListener('click', () => void copy(p!.uri));
   $('#b-dev-refresh').addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, loadDevices));
@@ -1506,6 +1537,9 @@ screens.teclado = () => {
           <label class="field"><span>Letra das teclas</span>${sel('p-font', font, fonts)}</label>
           <p class="muted small" id="font-note" aria-live="polite"></p>
           ${toggle('p-num', p.numberRow ?? true, 'Linha de números')}
+          ${toggle('p-rewrite', p.rewriteEnabled ?? true, 'Reescrever mensagens')}
+          <label class="field"><span>Agente de reescrita</span>${sel('p-agent', p.rewriteAgent ?? 'ollama', [['ollama', 'Ollama'], ['codex', 'Codex'], ['claude', 'Claude'], ['api', 'API do relay']])}</label>
+          ${toggle('p-correct', p.autoCorrect ?? true, 'Correção automática')}
           ${toggle('p-glide', p.glide ?? true, 'Deslizar para digitar')}
           ${toggle('p-hap', p.haptics ?? true, 'Vibrar ao tocar')}
           ${toggle('p-learn', p.learn ?? true, 'Aprender palavras novas', 'Fica só no celular.')}
@@ -1550,7 +1584,8 @@ screens.teclado = () => {
     setDraft('enabledProviders', list);
     if (!list.includes((draft().defaultProvider ?? 'chatgpt') as Provider)) { setDraft('defaultProvider', list[0]); $<HTMLSelectElement>('#p-prov').value = list[0]!; }
   }));
-  for (const [id, k] of [['p-post', 'postprocess'], ['p-num', 'numberRow'], ['p-glide', 'glide'], ['p-hap', 'haptics'], ['p-learn', 'learn'], ['p-right', 'toggleRight']] as const) {
+  $('#p-agent').addEventListener('change', (e) => setDraft('rewriteAgent', (e.target as HTMLSelectElement).value));
+  for (const [id, k] of [['p-post', 'postprocess'], ['p-num', 'numberRow'], ['p-glide', 'glide'], ['p-correct', 'autoCorrect'], ['p-rewrite', 'rewriteEnabled'], ['p-hap', 'haptics'], ['p-learn', 'learn'], ['p-right', 'toggleRight']] as const) {
     $(`#${id}`).addEventListener('change', (e) => { setDraft(k, (e.target as HTMLInputElement).checked); renderPreview(); });
   }
   $$('#p-size button').forEach((b) => b.addEventListener('click', () => {

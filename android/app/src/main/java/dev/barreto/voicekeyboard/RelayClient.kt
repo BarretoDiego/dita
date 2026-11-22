@@ -150,6 +150,26 @@ object RelayClient {
         return json ?: throw RelayException("Resposta inválida do computador", code)
     }
 
+    suspend fun rewrite(settings0: AppSettings, text: String, agent: String, tone: WritingTone): String =
+        withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
+            val conn = open(settings, "/v1/rewrite")
+            try {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.readTimeout = 100_000
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                val body = JSONObject().put("text", text).put("agent", agent).put("tone", tone.wire).toString().toByteArray()
+                conn.setFixedLengthStreamingMode(body.size)
+                conn.outputStream.use { it.write(body) }
+                if (conn.responseCode == 404) throw RelayException("Atualize o relay para usar a reescrita", 404)
+                conn.readJson().getString("text").also {
+                    if (it.isBlank() || it.length > 8000) throw RelayException("O agente devolveu uma resposta inválida")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        } }
+
     suspend fun transcribe(settings0: AppSettings, provider: ProviderId, wav: ByteArray): Transcription =
         withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
             val q = "provider=${provider.wire}" +

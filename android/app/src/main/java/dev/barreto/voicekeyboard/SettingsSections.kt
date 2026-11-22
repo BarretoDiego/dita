@@ -112,7 +112,18 @@ internal fun KeyboardPane(s: AppSettings, onChange: (AppSettings) -> Unit, resum
             RowDivider()
             SwitchRow(Icons.Outlined.SwapHoriz, "Microfone à direita", "Desligue para deixar à esquerda.", s.toggleRight) { onChange(s.copy(toggleRight = it)) }
         }
+        Group("Reescrita") {
+            SwitchRow(Icons.Outlined.Edit, "Reescrever mensagens", "Escolha um tom e revise o texto antes de aplicar.", s.rewriteEnabled) { onChange(s.copy(rewriteEnabled = it)) }
+            if (s.rewriteEnabled) {
+                RowDivider()
+                LabeledRow(Icons.Outlined.Psychology, "Agente padrão", "Ollama usa o modelo configurado no relay.") {
+                    Segmented(WritingAgent.entries.map { it to it.label }, s.rewriteAgent) { onChange(s.copy(rewriteAgent = it)) }
+                }
+            }
+        }
         Group("Digitação") {
+            SwitchRow(Icons.Outlined.AutoFixHigh, "Correção automática", "Corrige a palavra ao tocar espaço, pontuação ou Enter.", s.autoCorrect) { onChange(s.copy(autoCorrect = it)) }
+            RowDivider()
             SwitchRow(Icons.Outlined.Gesture, "Deslizar para digitar", "Passe o dedo pelas letras.", s.glide) { onChange(s.copy(glide = it)) }
             RowDivider()
             SwitchRow(Icons.Outlined.Vibration, "Vibrar ao tocar", null, s.haptics) { onChange(s.copy(haptics = it)) }

@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
-  DEFAULT_SHORTCUTS, MAX_ENABLED, MAX_ID, MAX_PINNED, SHORTCUTS,
-  canPin, fromProfile, isDefault, mergeShortcuts, move, normalize, panel, prefsOf, resetToDefault,
+  DEFAULT_SHORTCUTS, LEGACY, MAX_ENABLED, MAX_ID, MAX_PINNED, SHORTCUTS,
+  canPin, fromProfile, isDefault, mergeShortcuts, move, normalize, panel, prefsOf, resetToDefault, restore,
   setEnabled, setPinned, settingsOrder, shortcutsSummary, strip,
 } from './shortcuts.ts';
 import type { ShortcutPrefs } from './shortcuts.ts';
@@ -43,6 +43,10 @@ test('padrão e limites iguais ao Shortcuts.kt (até 4 fixos, 64 ligados, id de 
   assert.deepEqual([...DEFAULT_SHORTCUTS.pinned], pinned);
   const re = /private val ID = Regex\("(.+)"\)/.exec(src)?.[1];
   assert.equal(re, '^[A-Za-z][A-Za-z0-9_]{0,31}$');
+  // LEGACY (catálogo de antes do campo `off`) igual nos dois e fixo: o catálogo atual menos o enviar ao computador.
+  const legacy = /val LEGACY: List<String> = listOf\(([\s\S]*?)\)/.exec(src)?.[1] ?? '';
+  assert.deepEqual([...legacy.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [...LEGACY]);
+  assert.deepEqual([...LEGACY], SHORTCUTS.map((s) => s.id).filter((id) => id !== 'sendclip'));
 });
 
 test('todo atalho tem ícone, e o Android desenha cada um (shortcutIcon)', () => {
@@ -63,7 +67,10 @@ test('relay conhece os mesmos atalhos e o mesmo limite da barra', { skip: !exist
 
 // ---------- lógica (os mesmos casos do ShortcutsTest do Android) ----------
 
-const P = (enabled: string[], pinned: string[] = []): ShortcutPrefs => ({ enabled, pinned });
+const P = (enabled: string[], pinned: string[] = [], off: string[] = []): ShortcutPrefs => ({ enabled, pinned, off });
+/** Como fica depois da leitura: todo id do catálogo que não está ligado está em off (mais os desconhecidos de `extraOff`). */
+const full = (enabled: string[], pinned: string[] = [], extraOff: string[] = []) =>
+  P(enabled, pinned, [...SHORTCUTS.map((s) => s.id).filter((id) => !enabled.includes(id)), ...extraOff]);
 
 test('normalize: tira repetidos e inválidos, fixos só entre ligados, na ordem deles, no máximo 4', () => {
   assert.deepEqual(normalize(['paste', 'paste', '9bad', 'x'.repeat(33), 'copy', 'cut', 'undo', 'redo'], ['redo', 'undo', 'cut', 'copy', 'paste', 'camera']),
@@ -76,17 +83,40 @@ test('fromProfile: perfil inválido ou ausente → null (usa o padrão); pinned 
   assert.equal(fromProfile({ pinned: [] }), null);
   assert.equal(fromProfile({ enabled: ['paste', 3] }), null);
   assert.equal(fromProfile({ enabled: ['paste'], pinned: 'paste' }), null);
-  assert.deepEqual(fromProfile({ enabled: ['copy', 'paste'] }), P(['copy', 'paste']));
-  assert.deepEqual(prefsOf(null), { enabled: [...DEFAULT_SHORTCUTS.enabled], pinned: [...DEFAULT_SHORTCUTS.pinned] });
+  assert.deepEqual(fromProfile({ enabled: ['copy', 'paste'], off: full(['copy', 'paste']).off }), full(['copy', 'paste']));
+  assert.equal(fromProfile({ enabled: ['paste'], off: 'copy' }), null);
+  assert.equal(fromProfile({ enabled: ['paste'], off: [3] }), null);
+  assert.deepEqual(prefsOf(null), { enabled: [...DEFAULT_SHORTCUTS.enabled], pinned: [...DEFAULT_SHORTCUTS.pinned], off: [] });
 });
 
-test('ligar e desligar: desligar tira da barra; ligar põe no fim', () => {
+test('perfil antigo (sem off): o que estava desligado continua; só o atalho novo entra, no lugar certo', () => {
+  const p = fromProfile({ enabled: ['camera', 'paste', 'clipboard', 'undo'], pinned: ['paste', 'clipboard'] });
+  assert.deepEqual(p, P(['camera', 'paste', 'clipboard', 'sendclip', 'undo'], ['paste', 'clipboard'],
+    LEGACY.filter((id) => !['camera', 'paste', 'clipboard', 'undo'].includes(id))));
+  // Quem o precede no catálogo (Copiados) desligado: vai para o fim. Todos desligados: só ele.
+  assert.deepEqual(fromProfile({ enabled: ['camera', 'paste'] })!.enabled, ['camera', 'paste', 'sendclip']);
+  assert.deepEqual(fromProfile({ enabled: [] })!.enabled, ['sendclip']);
+  assert.deepEqual(restore(['camera', 'paste', 'clipboard', 'undo'], ['paste', 'clipboard'], undefined), p);
+});
+
+test('off explícito: desligado de propósito fica desligado; id do catálogo fora dos dois é novo', () => {
+  const off = SHORTCUTS.map((s) => s.id).filter((id) => id !== 'paste');
+  assert.deepEqual(fromProfile({ enabled: ['paste'], off })!.enabled, ['paste']);
+  const q = fromProfile({ enabled: ['paste', 'clipboard'], off: off.filter((id) => id !== 'sendclip' && id !== 'clipboard') });
+  assert.deepEqual(q!.enabled, ['paste', 'clipboard', 'sendclip']);
+  // normalize: ligado ganha de off; off sem repetidos nem inválidos.
+  assert.deepEqual(normalize(['paste'], [], ['paste', 'copy', 'copy', '9x']).off, ['copy']);
+});
+
+test('ligar e desligar: desligar tira da barra e põe em off; ligar põe no fim e tira de off', () => {
   let p = P(['paste', 'copy'], ['paste']);
   p = setEnabled(p, 'paste', false);
-  assert.deepEqual(p, P(['copy']));
+  assert.deepEqual(p, P(['copy'], [], ['paste']));
+  assert.deepEqual(fromProfile(JSON.parse(JSON.stringify(full(['copy'])))), full(['copy']), 'desligado continua depois de gravar e ler');
   p = setEnabled(p, 'paste', true);
   assert.deepEqual(p, P(['copy', 'paste']), 'volta ligado, mas fora da barra');
   assert.deepEqual(setEnabled(p, 'paste', true), p, 'ligar de novo não repete');
+  assert.deepEqual(setPinned(P(['copy'], [], ['undo']), 'undo', true), P(['copy', 'undo'], ['undo']), 'fixar um desligado tira de off');
 });
 
 test('fixar: liga o atalho, respeita a ordem dos ligados e para em 4', () => {
@@ -126,24 +156,31 @@ test('barra e painel respeitam o campo: senha esconde câmera e copiados; Bitwar
   assert.deepEqual(panel(p), ['paste', 'clipboard', 'camera']);
 });
 
-test('voltar ao padrão guarda os ids que esta versão não conhece', () => {
-  const p = resetToDefault(P(['futuro', 'copy'], ['copy', 'futuro']));
+test('voltar ao padrão limpa off e guarda os ids ligados que esta versão não conhece', () => {
+  const p = resetToDefault(full(['futuro', 'copy'], ['copy', 'futuro'], ['velho']));
   assert.deepEqual(p.enabled, [...DEFAULT_SHORTCUTS.enabled, 'futuro']);
   assert.deepEqual(p.pinned, [...DEFAULT_SHORTCUTS.pinned]);
+  assert.deepEqual(p.off, []);
   assert.ok(isDefault(p), 'o desconhecido não conta para "é o padrão"');
   assert.ok(!isDefault(move(p, 0, 1)));
 });
 
-test('mesclar: a ordem e os fixos daqui ganham; desconhecidos do outro lado continuam (409 ou perfil novo)', () => {
-  const remote = { enabled: ['paste', 'copy', 'novo', 'futuro'], pinned: ['paste', 'novo'] };
-  const local = { enabled: ['copy', 'paste', 'futuro'], pinned: ['copy'] };
-  assert.deepEqual(mergeShortcuts(remote, local), P(['copy', 'paste', 'futuro', 'novo'], ['copy', 'novo']));
+test('mesclar: a ordem, os desligados e os fixos daqui ganham; desconhecidos do outro lado continuam (409 ou perfil novo)', () => {
+  const remote = full(['paste', 'copy', 'novo', 'futuro'], ['paste', 'novo'], ['velho', 'outro']);
+  const local = full(['copy', 'paste', 'futuro'], ['copy'], ['outro']);
+  // 'velho': desligado lá e não citado aqui → continua desligado. 'outro': desligado dos dois lados.
+  assert.deepEqual(mergeShortcuts(remote, local), full(['copy', 'paste', 'futuro', 'novo'], ['copy', 'novo'], ['outro', 'velho']));
+  // Desconhecido desligado aqui e ligado lá: fica o daqui (desligado).
+  assert.deepEqual(mergeShortcuts(full(['paste', 'novo']), full(['paste'], [], ['novo'])), full(['paste'], [], ['novo']));
+  // Conhecido: o daqui manda (ligado aqui, desligado lá → ligado).
+  assert.deepEqual(mergeShortcuts(full(['paste']), full(['paste', 'copy'])).enabled, ['paste', 'copy']);
   // Sem campo válido do outro lado: fica o daqui. Sem o daqui: padrão + desconhecidos de lá.
-  assert.deepEqual(mergeShortcuts(undefined, local), P(['copy', 'paste', 'futuro'], ['copy']));
-  assert.deepEqual(mergeShortcuts({ enabled: 'x' }, local), P(['copy', 'paste', 'futuro'], ['copy']));
+  assert.deepEqual(mergeShortcuts(undefined, local), local);
+  assert.deepEqual(mergeShortcuts({ enabled: 'x' }, local), local);
+  assert.deepEqual(mergeShortcuts(remote, undefined).enabled, [...DEFAULT_SHORTCUTS.enabled, 'novo', 'futuro']);
   // Barra cheia aqui: o fixo desconhecido de lá não empurra os daqui para fora.
-  const full = { enabled: ['paste', 'copy', 'cut', 'undo'], pinned: ['paste', 'copy', 'cut', 'undo'] };
-  assert.deepEqual(mergeShortcuts(remote, full).pinned, ['paste', 'copy', 'cut', 'undo']);
+  const barFull = { enabled: ['paste', 'copy', 'cut', 'undo'], pinned: ['paste', 'copy', 'cut', 'undo'] };
+  assert.deepEqual(mergeShortcuts(remote, barFull).pinned, ['paste', 'copy', 'cut', 'undo']);
 });
 
 test('resumo como no Android', () => {

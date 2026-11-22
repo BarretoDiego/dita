@@ -64,6 +64,16 @@ test('validateProfile: atalhos (ids conhecidos ou no formato, fixos dentro dos l
   bad({ enabled: ['paste'], pinned: ['camera'] }, 'fora de enabled');
   bad({ enabled: SHORTCUTS, pinned: SHORTCUTS.slice(0, 5) }, 'shortcuts.pinned');
   bad({ enabled: ['paste'], pinned: 'paste' }, 'shortcuts.pinned');
+  // off: opcional; ids válidos (conhecidos ou do futuro), sem repetir, até 64, fora de enabled.
+  ok({ enabled: ['paste'], pinned: ['paste'], off: ['sendclip', 'camera', 'futureOff'] });
+  ok({ enabled: [], off: SHORTCUTS });
+  ok({ enabled: ['paste'], off: [] });
+  bad({ enabled: ['paste'], off: 'camera' }, 'shortcuts.off');
+  bad({ enabled: ['paste'], off: ['camera', 3] }, 'shortcuts.off');
+  bad({ enabled: ['paste'], off: ['camera', 'camera'] }, 'shortcuts.off');
+  bad({ enabled: ['paste'], off: ['1camera'] }, 'shortcuts.off');
+  bad({ enabled: ['paste'], off: Array.from({ length: 65 }, (_, i) => `x${i}`) }, 'shortcuts.off');
+  bad({ enabled: ['paste', 'camera'], off: ['camera'] }, 'dentro de enabled');
 });
 
 test('HTTP: GET/PUT /v1/profile, 409 com o atual, limite de 256 KB, arquivo 0600', async (t) => {

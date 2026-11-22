@@ -57,6 +57,12 @@ interface Profile {
   [k: string]: unknown;
 }
 type Provider = 'chatgpt' | 'claude' | 'gemini' | 'local';
+/** Área de transferência compartilhada (clipsync.rs). `snippet` é só um trecho curto, nunca o texto inteiro. */
+interface ClipItem { snippet: string; at: number; device: string }
+interface ClipStatus {
+  enabled: boolean; conn: 'off' | 'connecting' | 'connected' | 'error' | 'outdated'; message: string; server?: string;
+  lastSent?: ClipItem; lastReceived?: ClipItem; lastSkipped?: string; hiddenDetection: boolean;
+}
 
 const THEMES = themesFile as { presets: NamedTheme[]; finishes: string[]; finishLabels: Record<string, string> };
 const PRESETS = THEMES.presets;
@@ -322,6 +328,7 @@ const state = {
   save: { status: 'idle' as 'idle' | 'saving' | 'saved' | 'error' | 'offline', error: '', at: 0 },
   logs: [] as string[],
   autostart: false,
+  clip: null as ClipStatus | null,
 };
 
 // ---------- edições em andamento ----------
@@ -351,7 +358,7 @@ const trackEdit = (e: Event) => {
 document.addEventListener('input', trackEdit, true);
 document.addEventListener('change', trackEdit, true);
 
-const SCREEN_NAMES: Record<string, string> = { inicio: 'Início', rede: 'Rede', tailscale: 'Tailscale', aparelhos: 'Aparelhos', parear: 'Parear celular', teclado: 'Teclado', atalhos: 'Atalhos', logs: 'Logs' };
+const SCREEN_NAMES: Record<string, string> = { inicio: 'Início', rede: 'Rede', tailscale: 'Tailscale', aparelhos: 'Aparelhos', parear: 'Parear celular', clip: 'Área de transferência', teclado: 'Teclado', atalhos: 'Atalhos', logs: 'Logs' };
 /** Menu: ponto nas telas com alterações não salvas; barra de salvar da Rede. */
 const updateDirtyUi = () => {
   // O perfil é um só, mas cada tela marca o que é dela: `shortcuts` em Atalhos, o resto em Teclado.
@@ -1588,7 +1595,7 @@ const scAnnounce = (msg: string) => {
 };
 
 const setShortcuts = (next: ShortcutPrefs) => {
-  setDraft('shortcuts', normalize(next.enabled, next.pinned));
+  setDraft('shortcuts', normalize(next.enabled, next.pinned, next.off));
 };
 
 /** Redesenha a tela animando as linhas da posição antiga para a nova (FLIP) e mantém o foco à vista. */
@@ -2235,6 +2242,71 @@ const renderLogo = () => {
   paintThumbs(host);
 };
 
+// ---------- Área de transferência ----------
+
+const clipPill = (c: ClipStatus) => {
+  const [cls, label] = !c.enabled ? ['off', 'Desligada']
+    : c.conn === 'connected' ? ['ok', 'Funcionando']
+    : c.conn === 'connecting' ? ['muted', 'Conectando…']
+    : c.conn === 'outdated' ? ['warn', 'Precisa atualizar o servidor']
+    : ['warn', 'Sem conexão'];
+  return `<span class="pill ${cls}">${label}</span>`;
+};
+const clipTime = (ms: number) => new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const clipItem = (title: string, it?: ClipItem, from = '') =>
+  `<div class="clip-item"><span>${title}</span>${it
+    ? `<q>${esc(it.snippet)}</q><small>${from ? `${esc(from)} · ` : ''}às ${clipTime(it.at)}</small>`
+    : '<small class="muted">Nada ainda</small>'}</div>`;
+
+screens.clip = () => {
+  const c = state.clip;
+  const name = state.overview?.config.deviceName ?? 'este computador';
+  $('#main').innerHTML = `
+    <header class="page-head"><h1>Área de transferência</h1><p>O que você copia neste computador aparece no celular, no botão Colar do teclado e em Copiados.</p></header>
+    <section class="card" data-no-keep>
+      ${toggle('c-on', !!c?.enabled, 'Compartilhar a área de transferência com o celular', 'Só texto (links incluídos).')}
+      ${c ? `<div class="clip-state" role="status">${clipPill(c)}${c.enabled && c.message ? `<span class="muted small">${esc(c.message)}</span>` : ''}</div>` : skel(1)}
+      ${c?.enabled ? `<div class="clip-items">
+        ${clipItem('Último enviado ao celular', c.lastSent)}
+        ${clipItem('Último que veio do celular', c.lastReceived, c.lastReceived?.device || 'Celular')}
+      </div>
+      ${c.lastSkipped ? `<p class="small clip-skip">${ico('alert')}${esc(c.lastSkipped)}</p>` : ''}` : ''}
+    </section>
+    <section class="card">
+      <h3>Como funciona</h3>
+      <ul class="clip-how">
+        <li>${ico('check')}<span><b>Daqui para o celular é automático:</b> o que você copia aqui vai sozinho.</span></li>
+        <li>${ico('phone')}<span><b>Do celular para cá, só quando você pede:</b> toque em <b>Enviar ao computador</b> (no atalho ou num item de Copiados). Chegou, já fica pronto para colar aqui.</span></li>
+        <li>${ico('key')}<span>${c && !c.hiddenDetection
+          ? '<b>Neste sistema o Dita não reconhece senhas copiadas.</b> Se for copiar senhas, desligue antes.'
+          : '<b>Senhas não vão:</b> o que gerenciadores de senha copiam marcado como oculto fica só aqui.'}</span></li>
+        <li>${ico('other')}<span>O servidor guarda cada item por <b>10 minutos</b>, só na memória: nada vai para o disco.</span></li>
+        ${c?.server ? `<li>${ico('laptop')}<span>Quem atende o celular é o <b>${esc(c.server)}</b>. Este computador aparece lá em Celulares pareados como “${esc(name)}”: desconectar lá corta o acesso.</span></li>` : ''}
+      </ul>
+    </section>`;
+  $('#c-on').addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    const v = input.checked;
+    void run(null, async () => {
+      try {
+        state.clip = await call<ClipStatus>('clip_set', { enabled: v });
+        render('clip');
+        toast(v ? 'Área de transferência compartilhada' : 'Área de transferência só neste computador');
+      } catch (err) {
+        input.checked = !v;
+        throw err;
+      }
+    });
+  });
+};
+
+const loadClip = async () => {
+  try {
+    state.clip = await call<ClipStatus>('clip_status');
+  } catch { /* mantém o anterior */ }
+  render('clip');
+};
+
 // ---------- Logs ----------
 
 let logFollow = true;
@@ -2276,7 +2348,10 @@ const boot = async () => {
   void loadNetwork();
   void loadProfile();
   void loadDevices();
+  void loadClip();
   await listen<string>('relay-log', (e) => appendLog(e.payload));
+  await listen<ClipStatus>('clip-state', (e) => { state.clip = e.payload; render('clip'); });
+  await listen<string>('clip-received', (e) => toast(e.payload ? `Copiado do celular (${e.payload})` : 'Copiado do celular'));
   await listen<PendingRequest[]>('pair-requests', (e) => showRequests(e.payload));
   await listen<boolean>('relay-state', async () => {
     await refreshOverview();

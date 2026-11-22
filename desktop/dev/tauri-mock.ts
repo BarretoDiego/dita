@@ -18,6 +18,7 @@
 //   ?gl=off           sem WebGL (prévia em CSS)
 //   ?shortcuts=full|none|default   atalhos do perfil: barra cheia (4 fixos), nenhum ligado, ou sem o campo (padrão do app)
 //   ?phoneEdit=<ms>   o "celular" muda a ordem dos atalhos depois de <ms> (testa a mesclagem com 409)
+//   ?clip=off|outdated|error|linux   área de transferência desligada, servidor antigo, sem conexão ou sem detecção de senhas
 /// <reference types="vite/client" />
 import qrSvg from './qr-demo.svg?raw';
 import themesFile from '../../shared/themes.json';
@@ -71,11 +72,13 @@ function demoShortcuts(kind: string | null) {
 /** As mesmas regras do relay (relay/src/core/profile.ts) para o campo shortcuts: o demo recusa o que lá seria 400. */
 const shortcutsError = (v: unknown): string => {
   if (v === undefined) return '';
-  const o = v as { enabled?: unknown; pinned?: unknown };
+  const o = v as { enabled?: unknown; pinned?: unknown; off?: unknown };
   const ok = (a: unknown, max: number) => Array.isArray(a) && a.length <= max && a.every((x) => typeof x === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(x)) && new Set(a).size === a.length;
   if (!o || typeof o !== 'object' || !ok(o.enabled, 64)) return 'shortcuts.enabled inválido';
   if (o.pinned !== undefined && !ok(o.pinned, 4)) return 'shortcuts.pinned inválido';
   if (((o.pinned as string[] | undefined) ?? []).some((id) => !(o.enabled as string[]).includes(id))) return 'shortcuts.pinned fora de enabled';
+  if (o.off !== undefined && !ok(o.off, 64)) return 'shortcuts.off inválido';
+  if (((o.off as string[] | undefined) ?? []).some((id) => (o.enabled as string[]).includes(id))) return 'shortcuts.off dentro de enabled';
   return '';
 };
 
@@ -105,8 +108,8 @@ let profile: Record<string, unknown> = {
 // Com uma edição pendente aqui, o próximo salvamento leva 409 e refaz a mesclagem por campo.
 if (params.has('phoneEdit')) {
   setTimeout(() => {
-    const sc = (profile.shortcuts ?? { enabled: [], pinned: [] }) as { enabled: string[]; pinned: string[] };
-    profile = { ...profile, language: 'en-US', shortcuts: { enabled: [...sc.enabled.filter((x) => x !== 'aiReply'), 'aiReply'], pinned: sc.pinned } };
+    const sc = (profile.shortcuts ?? { enabled: [], pinned: [] }) as { enabled: string[]; pinned: string[]; off?: string[] };
+    profile = { ...profile, language: 'en-US', shortcuts: { ...sc, enabled: [...sc.enabled.filter((x) => x !== 'aiReply'), 'aiReply'], off: sc.off?.filter((x) => x !== 'aiReply') } };
     profileVersion += 1;
     profileUpdatedAt = now();
     console.info('[demo] o celular mudou o perfil (v%d)', profileVersion);
@@ -187,6 +190,20 @@ const overview = () => ({
 });
 
 const check = (o: Record<string, unknown>) => o;
+
+// Área de transferência: textos fictícios; de vez em quando o "celular" manda um.
+const clipMode = params.get('clip');
+let clipEnabled = clipMode !== 'off';
+let clipSent: { snippet: string; at: number; device: string } | undefined = { snippet: 'https://exemplo.com.br/receita-de-pao', at: now() - 4 * 60_000, device: '' };
+let clipReceived: { snippet: string; at: number; device: string } | undefined;
+const clipStatus = () => {
+  const srv = fleetServer();
+  const base = { enabled: clipEnabled, server: srv?.name, lastSent: clipSent, lastReceived: clipReceived, hiddenDetection: clipMode !== 'linux' };
+  if (!clipEnabled) return { ...base, conn: 'off', message: 'Desligado' };
+  if (clipMode === 'outdated') return { ...base, conn: 'outdated', message: 'O servidor ainda não tem essa função. Atualize o Dita no servidor (em Aparelhos) e depois desligue e ligue de novo.' };
+  if (clipMode === 'error' || (!srv && !relayRunning)) return { ...base, conn: 'error', message: srv ? `Sem conexão com o ${srv.name}. Tentando de novo…` : 'O Dita está desligado neste computador. Ligue-o em Início.' };
+  return { ...base, conn: 'connected', message: srv ? `Conectado pelo ${srv.name}` : 'Conectado por este computador', lastSkipped: params.get('clip') === 'skip' ? 'Não enviado: o gerenciador de senhas marcou como oculto.' : undefined };
+};
 
 // ---------- comandos ----------
 
@@ -296,6 +313,8 @@ const commands: Record<string, (a: Record<string, any>) => unknown | Promise<unk
   regenerate_cert: () => undefined,
   rotate_master_token: () => undefined,
   tailscale_install: () => undefined,
+  clip_status: () => clipStatus(),
+  clip_set: async (a) => { await sleep(200); clipEnabled = !!a.enabled; return clipStatus(); },
   ...fleetCommands,
 };
 
@@ -341,6 +360,13 @@ const sample = [
   '[relay] GET /v1/profile 200 2ms',
   '[relay] POST /v1/transcribe 200 934ms provider=claude',
 ];
+setTimeout(() => {
+  if (!clipEnabled || clipMode) return;
+  clipReceived = { snippet: 'Endereço: Rua das Flores, 120, apto 31', at: now(), device: 'Galaxy S24+' };
+  emit('clip-state', clipStatus());
+  emit('clip-received', 'Galaxy S24+');
+}, 9000);
+
 let i = 0;
 setInterval(() => { if (relayRunning) emit('relay-log', sample[i++ % sample.length]); }, 7000);
 

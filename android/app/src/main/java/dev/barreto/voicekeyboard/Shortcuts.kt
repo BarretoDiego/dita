@@ -17,6 +17,7 @@ enum class ShortcutId(
 ) {
     PASTE("paste", "Colar", "Colar", "O que está copiado agora"),
     CLIPBOARD("clipboard", "Copiados", "Copiados", "O que você copiou na última hora"),
+    SEND_TO_COMPUTER("sendclip", "Enviar ao PC", "Enviar ao computador", "Manda o que está copiado para o computador"),
     COPY("copy", "Copiar", "Copiar", "O texto selecionado"),
     CUT("cut", "Recortar", "Recortar", "Copia e apaga a seleção"),
     SELECT_ALL("selectAll", "Selecionar tudo", "Selecionar tudo", "Todo o texto do campo"),
@@ -42,15 +43,19 @@ enum class ShortcutId(
 
 /** O que o campo atual e o aparelho permitem agora. */
 data class ShortcutContext(
-    /** Senha ou PIN: nada de câmera, leitura, histórico, copiar nem recortar (colar simples pode). */
+    /** Senha ou PIN: nada de câmera, leitura, histórico, enviar, copiar nem recortar (colar simples pode). */
     val secret: Boolean = false,
     val voice: Boolean = true,
     val emoji: Boolean = true,
     val bitwardenInstalled: Boolean = false,
 )
 
-/** Escolha do usuário. Ids desconhecidos (de versões mais novas) ficam guardados, mas não aparecem. */
-data class ShortcutPrefs(val enabled: List<String>, val pinned: List<String>) {
+/**
+ * Escolha do usuário. [off] são os que a pessoa desligou de propósito: um id do catálogo que não está em
+ * [enabled] nem em [off] é novo (chegou numa atualização) e entra ligado na leitura ([Shortcuts.restore]).
+ * Ids desconhecidos (de versões mais novas) ficam guardados, mas não aparecem.
+ */
+data class ShortcutPrefs(val enabled: List<String>, val pinned: List<String>, val off: List<String> = emptyList()) {
     val enabledIds: List<ShortcutId> get() = enabled.mapNotNull(ShortcutId::fromWire)
     val pinnedIds: List<ShortcutId> get() = pinned.mapNotNull(ShortcutId::fromWire)
     fun isEnabled(id: ShortcutId) = id.wire in enabled
@@ -68,26 +73,56 @@ object Shortcuts {
     val DEFAULT = ShortcutPrefs(
         enabled = ShortcutId.entries.map { it.wire },
         pinned = listOf(ShortcutId.PASTE, ShortcutId.CLIPBOARD, ShortcutId.CAMERA).map { it.wire },
+        off = emptyList(),
+    )
+
+    /**
+     * Ids que existiam antes de guardarmos [ShortcutPrefs.off]. Num dado sem `off`, o que não está ligado
+     * desta lista foi desligado pela pessoa; o resto do catálogo é novo. Lista fixa: não mude ao criar atalhos.
+     */
+    val LEGACY: List<String> = listOf(
+        "paste", "clipboard", "copy", "cut", "selectAll", "undo", "redo", "cursor", "camera", "gallery",
+        "scanText", "scanQr", "dictation", "emoji", "stickers", "bitwarden", "switchKeyboard", "settings",
     )
 
     fun validId(s: String) = s.length <= MAX_ID && ID.matches(s)
 
     /**
      * Forma canônica: ids válidos sem repetir, no máximo [MAX_ENABLED]; fixos só entre os ligados,
-     * na ordem dos ligados, no máximo [MAX_PINNED] no total (o relay recusa mais que isso).
+     * na ordem dos ligados, no máximo [MAX_PINNED] no total (o relay recusa mais que isso); desligados
+     * válidos sem repetir, fora dos ligados, no máximo [MAX_ENABLED].
      */
-    fun normalize(enabled: List<String>, pinned: List<String>): ShortcutPrefs {
+    fun normalize(enabled: List<String>, pinned: List<String>, off: List<String> = emptyList()): ShortcutPrefs {
         val e = enabled.filter(::validId).distinct().take(MAX_ENABLED)
         val want = pinned.toSet()
         val p = e.filter { it in want }.take(MAX_PINNED)
-        return ShortcutPrefs(e, p)
+        val on = e.toSet()
+        val o = off.filter { validId(it) && it !in on }.distinct().take(MAX_ENABLED)
+        return ShortcutPrefs(e, p, o)
     }
 
-    fun ShortcutPrefs.normalized() = normalize(enabled, pinned)
+    fun ShortcutPrefs.normalized() = normalize(enabled, pinned, off)
+
+    /**
+     * Leitura do que foi guardado (preferências ou perfil). Sem [off] (dado antigo): desligados são os de
+     * [LEGACY] fora dos ligados. Depois, cada id do catálogo que não está ligado nem desligado é novo: entra
+     * ligado (não fixado), logo depois do id que o precede no catálogo, ou no fim se esse não estiver ligado.
+     */
+    fun restore(enabled: List<String>, pinned: List<String>, off: List<String>?): ShortcutPrefs {
+        val n = normalize(enabled, pinned, off ?: LEGACY.filter { it !in enabled })
+        val e = n.enabled.toMutableList()
+        val o = n.off.toSet()
+        ShortcutId.entries.forEachIndexed { i, id ->
+            if (id.wire in e || id.wire in o) return@forEachIndexed
+            val at = if (i > 0) e.indexOf(ShortcutId.entries[i - 1].wire) else -1
+            if (at >= 0) e.add(at + 1, id.wire) else e.add(id.wire)
+        }
+        return normalize(e, n.pinned, n.off)
+    }
 
     /** O campo e o aparelho permitem este atalho agora? */
     fun available(id: ShortcutId, c: ShortcutContext): Boolean = when (id) {
-        ShortcutId.CLIPBOARD, ShortcutId.COPY, ShortcutId.CUT,
+        ShortcutId.CLIPBOARD, ShortcutId.SEND_TO_COMPUTER, ShortcutId.COPY, ShortcutId.CUT,
         ShortcutId.CAMERA, ShortcutId.GALLERY, ShortcutId.SCAN_TEXT, ShortcutId.SCAN_QR -> !c.secret
         ShortcutId.DICTATION -> c.voice && !c.secret
         ShortcutId.EMOJI, ShortcutId.STICKERS -> c.emoji && !c.secret
@@ -102,18 +137,19 @@ object Shortcuts {
     fun strip(p: ShortcutPrefs, c: ShortcutContext): List<ShortcutId> =
         p.normalized().pinnedIds.filter { available(it, c) }.take(MAX_PINNED)
 
+    /** Desligar tira da barra e guarda em [ShortcutPrefs.off]; ligar põe no fim e tira de lá. */
     fun setEnabled(p: ShortcutPrefs, id: ShortcutId, on: Boolean): ShortcutPrefs {
-        val e = if (on) (if (id.wire in p.enabled) p.enabled else p.enabled + id.wire) else p.enabled - id.wire
-        return normalize(e, if (on) p.pinned else p.pinned - id.wire)
+        if (on) return normalize(if (id.wire in p.enabled) p.enabled else p.enabled + id.wire, p.pinned, p.off - id.wire)
+        return normalize(p.enabled - id.wire, p.pinned - id.wire, if (id.wire in p.off) p.off else p.off + id.wire)
     }
 
     /** Fixa ou solta da barra. Fixar liga o atalho; com a barra cheia, não muda nada. */
     fun setPinned(p: ShortcutPrefs, id: ShortcutId, on: Boolean): ShortcutPrefs {
-        if (!on) return normalize(p.enabled, p.pinned - id.wire)
+        if (!on) return normalize(p.enabled, p.pinned - id.wire, p.off)
         if (id.wire in p.pinned) return p.normalized()
         if (!canPin(p)) return p.normalized()
         val e = if (id.wire in p.enabled) p.enabled else p.enabled + id.wire
-        return normalize(e, p.pinned + id.wire)
+        return normalize(e, p.pinned + id.wire, p.off - id.wire)
     }
 
     fun canPin(p: ShortcutPrefs): Boolean = p.normalized().pinnedIds.size < MAX_PINNED
@@ -128,7 +164,20 @@ object Shortcuts {
         val item = known.removeAt(from)
         known.add(to, item)
         val unknown = p.enabled.filter { ShortcutId.fromWire(it) == null }
-        return normalize(known + unknown, p.pinned)
+        return normalize(known + unknown, p.pinned, p.off)
+    }
+
+    /**
+     * "Voltar ao padrão": o padrão do app (tudo ligado, nada em [ShortcutPrefs.off]), guardando no fim os
+     * ids ligados que esta versão não conhece.
+     */
+    fun resetToDefault(p: ShortcutPrefs): ShortcutPrefs =
+        normalize(DEFAULT.enabled + p.enabled.filter { ShortcutId.fromWire(it) == null }, DEFAULT.pinned)
+
+    /** Igual ao padrão no que esta versão mostra (os desconhecidos não contam). */
+    fun isDefault(p: ShortcutPrefs): Boolean {
+        val n = p.normalized()
+        return n.enabledIds.map { it.wire } == DEFAULT.enabled && n.pinnedIds.map { it.wire } == DEFAULT.pinned
     }
 
     /**
@@ -141,16 +190,17 @@ object Shortcuts {
 
     fun toJson(p: ShortcutPrefs): JSONObject {
         val n = p.normalized()
-        return JSONObject().put("enabled", JSONArray(n.enabled)).put("pinned", JSONArray(n.pinned))
+        return JSONObject().put("enabled", JSONArray(n.enabled)).put("pinned", JSONArray(n.pinned)).put("off", JSONArray(n.off))
     }
 
-    /** Perfil inválido devolve null (o local fica como está). */
+    /** Perfil inválido devolve null (o local fica como está). Sem `off`: perfil antigo ([restore]). */
     fun fromJson(o: JSONObject?): ShortcutPrefs? {
         if (o == null) return null
         val e = o.optJSONArray("enabled") ?: return null
         val pin = o.optJSONArray("pinned") ?: JSONArray()
         fun strings(a: JSONArray): List<String>? = (0 until a.length()).map { a.opt(it) as? String ?: return null }
-        return normalize(strings(e) ?: return null, strings(pin) ?: return null)
+        val off = if (o.has("off")) strings(o.optJSONArray("off") ?: return null) ?: return null else null
+        return restore(strings(e) ?: return null, strings(pin) ?: return null, off)
     }
 
     /** Guardado nas preferências como lista separada por vírgula (ids não têm vírgula). */

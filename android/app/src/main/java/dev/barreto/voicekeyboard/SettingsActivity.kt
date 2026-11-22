@@ -267,6 +267,7 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppe
                 result?.status == "approved" && result.token != null -> {
                     RelayClient.forgetRoutes()
                     ProfileSync.reset(ctx)
+                    ClipShare.reset(ctx)
                     s = s.copy(
                         relayUrl = url,
                         relayFallbacks = info.urls.filter { it != url }.joinToString("\n"),
@@ -373,7 +374,7 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppe
                     Pane.DICTATION -> DictationPane(s, { s = it }, server, onLanguage = { sheet = "language" }, onDictionary = { sheet = "dictionary" }, onBack = back)
                     Pane.PASSWORDS -> PasswordsPane(s, { s = it }, back)
                     Pane.SERVER -> ServerPane(
-                        s, server, pairing,
+                        s, server, pairing, onChange = { s = it },
                         onScan = ::scanQr, onPaste = { pasting = true }, onManual = { sheet = "server" },
                         onRetry = { checkTick++ }, onBack = back,
                     )
@@ -421,6 +422,7 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppe
                 // Servidor manual: os reservas, o pino e o nome eram do pareamento anterior.
                 RelayClient.forgetRoutes()
                 ProfileSync.reset(ctx)
+                ClipShare.reset(ctx)
                 s = s.copy(relayUrl = url, token = token, relayFallbacks = "", pinFp = "", pairedName = "")
             }
             sheet = null

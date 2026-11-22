@@ -1,6 +1,7 @@
 //! Dita Desktop: roda o serviço de ditado do Dita (o "relay") neste computador e pareia o celular por QR code.
 //! Textos para a pessoa nunca dizem "relay": é sempre "o Dita".
 
+pub mod clipsync;
 pub mod config;
 pub mod detect;
 pub mod fleet;
@@ -48,6 +49,12 @@ pub struct App {
     remote_fetch: Mutex<()>,
     /// Perfil do teclado lido do servidor remoto: (nó, quando, estado). Evita um SSH a cada 4 s.
     remote_profile: Mutex<Option<(String, Instant, serde_json::Value)>>,
+    /// Área de transferência compartilhada com o celular.
+    clip: clipsync::ClipSync,
+    /// Um pareamento da área de transferência por vez.
+    clip_pair_busy: Mutex<()>,
+    /// Última falha ao parear este computador com o nó remoto: (nó, quando, mensagem). Evita SSH em loop.
+    clip_pair_fail: Mutex<Option<(String, Instant, String)>>,
 }
 
 /// Quanto tempo vale o perfil lido do servidor remoto.
@@ -163,6 +170,7 @@ fn start_relay(handle: &AppHandle) -> Res<()> {
     if !cfg.gemini_api_key.is_empty() {
         secrets.push(cfg.gemini_api_key.clone());
     }
+    secrets.extend(cfg.clip_tokens.values().cloned());
     let h = handle.clone();
     let sink: relay::LogSink = Arc::new(move |line| {
         let _ = h.emit("relay-log", line);
@@ -435,6 +443,9 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
             start_relay(&handle)?;
             restarted = true;
         }
+        if old.relay_port != c.relay_port {
+            clip_nudge(&handle);
+        }
         Ok(SaveResult { restarted, warnings })
     })
     .await?
@@ -681,6 +692,7 @@ async fn rotate_master_token(handle: AppHandle) -> Res<()> {
             stop_relay(&handle);
             start_relay(&handle)?;
         }
+        clip_nudge(&handle);
         Ok(())
     })
     .await?
@@ -1071,6 +1083,7 @@ async fn fleet_use_local(handle: AppHandle) -> Res<()> {
         *app.pair.lock().unwrap() = None;
         *app.pair_remote.lock().unwrap() = None;
         *app.remote_profile.lock().unwrap() = None;
+        clip_nudge(&handle);
         Ok(())
     })
     .await?
@@ -1189,8 +1202,12 @@ async fn fleet_run(handle: AppHandle, plan_id: String, on_event: Channel<remote:
                 _ => {}
             }
         }
+        let server_changed = c.fleet.server_node != app.cfg().fleet.server_node;
         c.save(&app.cfg_dir).map_err(|e| e.to_string())?;
         *app.config.lock().unwrap() = c;
+        if server_changed {
+            clip_nudge(&handle);
+        }
         Ok(out)
     })
     .await?
@@ -1230,6 +1247,148 @@ fn remote_pair_view(app: &App, cfg: &Config, node: &fleet::Node, renew: bool) ->
     Ok(PairView { svg: pairing::qr_svg(&uri)?, uri, urls, fingerprint: None, expires_at: secret.expires_at, name: node.name.clone(), server: Some(node.name.clone()) })
 }
 
+// ---------- área de transferência compartilhada ----------
+
+/// O lado do app que a área de transferência usa: para onde falar, token, avisos.
+struct ClipHost(AppHandle);
+
+fn clip_nudge(handle: &AppHandle) {
+    handle.state::<App>().clip.restart(Arc::new(ClipHost(handle.clone())));
+}
+
+impl clipsync::Host for ClipHost {
+    fn endpoint(&self) -> Res<clipsync::Endpoint> {
+        let app = self.0.state::<App>();
+        let cfg = app.cfg();
+        let Some(node) = remote_server(&app, &cfg)? else {
+            if !app.running() {
+                return Err("O Dita está desligado neste computador. Ligue-o em Início.".into());
+            }
+            return Ok(clipsync::Endpoint {
+                base: format!("http://127.0.0.1:{}", cfg.relay_port),
+                token: cfg.token.clone(),
+                server: None,
+                key: format!("local:{}", cfg.relay_port),
+            });
+        };
+        let dns = node.dns_name.clone();
+        let base = fleet::https_url(&dns, node_https_port(&cfg, &dns));
+        let ep = |token: String| clipsync::Endpoint { base: base.clone(), token, server: Some(node.name.clone()), key: format!("remote:{base}") };
+        if let Some(t) = cfg.clip_tokens.get(&dns) {
+            return Ok(ep(t.clone()));
+        }
+        if !node.online {
+            return Err(format!("{} (o computador que atende o celular) está desligado agora.", node.name));
+        }
+        let _one = app.clip_pair_busy.lock().unwrap();
+        // outra rodada pode ter pareado enquanto esperava
+        if let Some(t) = app.cfg().clip_tokens.get(&dns) {
+            return Ok(ep(t.clone()));
+        }
+        if let Some((n, at, msg)) = app.clip_pair_fail.lock().unwrap().as_ref() {
+            if *n == dns && at.elapsed() < Duration::from_secs(300) {
+                return Err(msg.clone());
+            }
+        }
+        // Uma vez por nó: pareamento v2 com os dois lados daqui (segredo e aprovação por SSH, claim por HTTPS).
+        // O computador aparece na lista de aparelhos de lá com o nome dele e pode ser desconectado.
+        let target = target_for(&app, &cfg, &node)?;
+        let runner = remote::ProcRunner { path_env: app.path() };
+        let res = clipsync::pair_over_https(
+            &base,
+            &cfg.device_name,
+            || {
+                let s = remote::pair_secret(&target, &runner)?;
+                // o segredo novo invalida o QR daquele nó que estivesse na tela
+                if app.pair_remote.lock().unwrap().as_deref() == Some(dns.as_str()) {
+                    *app.pair.lock().unwrap() = None;
+                    *app.pair_remote.lock().unwrap() = None;
+                }
+                Ok(s.secret)
+            },
+            |id| remote::pair_decide(&target, &runner, id, true),
+        );
+        match res {
+            Ok(token) => {
+                let mut c = app.config.lock().unwrap();
+                c.clip_tokens.insert(dns.clone(), token.clone());
+                c.save(&app.cfg_dir).map_err(|e| format!("não consegui salvar: {e}"))?;
+                drop(c);
+                *app.clip_pair_fail.lock().unwrap() = None;
+                Ok(ep(token))
+            }
+            Err(e) => {
+                let msg = format!("Não consegui ligar este computador ao {}: {e}", node.name);
+                *app.clip_pair_fail.lock().unwrap() = Some((dns, Instant::now(), msg.clone()));
+                Err(msg)
+            }
+        }
+    }
+
+    fn token_rejected(&self, ep: &clipsync::Endpoint) {
+        if ep.server.is_none() {
+            return;
+        }
+        let app = self.0.state::<App>();
+        let mut c = app.config.lock().unwrap();
+        let before = c.clip_tokens.len();
+        c.clip_tokens.retain(|_, t| *t != ep.token);
+        if c.clip_tokens.len() != before {
+            let _ = c.save(&app.cfg_dir);
+        }
+    }
+
+    fn device_name(&self) -> String {
+        self.0.state::<App>().cfg().device_name
+    }
+
+    fn changed(&self, status: &clipsync::Status) {
+        let _ = self.0.emit("clip-state", status);
+    }
+
+    fn received(&self, device: &str) {
+        let _ = self.0.emit("clip-received", device);
+        if let Some(t) = self.0.tray_by_id("main") {
+            let _ = t.set_tooltip(Some("Dita: copiado do celular"));
+            let h = self.0.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                if let Some(t) = h.tray_by_id("main") {
+                    let _ = t.set_tooltip(Some(tray_texts(h.state::<App>().running()).2));
+                }
+            });
+        }
+    }
+}
+
+#[tauri::command]
+fn clip_status(state: tauri::State<'_, App>) -> clipsync::Status {
+    state.clip.status()
+}
+
+/// Liga/desliga a área de transferência compartilhada (fica salvo).
+#[tauri::command]
+async fn clip_set(handle: AppHandle, enabled: bool) -> Res<clipsync::Status> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        {
+            let mut c = app.config.lock().unwrap();
+            c.clip_sync = enabled;
+            c.save(&app.cfg_dir).map_err(|e| format!("não consegui salvar: {e}"))?;
+        }
+        let host = ClipHost(handle.clone());
+        if enabled {
+            // desligar e ligar de novo também libera a espera depois de uma falha
+            *app.clip_pair_fail.lock().unwrap() = None;
+            app.clip.start(Arc::new(host));
+        } else {
+            app.clip.stop(&host);
+        }
+        Ok(app.clip.status())
+    })
+    .await?
+}
+
 // ---------- janela, bandeja e vigia de pedidos ----------
 
 fn show_main(handle: &AppHandle) {
@@ -1253,13 +1412,13 @@ pub fn tray_texts(running: bool) -> (&'static str, &'static str, &'static str) {
 /// janela para frente; atualiza a bandeja.
 fn spawn_watcher(handle: AppHandle, tray_status: MenuItem<tauri::Wry>, tray_toggle: MenuItem<tauri::Wry>) {
     std::thread::spawn(move || {
-        let mut last_running = None;
+        let mut last_running: Option<bool> = None;
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let app = handle.state::<App>();
             let running = app.running();
             if last_running != Some(running) {
-                last_running = Some(running);
+                let was = last_running.replace(running);
                 let (status, toggle, tip) = tray_texts(running);
                 let _ = tray_status.set_text(status);
                 let _ = tray_toggle.set_text(toggle);
@@ -1267,6 +1426,10 @@ fn spawn_watcher(handle: AppHandle, tray_status: MenuItem<tauri::Wry>, tray_togg
                     let _ = t.set_tooltip(Some(tip));
                 }
                 let _ = handle.emit("relay-state", running);
+                // o Dita daqui ligou/desligou: a área de transferência reconecta já (sem esperar o intervalo)
+                if was.is_some() && app.cfg().fleet.server_node.is_empty() {
+                    clip_nudge(&handle);
+                }
             }
             let Ok(list) = pending_requests(&app) else { continue };
             let ids: Vec<String> = list.iter().map(|r| r.request_id.clone()).collect();
@@ -1350,9 +1513,15 @@ pub fn run() {
                 remote_requests: Mutex::new((None, vec![])),
                 remote_fetch: Mutex::new(()),
                 remote_profile: Mutex::new(None),
+                clip: clipsync::ClipSync::new(),
+                clip_pair_busy: Mutex::new(()),
+                clip_pair_fail: Mutex::new(None),
             });
             let (status, toggle) = setup_tray(app)?;
             let handle = app.handle().clone();
+            if cfg.clip_sync {
+                handle.state::<App>().clip.start(Arc::new(ClipHost(handle.clone())));
+            }
             spawn_watcher(handle.clone(), status, toggle);
             if !std::env::args().any(|a| a == "--minimized") {
                 show_main(&handle);
@@ -1410,6 +1579,8 @@ pub fn run() {
             fleet_plan,
             fleet_run,
             key_font,
+            clip_status,
+            clip_set,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Dita Desktop");

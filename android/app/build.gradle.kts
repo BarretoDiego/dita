@@ -38,8 +38,8 @@ android {
         applicationId = "dev.barreto.voicekeyboard"
         minSdk = 31
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.7.0"
+        versionCode = 9
+        versionName = "0.8.0"
         buildConfigField("String", "RELAY_URL", quoted(embeddedRelayUrl))
         buildConfigField("String", "RELAY_TOKEN", quoted(embeddedRelayToken))
     }

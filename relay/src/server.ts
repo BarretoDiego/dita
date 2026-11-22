@@ -5,6 +5,7 @@ import type { Logger, ProviderId } from './core/index.ts';
 import { createHttpHandler } from './core/http.ts';
 import { Pairing } from './core/pairing.ts';
 import { ProfileStore } from './core/profile.ts';
+import { ClipBox } from './core/clip.ts';
 import { startListeners } from './listen.ts';
 import type { TlsListenOptions } from './listen.ts';
 
@@ -54,6 +55,8 @@ const handler = createHttpHandler(core, {
   pair: { name: env.VOICE_RELAY_NAME || hostname(), version },
   // pareamento v2: tokens por aparelho (só o hash fica no arquivo, 0600)
   profile: new ProfileStore({ file: env.VOICE_RELAY_PROFILE_FILE || undefined }),
+  // área de transferência compartilhada: só em memória, 10 min por item
+  clips: env.VOICE_RELAY_CLIPS === 'off' ? undefined : new ClipBox(),
   pairing: env.VOICE_RELAY_PAIRING === 'off' ? undefined : new Pairing({ devicesFile: env.VOICE_RELAY_DEVICES_FILE || undefined }),
 });
 

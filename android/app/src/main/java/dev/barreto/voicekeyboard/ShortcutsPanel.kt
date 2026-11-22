@@ -41,8 +41,10 @@ import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -106,6 +108,7 @@ import kotlinx.coroutines.launch
 fun shortcutIcon(id: ShortcutId): ImageVector = when (id) {
     ShortcutId.PASTE -> Icons.Outlined.ContentPasteGo
     ShortcutId.CLIPBOARD -> Icons.Outlined.ContentPaste
+    ShortcutId.SEND_TO_COMPUTER -> Icons.AutoMirrored.Outlined.ScreenShare
     ShortcutId.COPY -> Icons.Outlined.ContentCopy
     ShortcutId.CUT -> Icons.Outlined.ContentCut
     ShortcutId.SELECT_ALL -> Icons.Outlined.SelectAll
@@ -123,9 +126,6 @@ fun shortcutIcon(id: ShortcutId): ImageVector = when (id) {
     ShortcutId.SWITCH_KEYBOARD -> Icons.Outlined.Language
     ShortcutId.SETTINGS -> Icons.Outlined.Settings
 }
-
-/** Câmera e galeria num app que não recebe imagem pelo teclado: o quadradinho fica apagado e explica. */
-private fun needsImage(id: ShortcutId) = id == ShortcutId.CAMERA || id == ShortcutId.GALLERY
 
 // ---------------- Faixa de cima ----------------
 
@@ -203,11 +203,12 @@ private fun PasteChip(clip: Clip, modifier: Modifier, onClick: () -> Unit) {
                 .clip(RoundedCornerShape(Radii.key))
                 .background(kc.key)
                 .pressable("Colar", Motion.PILL, onClick = onClick)
-                .semantics { contentDescription = "Colar: ${clip.preview.take(80)}" }
+                .semantics { contentDescription = (clip.from?.let { "Colar, do $it: " } ?: "Colar: ") + clip.preview.take(80) }
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.ContentPasteGo, null, tint = kc.label, modifier = Modifier.size(18.dp))
+            // Veio do computador: o ícone do computador no lugar da prancheta (o texto continua o mesmo).
+            Icon(if (clip.fromComputer) Icons.Outlined.Computer else Icons.Outlined.ContentPasteGo, null, tint = kc.label, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
                 clip.preview, fontSize = 14.sp, fontFamily = LocalKeyFont.current, color = kc.label,
@@ -220,7 +221,9 @@ private fun PasteChip(clip: Clip, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 private fun PinnedIcon(ime: VoiceImeService, id: ShortcutId) {
     val kc = LocalKeyColors.current
-    val dim = needsImage(id) && !ime.acceptsImages
+    // Apagado (câmera num app sem imagem, enviar sem computador ou sem nada copiado): tocar explica.
+    val dimReason = ime.shortcutDimReason(id)
+    val dim = dimReason != null
     Box(
         Modifier
             .size(44.dp)
@@ -228,7 +231,7 @@ private fun PinnedIcon(ime: VoiceImeService, id: ShortcutId) {
             .pressable(id.title, Motion.ICON) { ime.runShortcut(id) }
             .semantics {
                 contentDescription = id.title
-                if (dim) stateDescription = "Este app não aceita imagens"
+                if (dimReason != null) stateDescription = dimReason
             },
         contentAlignment = Alignment.Center,
     ) { Icon(shortcutIcon(id), null, tint = kc.onBoardHint, modifier = Modifier.size(22.dp).alpha(if (dim) 0.5f else 1f)) }
@@ -297,14 +300,15 @@ fun ShortcutsGrid(ime: VoiceImeService) {
         verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         items(list, key = { it.wire }) { id ->
-            ShortcutTile(id, tileH, dim = needsImage(id) && !ime.acceptsImages) { ime.runShortcut(id) }
+            ShortcutTile(id, tileH, dimReason = ime.shortcutDimReason(id)) { ime.runShortcut(id) }
         }
     }
 }
 
 @Composable
-private fun ShortcutTile(id: ShortcutId, height: Dp, dim: Boolean, onClick: () -> Unit) {
+private fun ShortcutTile(id: ShortcutId, height: Dp, dimReason: String?, onClick: () -> Unit) {
     val kc = LocalKeyColors.current
+    val dim = dimReason != null
     Column(
         Modifier
             .fillMaxWidth()
@@ -314,7 +318,7 @@ private fun ShortcutTile(id: ShortcutId, height: Dp, dim: Boolean, onClick: () -
             .pressable(id.title, Motion.PILL, onClick = onClick)
             .semantics {
                 contentDescription = id.title
-                if (dim) stateDescription = "Este app não aceita imagens"
+                if (dimReason != null) stateDescription = dimReason
             }
             .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -346,7 +350,7 @@ private fun EmptyPanel(icon: ImageVector, title: String, detail: String) {
     }
 }
 
-/** O que foi copiado na última hora (e os fixados). Tocar insere; o alfinete fixa; segurar apaga. */
+/** O que foi copiado na última hora (e os fixados). Tocar insere; o alfinete fixa; a seta envia ao computador; segurar apaga. */
 @Composable
 fun ClipboardPanel(ime: VoiceImeService) {
     val dims = LocalKbDims.current
@@ -370,6 +374,8 @@ fun ClipboardPanel(ime: VoiceImeService) {
 @Composable
 private fun ClipCard(ime: VoiceImeService, clip: Clip, height: Dp) {
     val kc = LocalKeyColors.current
+    // Só o que foi copiado aqui, com um computador pareado (sensível nunca entra no histórico).
+    val canSend = !clip.fromComputer && ime.settings.isConfigured
     val view = androidx.compose.ui.platform.LocalView.current
     Box(
         Modifier
@@ -379,34 +385,61 @@ private fun ClipCard(ime: VoiceImeService, clip: Clip, height: Dp) {
             .material(LocalAppearance.current.finish, kc.key, LocalDark.current, isKey = true, radius = Radii.tile)
             .pressable("Inserir", Motion.PILL, onLongClick = { ime.removeClip(clip); view.haptic(Haptic.LONG) }) { ime.pasteClip(clip) }
             .semantics {
-                contentDescription = clip.preview.take(200)
+                contentDescription = (clip.from?.let { "Do $it: " } ?: "") + clip.preview.take(200)
                 if (clip.pinned) stateDescription = "Fixado"
-                customActions = listOf(
+                customActions = listOfNotNull(
                     CustomAccessibilityAction(if (clip.pinned) "Soltar" else "Fixar") { ime.pinClip(clip, !clip.pinned); true },
+                    // O que veio do computador não volta para ele.
+                    if (canSend) CustomAccessibilityAction("Enviar ao computador") { ime.sendClip(clip); true } else null,
                     CustomAccessibilityAction("Apagar") { ime.removeClip(clip); true },
                 )
             },
     ) {
-        Text(
-            clip.preview, fontSize = 13.sp, lineHeight = 17.sp, color = kc.label, fontFamily = LocalKeyFont.current,
-            maxLines = if (height < 60.dp) 2 else 3, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 12.dp, top = 8.dp, end = 36.dp, bottom = 8.dp),
-        )
-        // Alfinete: alvo de 36 dp no canto (o resto do cartão é o toque de inserir).
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .size(36.dp)
-                .clip(CircleShape)
-                .pressable(if (clip.pinned) "Soltar" else "Fixar", Motion.ICON) { ime.pinClip(clip, !clip.pinned) }
-                .semantics { contentDescription = if (clip.pinned) "Soltar" else "Fixar" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                if (clip.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, null,
-                tint = if (clip.pinned) ensureContrast(MaterialTheme.colorScheme.primary, kc.key, 3f, kc.label) else kc.hint,
-                modifier = Modifier.size(16.dp),
+        Column(Modifier.padding(start = 12.dp, top = 8.dp, end = 36.dp, bottom = 6.dp)) {
+            Text(
+                clip.preview, fontSize = 13.sp, lineHeight = 17.sp, color = kc.label, fontFamily = LocalKeyFont.current,
+                maxLines = (if (height < 60.dp) 2 else 3) - (if (clip.fromComputer) 1 else 0), overflow = TextOverflow.Ellipsis,
             )
+            clip.from?.let { from ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Computer, null, tint = kc.hint, modifier = Modifier.size(12.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("do $from", fontSize = 11.sp, lineHeight = 13.sp, color = kc.hint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        // Coluna do canto: alfinete em cima e enviar embaixo (o resto do cartão é o toque de inserir).
+        Column(Modifier.align(Alignment.TopEnd).width(36.dp).fillMaxHeight()) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .pressable(if (clip.pinned) "Soltar" else "Fixar", Motion.ICON) { ime.pinClip(clip, !clip.pinned) }
+                    .semantics { contentDescription = if (clip.pinned) "Soltar" else "Fixar" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (clip.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, null,
+                    tint = if (clip.pinned) ensureContrast(MaterialTheme.colorScheme.primary, kc.key, 3f, kc.label) else kc.hint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (canSend) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .pressable("Enviar ao computador", Motion.ICON) { ime.sendClip(clip) }
+                        .semantics { contentDescription = "Enviar ao computador" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = kc.hint, modifier = Modifier.size(16.dp))
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
         }
     }
 }

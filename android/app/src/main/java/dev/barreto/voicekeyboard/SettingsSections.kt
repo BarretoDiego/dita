@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Height
@@ -255,7 +256,7 @@ internal fun PasswordsPane(s: AppSettings, onChange: (AppSettings) -> Unit, onBa
 
 @Composable
 internal fun ServerPane(
-    s: AppSettings, server: Server, pairing: String?,
+    s: AppSettings, server: Server, pairing: String?, onChange: (AppSettings) -> Unit,
     onScan: () -> Unit, onPaste: () -> Unit, onManual: () -> Unit, onRetry: () -> Unit, onBack: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
@@ -287,6 +288,14 @@ internal fun ServerPane(
                     }
                 }
             }
+        }
+        // Por aparelho (fora do perfil): cada celular decide se recebe o que o computador copia.
+        Group("Área de transferência", top = Gap.section) {
+            SwitchRow(
+                Icons.Outlined.ContentPaste, "Receber o que você copia no computador",
+                "Aparece em Colar e em Copiados. O celular só envia quando você toca em Enviar. O servidor guarda por 10 minutos, só na memória.",
+                s.clipReceive,
+            ) { onChange(s.copy(clipReceive = it)) }
         }
         Group("Avançado", top = Gap.section) {
             NavRow(Icons.Outlined.Edit, "Endereço e token", "Ajustar à mão e testar a conexão", onManual)

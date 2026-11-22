@@ -137,6 +137,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var chipUsedAt = -1L
     private var recentJob: Job? = null
     private var clipListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
+    /** Área de transferência compartilhada com o computador (SSE só com o teclado visível). */
+    private val clipLink by lazy { ClipLink(this, scope, ::onRemoteClips) }
+    /** Há algo copiado (no sistema ou no histórico)? Sem isso, "Enviar ao computador" fica apagado. */
+    var hasCopy by mutableStateOf(false)
+        private set
+    private var sendingClip = false
     /** Seleção atual no campo (copiar/recortar só com algo selecionado). */
     var hasSelection by mutableStateOf(false)
         private set
@@ -578,6 +584,18 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         bitwardenFallback = false
     }
 
+    /** Teclado na tela: liga o recebimento do computador (e pega o que perdeu). */
+    override fun onWindowShown() {
+        super.onWindowShown()
+        if (settings.clipReceive) clipLink.start(settings) else clipLink.stop()
+    }
+
+    /** Teclado escondido: nada fica conectado em segundo plano. */
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        clipLink.stop()
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         if (phase is Phase.Recording) {
@@ -592,6 +610,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     override fun onDestroy() {
         updateSensor(false)
         clipListener?.let { getSystemService(android.content.ClipboardManager::class.java)?.removePrimaryClipChangedListener(it) }
+        clipLink.stop()
         recorder.cancel()
         scope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
@@ -1137,6 +1156,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         when (id) {
             ShortcutId.PASTE -> { haptic(); paste(); closePanel() }
             ShortcutId.CLIPBOARD -> { haptic(); refreshClips(); panel = KbPanel.CLIPBOARD }
+            ShortcutId.SEND_TO_COMPUTER -> sendCopied()
             ShortcutId.CURSOR -> { haptic(); selecting = false; panel = KbPanel.CURSOR }
             ShortcutId.COPY, ShortcutId.CUT -> {
                 if (ic == null || ic.getSelectedText(0).isNullOrEmpty()) {
@@ -1244,6 +1264,64 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         refreshClips()
     }
 
+    /** Por que o atalho está apagado agora (lido pelo leitor de tela), ou null se está disponível. */
+    fun shortcutDimReason(id: ShortcutId): String? = when (id) {
+        ShortcutId.CAMERA, ShortcutId.GALLERY -> if (acceptsImages) null else "Este app não aceita imagens"
+        ShortcutId.SEND_TO_COMPUTER -> when {
+            !settings.isConfigured -> "Sem computador pareado"
+            !hasCopy -> "Nada copiado"
+            else -> null
+        }
+        else -> null
+    }
+
+    /** Atalho "Enviar ao computador": o que está copiado agora (o mesmo do chip "Colar"). */
+    private fun sendCopied() {
+        if (!settings.isConfigured) { feel(Haptic.REJECT); toast("Pareie com o computador primeiro (Configurações > Computador)"); return }
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        val primary = runCatching { cm?.primaryClip }.getOrNull()
+        val sensitive = primary?.description?.extras?.getBoolean(EXTRA_IS_SENSITIVE) == true
+        val text = primary?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        when (val pick = ClipShare.pickToSend(text, sensitive, clipboard.latest())) {
+            is SendPick.Text -> sendToComputer(pick.text)
+            SendPick.Sensitive -> { feel(Haptic.REJECT); toast("Senha não é enviada") }
+            SendPick.FromComputer -> { feel(Haptic.REJECT); toast("Isso veio do computador") }
+            SendPick.TooLong -> { feel(Haptic.REJECT); toast("Texto grande demais para enviar") }
+            SendPick.Nothing -> { feel(Haptic.REJECT); toast("Copie um texto para enviar ao computador") }
+        }
+    }
+
+    /** Ação "Enviar ao computador" de um item dos copiados. */
+    fun sendClip(clip: Clip) {
+        if (clip.fromComputer) { feel(Haptic.REJECT); toast("Isso veio do computador"); return }
+        if (!settings.isConfigured) { feel(Haptic.REJECT); toast("Pareie com o computador primeiro (Configurações > Computador)"); return }
+        sendToComputer(clip.text)
+    }
+
+    private fun sendToComputer(text: String) {
+        if (sendingClip) return
+        sendingClip = true
+        haptic()
+        val device = ClipShare.deviceName(
+            runCatching { android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) }.getOrNull(),
+            android.os.Build.MODEL,
+        )
+        val s = settings
+        scope.launch {
+            val err = try { clipLink.send(s, text, device) } finally { sendingClip = false }
+            if (err == null) { feel(Haptic.CONFIRM); toast("Enviado ao computador") } else { feel(Haptic.REJECT); toast(err) }
+        }
+    }
+
+    /** Chegou do computador: entra nos copiados e vira o chip "Colar". Nunca vai para a área do sistema. */
+    private fun onRemoteClips(list: List<SharedClip>) {
+        if (!settings.clipReceive) return
+        val t = System.currentTimeMillis()
+        // Do mais velho ao mais novo, 1 ms entre eles, para manter a ordem com o relógio daqui.
+        list.forEachIndexed { i, c -> clipboard.addRemote(c.text, c.device, t - (list.size - 1 - i)) }
+        refreshClips()
+    }
+
     fun removeClip(clip: Clip) {
         haptic()
         clipboard.remove(clip.id)
@@ -1279,6 +1357,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun refreshClips() {
         clips = clipboard.items()
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        hasCopy = clipboard.latest() != null || runCatching { cm?.primaryClipDescription?.hasMimeType("text/*") == true }.getOrDefault(false)
         val r = clipboard.recent()?.takeIf { it.at != chipUsedAt }
         recentClip = r
         recentJob?.cancel()

@@ -87,7 +87,9 @@ class ShortcutsTest {
     private fun ShortcutPrefs.normalized() = Shortcuts.normalize(enabled, pinned)
 
     @Test fun profileRoundTripAndInvalidProfileIgnored() {
-        val s = AppSettings(shortcuts = ShortcutPrefs(listOf("camera", "paste", "futureThing"), listOf("paste", "futureThing")))
+        val on = listOf("camera", "paste", "futureThing")
+        val off = ShortcutId.entries.map { it.wire }.filter { it !in on } + "futureOff"
+        val s = AppSettings(shortcuts = ShortcutPrefs(on, listOf("paste", "futureThing"), off))
         val json = ProfileSync.toJson(s)
         val sc = json.getJSONObject("shortcuts")
         assertEquals("camera", sc.getJSONArray("enabled").getString(0))
@@ -103,6 +105,79 @@ class ShortcutsTest {
         assertNull(Shortcuts.fromJson(JSONObject().put("pinned", JSONArray())))
         // Sem o campo: nada muda.
         assertEquals(s.shortcuts, ProfileSync.apply(s, JSONObject()).shortcuts)
+    }
+
+    private fun profile(enabled: List<String>, pinned: List<String> = emptyList(), off: List<String>? = null) =
+        JSONObject().put("enabled", JSONArray(enabled)).put("pinned", JSONArray(pinned))
+            .apply { if (off != null) put("off", JSONArray(off)) }
+
+    @Test fun legacyIsTheCatalogBeforeSendToComputer() {
+        assertEquals(ShortcutId.entries.map { it.wire } - "sendclip", Shortcuts.LEGACY)
+    }
+
+    @Test fun legacyProfileWithoutOffTurnsOnOnlyTheNewShortcutInPlace() {
+        // Perfil antigo: a pessoa desligou copiar, recortar etc. Só o "Enviar ao computador" aparece, logo
+        // depois de "Copiados" (quem o precede no catálogo), fora da barra.
+        val p = Shortcuts.fromJson(profile(listOf("camera", "paste", "clipboard", "undo"), listOf("paste", "clipboard")))!!
+        assertEquals(listOf("camera", "paste", "clipboard", "sendclip", "undo"), p.enabled)
+        assertEquals(listOf("paste", "clipboard"), p.pinned)
+        assertEquals(Shortcuts.LEGACY.filter { it !in listOf("camera", "paste", "clipboard", "undo") }, p.off)
+        // Quem o precede desligado: vai para o fim. Todos desligados: só ele.
+        assertEquals(listOf("camera", "paste", "sendclip"), Shortcuts.fromJson(profile(listOf("camera", "paste")))!!.enabled)
+        assertEquals(listOf("sendclip"), Shortcuts.fromJson(profile(emptyList()))!!.enabled)
+        // Armazenamento local antigo (sem shortcutsOff) segue a mesma regra.
+        assertEquals(p, Shortcuts.restore(listOf("camera", "paste", "clipboard", "undo"), listOf("paste", "clipboard"), null))
+    }
+
+    @Test fun explicitOffKeepsItOffAndOtherNewIdsTurnOn() {
+        val off = ShortcutId.entries.map { it.wire } - "paste"
+        val p = Shortcuts.fromJson(profile(listOf("paste"), off = off))!!
+        assertEquals(listOf("paste"), p.enabled)
+        assertFalse(p.isEnabled(ShortcutId.SEND_TO_COMPUTER))
+        // Off que não cita um id do catálogo: ele é novo e entra ligado.
+        val q = Shortcuts.fromJson(profile(listOf("paste", "clipboard"), off = off - "sendclip" - "clipboard"))!!
+        assertEquals(listOf("paste", "clipboard", "sendclip"), q.enabled)
+        // off inválido: perfil ignorado.
+        assertNull(Shortcuts.fromJson(profile(listOf("paste")).put("off", JSONArray().put(3))))
+        assertNull(Shortcuts.fromJson(profile(listOf("paste")).put("off", "sendclip")))
+    }
+
+    @Test fun togglingMovesBetweenEnabledAndOff() {
+        var p = Shortcuts.restore(listOf("paste", "camera"), listOf("paste", "camera"), ShortcutId.entries.map { it.wire } - "paste" - "camera")
+        p = Shortcuts.setEnabled(p, ShortcutId.CAMERA, false)
+        assertTrue("camera" in p.off)
+        assertFalse(p.isEnabled(ShortcutId.CAMERA) || p.isPinned(ShortcutId.CAMERA))
+        // Desligado de propósito continua desligado depois de gravar e ler.
+        assertEquals(p, Shortcuts.fromJson(JSONObject(Shortcuts.toJson(p).toString())))
+        p = Shortcuts.setEnabled(p, ShortcutId.CAMERA, true)
+        assertFalse("camera" in p.off)
+        assertEquals(listOf("paste", "camera"), p.enabled)
+        // Fixar um desligado liga e tira de off.
+        p = Shortcuts.setPinned(p, ShortcutId.UNDO, true)
+        assertTrue(p.isEnabled(ShortcutId.UNDO) && "undo" !in p.off)
+        // normalize: ligado ganha de off; off sem repetidos nem inválidos.
+        assertEquals(listOf("copy"), Shortcuts.normalize(listOf("paste"), emptyList(), listOf("paste", "copy", "copy", "9x")).off)
+    }
+
+    @Test fun resetClearsOffAndKeepsUnknownEnabled() {
+        val p = Shortcuts.restore(listOf("futureThing", "copy"), listOf("copy"), (ShortcutId.entries.map { it.wire } - "copy") + "futureOff")
+        assertFalse(Shortcuts.isDefault(p))
+        val r = Shortcuts.resetToDefault(p)
+        assertEquals(Shortcuts.DEFAULT.enabled + "futureThing", r.enabled)
+        assertEquals(Shortcuts.DEFAULT.pinned, r.pinned)
+        assertEquals(emptyList<String>(), r.off)
+        assertTrue(Shortcuts.isDefault(r))
+        assertTrue(Shortcuts.isDefault(Shortcuts.DEFAULT))
+    }
+
+    @Test fun unknownIdsInOffAndEnabledArePreserved() {
+        val off = ShortcutId.entries.map { it.wire } - "paste" + "futureOff"
+        val p = Shortcuts.fromJson(profile(listOf("paste", "futureOn"), off = off))!!
+        assertEquals(listOf("paste", "futureOn"), p.enabled)
+        assertTrue("futureOff" in p.off)
+        val json = Shortcuts.toJson(Shortcuts.setEnabled(p, ShortcutId.CAMERA, true))
+        assertEquals(listOf("paste", "futureOn", "camera"), (0 until json.getJSONArray("enabled").length()).map { json.getJSONArray("enabled").getString(it) })
+        assertTrue("futureOff" in (0 until json.getJSONArray("off").length()).map { json.getJSONArray("off").getString(it) })
     }
 
     @Test fun defaultsAreNotDirty() {

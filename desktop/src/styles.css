@@ -710,6 +710,20 @@ body.sc-dragging, body.sc-dragging * { cursor: grabbing !important; user-select:
 .link-row .chev-ic { color: var(--muted); }
 
 /* ---------- menos movimento: sem deslocamento nem escala, só opacidade ---------- */
+/* ---------- Área de transferência ---------- */
+.clip-state { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); margin-top: var(--s3); }
+.clip-items { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s4); }
+.clip-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: var(--s3) var(--s4); border-radius: var(--r-tile); background: var(--card-2); }
+.clip-item > span { color: var(--muted); font-size: 12px; font-weight: 650; }
+.clip-item q { quotes: '“' '”'; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip-item small { color: var(--muted); font-size: 12px; }
+.clip-skip { display: flex; align-items: center; gap: 6px; color: var(--warn); margin: var(--s3) 0 0; }
+.clip-skip .ic { width: 16px; height: 16px; flex: none; }
+.clip-how { list-style: none; padding: 0; margin: var(--s2) 0 0; display: flex; flex-direction: column; gap: var(--s3); }
+.clip-how li { display: flex; align-items: flex-start; gap: var(--s3); font-size: 13.5px; line-height: 1.45; }
+.clip-how .ic { width: 18px; height: 18px; flex: none; margin-top: 1px; color: var(--muted); }
+@media (max-width: 700px) { .clip-items { grid-template-columns: 1fr; } }
+
 @media (prefers-reduced-motion: reduce) {
   :root { --spring-ms: 0ms; }
   *, *::before, *::after { transition-property: opacity, color, background-color, border-color, box-shadow !important; scroll-behavior: auto !important; }

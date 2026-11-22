@@ -38,6 +38,12 @@ pub struct Config {
     pub auto_start_relay: bool,
     /// Aparelhos da tailnet (tela Aparelhos).
     pub fleet: FleetConfig,
+    /// Área de transferência compartilhada com o celular: o que você copia aqui vai para o celular.
+    /// Ligada por padrão (o celular só manda quando a pessoa toca em "Enviar ao computador").
+    pub clip_sync: bool,
+    /// Token deste computador no Dita de outro nó (para a área de transferência), pelo nome DNS do nó.
+    /// Segredo: nunca vai para log nem para a tela. Só vale para aquele nó.
+    pub clip_tokens: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -82,6 +88,8 @@ impl Default for Config {
             relay_dir: String::new(),
             auto_start_relay: true,
             fleet: FleetConfig::default(),
+            clip_sync: true,
+            clip_tokens: BTreeMap::new(),
         }
     }
 }
@@ -98,6 +106,10 @@ impl Config {
             self.device_name = if default_name.trim().is_empty() { "Meu computador".into() } else { default_name.trim().into() };
             changed = true;
         }
+        // token de área de transferência inválido some (o próximo pareamento traz outro)
+        let before = self.clip_tokens.len();
+        self.clip_tokens.retain(|_, t| secrets::is_valid_token(t));
+        changed |= before != self.clip_tokens.len();
         let d = Config::default();
         for (port, def) in [
             (&mut self.relay_port, d.relay_port),
@@ -218,6 +230,8 @@ mod tests {
         assert_eq!(cfg.relay_port, 3140);
         assert!(cfg.lan_enabled, "campos válidos ficam");
         assert_eq!(cfg.tailscale_https_port, 8460, "campos ausentes viram o padrão");
+        assert!(cfg.clip_sync, "área de transferência ligada por padrão (config antiga também)");
+        assert!(cfg.clip_tokens.is_empty());
     }
 
     #[test]

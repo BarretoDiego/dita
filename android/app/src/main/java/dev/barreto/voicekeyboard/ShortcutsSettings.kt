@@ -133,7 +133,7 @@ internal fun ShortcutsPane(s: AppSettings, onChange: (AppSettings) -> Unit, onBa
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = Gap.gutter, vertical = Gap.label), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { set(Shortcuts.DEFAULT) }, enabled = p != Shortcuts.DEFAULT, colors = readableTextButton()) { Text("Voltar ao padrão") }
+            TextButton(onClick = { set(Shortcuts.resetToDefault(p)) }, enabled = !Shortcuts.isDefault(p), colors = readableTextButton()) { Text("Voltar ao padrão") }
         }
         Footnote("Câmera, galeria e leitores não aparecem em campos de senha. O que você copia fica só neste celular, por 1 hora.")
     }

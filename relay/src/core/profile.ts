@@ -23,7 +23,7 @@ const FINISH = /^[A-Z][A-Z_]{1,31}$/;
 const PROVIDERS = ['chatgpt', 'claude', 'gemini', 'local'];
 /** Atalhos que o app conhece hoje; versões novas trazem outros, então qualquer id no formato passa. */
 export const SHORTCUTS = [
-  'paste', 'clipboard', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera', 'gallery',
+  'paste', 'clipboard', 'sendclip', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera', 'gallery',
   'scanText', 'scanQr', 'dictation', 'emoji', 'stickers', 'bitwarden', 'switchKeyboard', 'settings',
 ];
 const SHORTCUT_ID = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
@@ -55,11 +55,14 @@ const themeErrors = (t: unknown, where: string, needId: boolean): string[] => {
 
 const isShortcutId = (v: unknown): v is string => typeof v === 'string' && (SHORTCUTS.includes(v) || SHORTCUT_ID.test(v));
 
-/** `shortcuts: { enabled: [ids na ordem do painel], pinned: [ids na barra] }`, com pinned ⊆ enabled e no máximo 4. */
+/**
+ * `shortcuts: { enabled: [ids na ordem do painel], pinned: [ids na barra], off?: [ids desligados de propósito] }`,
+ * com pinned ⊆ enabled e no máximo 4; off é opcional (perfis antigos não têm) e não cruza com enabled.
+ */
 const shortcutErrors = (v: unknown): string[] => {
   if (!isObj(v)) return ['shortcuts deve ser objeto'];
   const errs: string[] = [];
-  const list = (k: 'enabled' | 'pinned', max: number): string[] | null => {
+  const list = (k: 'enabled' | 'pinned' | 'off', max: number): string[] | null => {
     const a = v[k];
     if (!Array.isArray(a) || a.length > max || !a.every(isShortcutId) || new Set(a).size !== a.length) {
       errs.push(`shortcuts.${k} inválido`);
@@ -70,6 +73,8 @@ const shortcutErrors = (v: unknown): string[] => {
   const enabled = list('enabled', MAX_SHORTCUTS);
   const pinned = v.pinned === undefined ? [] : list('pinned', MAX_PINNED_SHORTCUTS);
   if (enabled && pinned && !pinned.every((id) => enabled.includes(id))) errs.push('shortcuts.pinned fora de enabled');
+  const off = v.off === undefined ? [] : list('off', MAX_SHORTCUTS);
+  if (enabled && off && off.some((id) => enabled.includes(id))) errs.push('shortcuts.off dentro de enabled');
   return errs;
 };
 

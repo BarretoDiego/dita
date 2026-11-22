@@ -7,6 +7,8 @@ import { makeSticker } from './sticker.ts';
 import { Pairing, RateLimiter } from './pairing.ts';
 import { PROFILE_MAX_BYTES, ProfileConflict } from './profile.ts';
 import type { ProfileStore } from './profile.ts';
+import { CLIP_MAX_BYTES } from './clip.ts';
+import type { ClipBox } from './clip.ts';
 
 export interface HttpHandlerOptions {
   /** Token exigido em `Authorization: Bearer <token>`. */
@@ -28,6 +30,8 @@ export interface HttpHandlerOptions {
   /** Limites por IP das rotas sem Bearer (claim e polling). */
   /** Perfil do teclado (tema e preferências) sincronizado entre celular e desktop. */
   profile?: ProfileStore;
+  /** Área de transferência compartilhada (só memória). */
+  clips?: ClipBox;
   claimRateLimit?: { max: number; windowMs: number };
   pollRateLimit?: { max: number; windowMs: number };
 }
@@ -148,6 +152,7 @@ export const decodeDictionaryHeader = (value: string | string[] | undefined): st
  *  /v1/admin/...  (só local + token mestre: segredo do QR, aprovar/recusar, aparelhos)
  *  POST {base}/v1/transcribe?provider=chatgpt&language=pt-BR&postprocess=1   (corpo: áudio, ex. audio/wav)
  *  POST {base}/v1/sticker?start=0&duration=5   (corpo: imagem ou vídeo curto; resposta: image/webp 512x512)
+ *  POST/GET {base}/v1/clip, GET {base}/v1/clip/events   (área de transferência compartilhada, só memória)
  * Retorna false quando a rota não é dele (para compor com outros handlers).
  */
 export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => {
@@ -219,8 +224,9 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         send(res, 404, { error: 'not_found' });
         return true;
       }
-      if (!['/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events'].includes(path)) return false;
+      if (!['/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events', '/v1/clip', '/v1/clip/events'].includes(path)) return false;
       if (!opts.profile && path.startsWith('/v1/profile')) return false;
+      if (!opts.clips && path.startsWith('/v1/clip')) return false;
       if (!authorized(req)) {
         send(res, 401, { error: 'unauthorized', message: 'Token inválido' });
         return true;
@@ -250,6 +256,32 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         const push = (st: unknown) => res.write(`event: profile\ndata: ${JSON.stringify(st)}\n\n`);
         push(opts.profile.get());
         const off = opts.profile.subscribe(push);
+        const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+        res.on('close', () => { off(); clearInterval(ping); });
+        return true;
+      }
+      if (opts.clips && path === '/v1/clip') {
+        res.setHeader('Cache-Control', 'no-store');
+        if (req.method === 'GET') {
+          const since = Number(url.searchParams.get('since') ?? 0);
+          send(res, 200, { clips: opts.clips.list(Number.isFinite(since) ? since : 0) });
+          return true;
+        }
+        if (req.method === 'POST') {
+          const len = Number(req.headers['content-length'] ?? 0);
+          if (len > CLIP_MAX_BYTES) throw new RelayError('clip_too_large', 'Texto grande demais', 413);
+          const c = opts.clips.put(await readJson(req, CLIP_MAX_BYTES));
+          send(res, 200, { id: c.id, at: c.at });
+          return true;
+        }
+        send(res, 405, { error: 'method_not_allowed' });
+        return true;
+      }
+      if (opts.clips && path === '/v1/clip/events' && req.method === 'GET') {
+        // SSE: cada item novo; quem conecta pega o que perdeu com GET /v1/clip?since=
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+        res.write(': ok\n\n');
+        const off = opts.clips.subscribe((c) => res.write(`event: clip\ndata: ${JSON.stringify(c)}\n\n`));
         const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
         res.on('close', () => { off(); clearInterval(ping); });
         return true;

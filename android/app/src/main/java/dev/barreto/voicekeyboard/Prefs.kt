@@ -59,6 +59,8 @@ data class AppSettings(
     val learnedResetAt: Long = 0L,
     /** Atalhos ligados (na ordem do painel) e os fixos na barra. */
     val shortcuts: ShortcutPrefs = Shortcuts.DEFAULT,
+    /** O que se copia no computador pareado aparece aqui (chip "Colar" e "Copiados"). Por aparelho, fora do perfil. */
+    val clipReceive: Boolean = true,
 ) {
     val allUrls: List<String> get() = (listOf(relayUrl) + relayFallbacks.lines()).map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
 
@@ -164,10 +166,16 @@ class Prefs(context: Context) {
             lightAngle = sp.getInt("lightAngle", d.lightAngle),
             keyFont = sp.getString("keyFont", d.keyFont)?.takeIf { it.isNotBlank() } ?: d.keyFont,
             learnedResetAt = sp.getLong("learnedResetAt", 0L),
-            // Sem a chave: padrão do catálogo. Vazia: o usuário desligou todos.
+            // Sem a chave: padrão do catálogo. Vazia: o usuário desligou todos. Sem shortcutsOff (versão
+            // anterior): Shortcuts.restore deduz os desligados e liga só os atalhos novos.
             shortcuts = if (sp.contains("shortcutsEnabled")) {
-                Shortcuts.normalize(Shortcuts.decode(sp.getString("shortcutsEnabled", "")!!), Shortcuts.decode(sp.getString("shortcutsPinned", "")!!))
+                Shortcuts.restore(
+                    Shortcuts.decode(sp.getString("shortcutsEnabled", "")!!),
+                    Shortcuts.decode(sp.getString("shortcutsPinned", "")!!),
+                    if (sp.contains("shortcutsOff")) Shortcuts.decode(sp.getString("shortcutsOff", "")!!) else null,
+                )
             } else d.shortcuts,
+            clipReceive = sp.getBoolean("clipReceive", d.clipReceive),
         )
     }
 
@@ -222,9 +230,11 @@ class Prefs(context: Context) {
             putBoolean("lightMotion", s.lightMotion)
             putInt("lightAngle", s.lightAngle)
             putString("keyFont", s.keyFont.ifBlank { "system" })
-            val sc = Shortcuts.normalize(s.shortcuts.enabled, s.shortcuts.pinned)
+            val sc = Shortcuts.normalize(s.shortcuts.enabled, s.shortcuts.pinned, s.shortcuts.off)
             putString("shortcutsEnabled", Shortcuts.encode(sc.enabled))
             putString("shortcutsPinned", Shortcuts.encode(sc.pinned))
+            putString("shortcutsOff", Shortcuts.encode(sc.off))
+            putBoolean("clipReceive", s.clipReceive)
         }
     }
 }

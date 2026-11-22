@@ -3,15 +3,24 @@ package dev.barreto.voicekeyboard
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Clip(val id: Long, val text: String, val at: Long, val pinned: Boolean = false) {
+data class Clip(
+    val id: Long,
+    val text: String,
+    val at: Long,
+    val pinned: Boolean = false,
+    /** Nome do computador de onde veio (área de transferência compartilhada); null = copiado neste celular. */
+    val from: String? = null,
+) {
+    val fromComputer: Boolean get() = from != null
+
     /** Uma linha para a prévia (quebras e espaços seguidos viram um espaço). */
     val preview: String get() = text.replace(Regex("\\s+"), " ").trim()
 }
 
 /**
- * Histórico do que foi copiado, só neste celular. Some sozinho depois de [ttlMs] (1 h); itens fixados
+ * Histórico do que foi copiado (neste celular ou recebido do computador pareado, ver [addRemote]). Some sozinho depois de [ttlMs] (1 h); itens fixados
  * ficam até o usuário soltar. Nunca guarda o que o app marcou como sensível nem o que veio de campo de
- * senha ou de campo em modo anônimo. Nada daqui vai para o perfil sincronizado.
+ * senha ou de campo em modo anônimo. Nada daqui vai para o perfil sincronizado nem sai do celular sozinho.
  * Lógica pura (relógio injetado): o serviço do teclado liga na área de transferência do Android.
  */
 class ClipboardHistory(
@@ -49,13 +58,27 @@ class ClipboardHistory(
         return last.takeIf { now() - it.at <= windowMs }
     }
 
+    /** O mais novo de todos (fixado ou não), ou null. */
+    fun latest(): Clip? {
+        prune()
+        return items.maxByOrNull { it.at }
+    }
+
     /** Copiou de novo o mesmo texto: sobe para o topo (mantém se estava fixado). */
-    fun add(text: String): Clip? {
+    fun add(text: String): Clip? = put(text, null, now())
+
+    /**
+     * Veio do computador ([device] = nome dele). Mesma regra do copiado aqui: mesmo texto não duplica,
+     * só sobe e passa a mostrar a origem; vale a mesma expiração e o mesmo limite.
+     * [at] deixa um lote recebido de uma vez na ordem certa (o relógio do relay não vale aqui).
+     */
+    fun addRemote(text: String, device: String, at: Long = now()): Clip? = put(text, device.trim().ifBlank { "computador" }, at)
+
+    private fun put(text: String, from: String?, t: Long): Clip? {
         if (text.isBlank() || text.length > MAX_CHARS) return null
-        val t = now()
         val old = items.firstOrNull { it.text == text }
         if (old != null) items.remove(old)
-        val clip = Clip(old?.id ?: nextId++, text, t, pinned = old?.pinned == true)
+        val clip = Clip(old?.id ?: nextId++, text, t, pinned = old?.pinned == true, from = from)
         items.add(clip)
         prune()
         return clip
@@ -89,7 +112,7 @@ class ClipboardHistory(
     // ---------- fixados em arquivo privado do app ----------
 
     fun pinnedJson(): String = JSONArray().apply {
-        items.filter { it.pinned }.forEach { put(JSONObject().put("text", it.text).put("at", it.at)) }
+        items.filter { it.pinned }.forEach { c -> put(JSONObject().put("text", c.text).put("at", c.at).also { o -> c.from?.let { o.put("from", it) } }) }
     }.toString()
 
     fun restorePinned(json: String) {
@@ -99,7 +122,7 @@ class ClipboardHistory(
                 val o = arr.getJSONObject(i)
                 val text = o.optString("text")
                 if (text.isBlank() || items.any { it.text == text }) continue
-                items.add(Clip(nextId++, text, o.optLong("at", now()), pinned = true))
+                items.add(Clip(nextId++, text, o.optLong("at", now()), pinned = true, from = o.optString("from").ifBlank { null }))
             }
         }
     }

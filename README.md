@@ -11,7 +11,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/dita-0.3.0.apk`: APK assinado, já configurado (URL e token do relay embutidos).
+- `dist/dita-0.3.1.apk`: APK assinado, já configurado (URL e token do relay embutidos).
 - `docs/brand/`: ícone (SVG e PNG 512) e imagem de divulgação.
 
 ## Providers: o que cada um usa
@@ -119,6 +119,7 @@ Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
 - **Sugestões** na barra conforme você digita (`nao` → "não"), e um **emoji sugerido** quando a palavra tem um (`pizza` → 🍕, `kkk` → 😂).
 - **Aprende com o uso**: palavras que você digita, desliza, escolhe ou dita sobem nas sugestões e no deslizar; palavras novas (nomes, gírias, termos) passam a ser sugeridas depois de usadas duas vezes, com a grafia que você usou (`GitHub`). Fica só no aparelho (`files/learned.tsv`); dá para desligar ou apagar em Configurações > Teclado.
 - **Ditado**: o microfone da barra abre o ditado já ouvindo; o disco "voa" da barra para o centro. Toque para terminar, ou segure para falar e solte para enviar. Chips trocam o motor (GPT · Claude · Local). **⌨** volta às teclas (segure: outros teclados), **↶** desfaz o último ditado, **␣**, **⌫** e **↵** ficam à mão.
+- **Tamanho**: o teclado ocupa só a parte de baixo e nunca entra em tela cheia (nem deitado). Altura normal ≈ 276 dp + barra de navegação, cerca de um terço da tela do S24; nunca passa de 42% da altura em pé e 50% deitado. Em Configurações > Teclado: altura **Compacta / Normal / Alta** e **Linha de números** (desligada, os números vão para o segurar da linha qwerty e o teclado fica uma linha mais baixo). Ditado e emojis usam a mesma altura das teclas.
 - **Lado do botão**: por padrão o microfone (nas teclas) e o ⌨ (no ditado) ficam à **direita**, e a engrenagem à esquerda. Para canhotos: Configurações > Teclado > "Microfone à direita".
 - **Emojis**: tecla 🙂 ao lado do `?123`. Recentes, 9 categorias, tons de pele (segure, ponto no canto indica), e **busca em português** pelas palavras-chave do Unicode CLDR (`coração`, `valeu`, `kkk`).
 - **Figurinhas**: aba ao lado de Emojis. Toque para enviar: no WhatsApp entra como figurinha de verdade (`image/webp.wasticker` via `commitContent`); em outros apps, como imagem.
@@ -147,9 +148,9 @@ Dados embutidos em `app/src/main/assets/`:
 - `emoji.tsv`: Unicode 16 (`emoji-test.txt`) + nomes e palavras-chave em português do CLDR 46.
 
 ### Instalar no S24
-O pacote continua `dev.barreto.voicekeyboard`: a 0.3.0 instala **por cima** da versão anterior (mesma assinatura), mantendo o que já foi configurado.
+O pacote continua `dev.barreto.voicekeyboard`: a 0.3.1 instala **por cima** da versão anterior (mesma assinatura), mantendo o que já foi configurado.
 
-Download pela tailnet: `https://homelab.sua-tailnet.ts.net:8461/voice-keyboard.apk` (servidor temporário `vk-download` no homelab; some ao reiniciar). Ou por adb: `adb install -r dist/dita-0.3.0.apk`. O APK contém o token do relay: não compartilhe fora da sua tailnet.
+Download pela tailnet: `https://homelab.sua-tailnet.ts.net:8461/voice-keyboard.apk` (servidor temporário `vk-download` no homelab; some ao reiniciar). Ou por adb: `adb install -r dist/dita-0.3.1.apk`. O APK contém o token do relay: não compartilhe fora da sua tailnet.
 
 ### Zero configuração
 O build embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:

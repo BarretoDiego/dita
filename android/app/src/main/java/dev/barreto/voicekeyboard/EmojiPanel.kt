@@ -69,14 +69,15 @@ private sealed interface Cell {
 fun EmojiPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val kc = LocalKeyColors.current
     val c = MaterialTheme.colorScheme
-    Column(modifier.fillMaxWidth().height(ROW_HEIGHT * KeyLayout.ROWS)) {
+    val tight = LocalKbDims.current.body < 190.dp
+    Column(modifier.fillMaxWidth().height(LocalKbDims.current.body)) {
         // Abas
-        Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(if (tight) 32.dp else 40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("Emojis", "Figurinhas").forEachIndexed { i, t ->
                 val sel = ime.emojiTab == i
                 Box(
                     Modifier
-                        .height(32.dp)
+                        .height(if (tight) 28.dp else 32.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (sel) c.secondary else Color.Transparent)
                         .combinedClickable(onClickLabel = t) { ime.emojiTab = i }
@@ -149,7 +150,7 @@ private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
             ) {
                 items(cells.size, span = { i -> if (cells[i] is Cell.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1) }) { i ->
                     when (val cell = cells[i]) {
-                        is Cell.Header -> Text(cell.title, fontSize = 13.sp, color = kc.hint, modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp))
+                        is Cell.Header -> Text(cell.title, fontSize = 13.sp, color = kc.hint, modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp))
                         is Cell.E -> Box(
                             Modifier
                                 .aspectRatio(1f)
@@ -184,7 +185,7 @@ private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
             }
         }
         // Categorias + ABC + apagar
-        Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(if (LocalKbDims.current.body < 190.dp) 36.dp else 44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             BottomKey("ABC", "Voltar às letras") { ime.showKeys() }
             Row(
                 Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
@@ -255,7 +256,7 @@ private fun StickerGrid(ime: VoiceImeService, modifier: Modifier) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(if (LocalKbDims.current.body < 190.dp) 36.dp else 44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             BottomKey("ABC", "Voltar às letras") { ime.showKeys() }
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
                 if (recents.isNotEmpty()) item {
@@ -288,7 +289,7 @@ private fun PackTab(selected: Boolean, label: String, onClick: () -> Unit, conte
 private fun BottomKey(label: String, description: String, onClick: () -> Unit) {
     val kc = LocalKeyColors.current
     Box(
-        Modifier.height(36.dp).width(50.dp).clip(RoundedCornerShape(9.dp)).background(kc.special)
+        Modifier.height(32.dp).width(50.dp).clip(RoundedCornerShape(9.dp)).background(kc.special)
             .combinedClickable(onClickLabel = description, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = kc.label, maxLines = 1, overflow = TextOverflow.Clip) }
@@ -299,7 +300,7 @@ private fun RepeatBackspace(ime: VoiceImeService) {
     val kc = LocalKeyColors.current
     val scope = rememberCoroutineScope()
     Box(
-        Modifier.height(36.dp).width(50.dp).clip(RoundedCornerShape(9.dp)).background(kc.special)
+        Modifier.height(32.dp).width(50.dp).clip(RoundedCornerShape(9.dp)).background(kc.special)
             .semantics { contentDescription = "Apagar" }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -321,7 +322,7 @@ fun EmojiSearchStrip(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val kc = LocalKeyColors.current
     val q = ime.emojiQuery.orEmpty()
     val results = remember(q, ime.emojiData) { ime.emojiData?.search(q, 40).orEmpty() }
-    Row(modifier.fillMaxWidth().height(48.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(40.dp).clip(CircleShape).combinedClickable(onClickLabel = "Fechar busca", onClick = ime::closeEmojiSearch),
             contentAlignment = Alignment.Center,

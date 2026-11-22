@@ -88,7 +88,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val STRIP_HEIGHT = 48.dp
 private const val MIC_KEY = "mic"
 
 /**
@@ -99,6 +98,8 @@ private const val MIC_KEY = "mic"
 fun KeyboardScreen(ime: VoiceImeService) {
     VoiceTheme {
         val kc = LocalKeyColors.current
+        val dims = rememberKbDims(ime.settings)
+        androidx.compose.runtime.CompositionLocalProvider(LocalKbDims provides dims) {
         Surface(color = kc.board, modifier = Modifier.fillMaxWidth()) {
             val navInset = with(androidx.compose.ui.platform.LocalDensity.current) { ime.navInsetPx.toDp() }
             Box(Modifier.fillMaxWidth().padding(bottom = navInset + 6.dp)) {
@@ -122,6 +123,7 @@ fun KeyboardScreen(ime: VoiceImeService) {
         }
     }
 }
+}
 
 // ---------------- Modo teclas ----------------
 
@@ -132,7 +134,7 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
         if (ime.emojiQuery != null) {
             EmojiSearchStrip(ime)
         } else {
-            Row(Modifier.fillMaxWidth().height(STRIP_HEIGHT).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val mic: @Composable () -> Unit = {
                     Box(
                         Modifier
@@ -224,10 +226,14 @@ private fun Suggestions(ime: VoiceImeService, modifier: Modifier) {
 
 @Composable
 private fun VoiceMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope) {
-    val body = Modifier.fillMaxWidth().height(ROW_HEIGHT * KeyLayout.ROWS)
+    val dims = LocalKbDims.current
+    val body = Modifier.fillMaxWidth().height(dims.body)
+    // O ditado cabe na mesma altura das teclas: o microfone encolhe junto.
+    val hintH = if (dims.body < 200.dp) 40.dp else 56.dp
+    val micBox = (dims.body - hintH).coerceAtMost(150.dp)
     Column(Modifier.fillMaxWidth()) {
         // Barra: voltar às teclas · motores · configurações
-        Box(Modifier.fillMaxWidth().height(STRIP_HEIGHT).padding(horizontal = 6.dp)) {
+        Box(Modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp)) {
             val right = ime.settings.toggleRight
             StripIcon(
                 Icons.Outlined.Keyboard, "Voltar às teclas",
@@ -245,14 +251,14 @@ private fun VoiceMode(ime: VoiceImeService, shared: SharedTransitionScope, anim:
         Column(body, horizontalAlignment = Alignment.CenterHorizontally) {
             with(anim) {
                 Hint(
-                    ime,
+                    ime, hintH,
                     Modifier.animateEnterExit(
                         enter = fadeIn(tween(260, delayMillis = 120)) + slideInVertically(tween(300, delayMillis = 80)) { -it / 3 },
                         exit = fadeOut(tween(100)),
                     ),
                 )
             }
-            MicRow(ime, shared, anim)
+            MicRow(ime, shared, anim, micBox)
         }
     }
 }
@@ -278,7 +284,7 @@ private fun ProviderChip(p: ProviderId, selected: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun Hint(ime: VoiceImeService, modifier: Modifier) {
+private fun Hint(ime: VoiceImeService, height: androidx.compose.ui.unit.Dp, modifier: Modifier) {
     val phase = ime.phase
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(phase) {
@@ -312,14 +318,15 @@ private fun Hint(ime: VoiceImeService, modifier: Modifier) {
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
-            .height(60.dp)
-            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .height(height)
+            .padding(horizontal = 20.dp, vertical = 8.dp)
             .then(if (phase is Phase.Message && phase.openSettings) Modifier.combinedClickable(onClick = ime::openSettings) else Modifier),
     )
 }
 
 @Composable
-private fun MicRow(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope) {
+private fun MicRow(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope, micBox: androidx.compose.ui.unit.Dp) {
+    val side = (micBox * 0.4f).coerceIn(40.dp, 54.dp)
     val scope = rememberCoroutineScope()
     val busy = ime.phase is Phase.Recording || ime.phase is Phase.Transcribing
     val sides = with(anim) {
@@ -328,23 +335,23 @@ private fun MicRow(ime: VoiceImeService, shared: SharedTransitionScope, anim: An
             exit = fadeOut(tween(90)) + scaleOut(tween(120), targetScale = 0.9f),
         )
     }
-    Row(Modifier.fillMaxWidth().height(150.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(micBox).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         SideKeys(sides, Arrangement.spacedBy(10.dp, Alignment.Start)) {
             if (busy) {
-                RoundKey(Icons.Filled.Close, "Cancelar", onClick = ime::cancelRecording)
+                RoundKey(Icons.Filled.Close, "Cancelar", size = side, onClick = ime::cancelRecording)
             } else {
-                RoundKey(Icons.AutoMirrored.Filled.Undo, "Desfazer último ditado", Modifier.alpha(if (ime.lastInserted != null) 1f else 0.35f), onClick = ime::undoLast)
+                RoundKey(Icons.AutoMirrored.Filled.Undo, "Desfazer último ditado", Modifier.alpha(if (ime.lastInserted != null) 1f else 0.35f), size = side, onClick = ime::undoLast)
             }
-            RoundKey(Icons.Filled.SpaceBar, "Espaço", onClick = ime::space)
+            RoundKey(Icons.Filled.SpaceBar, "Espaço", size = side, onClick = ime::space)
         }
 
-        MicButton(ime, shared, anim)
+        MicButton(ime, shared, anim, micBox)
 
         SideKeys(sides, Arrangement.spacedBy(10.dp, Alignment.End)) {
             val kc = LocalKeyColors.current
             Box(
                 Modifier
-                    .size(54.dp)
+                    .size(side)
                     .clip(CircleShape)
                     .background(kc.key)
                     .semantics { contentDescription = "Apagar"; role = Role.Button }
@@ -360,7 +367,7 @@ private fun MicRow(ime: VoiceImeService, shared: SharedTransitionScope, anim: An
                     },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.AutoMirrored.Outlined.Backspace, null, tint = kc.label, modifier = Modifier.size(22.dp)) }
-            RoundKey(Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", onClick = ime::enter)
+            RoundKey(Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", size = side, onClick = ime::enter)
         }
     }
 }
@@ -371,7 +378,7 @@ private fun RowScope.SideKeys(modifier: Modifier, arrangement: Arrangement.Horiz
 }
 
 @Composable
-private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope) {
+private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope, box: androidx.compose.ui.unit.Dp) {
     val phase = ime.phase
     val recording = phase is Phase.Recording
     val transcribing = phase is Phase.Transcribing
@@ -383,7 +390,7 @@ private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim:
 
     Box(
         Modifier
-            .size(150.dp)
+            .size(box)
             .semantics {
                 contentDescription = "Ditar com ${ime.settings.defaultProvider.title}"
                 role = Role.Button
@@ -422,8 +429,8 @@ private fun MicButton(ime: VoiceImeService, shared: SharedTransitionScope, anim:
                         resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
                         boundsTransform = { _, _ -> spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow) },
                     )
-                    .size(86.dp),
-                iconSize = 38.dp,
+                    .size(box * 0.57f),
+                iconSize = (box * 0.25f).coerceAtMost(38.dp),
             )
         }
     }
@@ -446,11 +453,11 @@ private fun MicDisc(recording: Boolean, transcribing: Boolean, modifier: Modifie
 }
 
 @Composable
-private fun RoundKey(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun RoundKey(icon: ImageVector, label: String, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 54.dp, onClick: () -> Unit) {
     val kc = LocalKeyColors.current
     Box(
         modifier
-            .size(54.dp)
+            .size(size)
             .clip(CircleShape)
             .background(kc.key)
             .combinedClickable(onClickLabel = label, onClick = onClick)

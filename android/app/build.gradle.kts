@@ -32,8 +32,8 @@ android {
         applicationId = "dev.barreto.voicekeyboard"
         minSdk = 31
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.3.1"
         buildConfigField("String", "RELAY_URL", quoted(relayProps.getProperty("relayUrl", "https://homelab.sua-tailnet.ts.net:8460")))
         buildConfigField("String", "RELAY_TOKEN", quoted(relayProps.getProperty("relayToken", "")))
     }

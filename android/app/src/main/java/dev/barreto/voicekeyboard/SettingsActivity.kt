@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Button
@@ -251,6 +252,27 @@ private fun SettingsScreen(prefs: Prefs) {
                         }
                     }
                 }
+                Divider()
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                    Text("Altura do teclado", style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
+                    Text("Teste no campo lá em cima. Deitado, o teclado fica mais baixo sozinho.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        KbSize.entries.forEachIndexed { i, size ->
+                            SegmentedButton(
+                                selected = s.kbSize == size,
+                                onClick = { s = s.copy(kbSize = size) },
+                                shape = SegmentedButtonDefaults.itemShape(i, KbSize.entries.size),
+                            ) { Text(size.label) }
+                        }
+                    }
+                }
+                Divider()
+                SwitchRow(
+                    Icons.Outlined.Pin, "Linha de números",
+                    "Desligada, o teclado fica uma linha mais baixo e os números vão para o segurar da linha qwerty.",
+                    s.numberRow,
+                ) { s = s.copy(numberRow = it) }
                 Divider()
                 SwitchRow(
                     Icons.Outlined.SwapHoriz, "Microfone à direita",

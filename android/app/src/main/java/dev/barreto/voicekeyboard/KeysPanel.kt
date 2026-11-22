@@ -61,8 +61,6 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-val ROW_HEIGHT = 50.dp
-
 private enum class TState { PRESS, GLIDE, CURSOR, LONG, REPEAT, DONE }
 
 private class Tracker(val id: PointerId, val key: Key, val down: Offset) {
@@ -78,7 +76,8 @@ private data class Bubble(val key: Key, val options: List<String>, val selected:
 @Composable
 fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val kc = LocalKeyColors.current
-    val keys = KeyLayout.keys(ime.page)
+    val dims = LocalKbDims.current
+    val keys = KeyLayout.keys(ime.page, ime.settings.numberRow)
     val shift = ime.shift
     val currentShift by rememberUpdatedState(ime.shift)
     val pressed = remember { mutableStateListOf<Key>() }
@@ -87,13 +86,20 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val glideOn by rememberUpdatedState(ime.settings.glide && !ime.plainField && ime.page == Page.LETTERS && ime.emojiQuery == null)
 
-    BoxWithConstraints(modifier.fillMaxWidth().height(ROW_HEIGHT * KeyLayout.ROWS)) {
+    BoxWithConstraints(modifier.fillMaxWidth().height(dims.body)) {
         val density = LocalDensity.current
         val keyW = with(density) { maxWidth.toPx() } / KeyLayout.COLS
-        val rowH = with(density) { ROW_HEIGHT.toPx() }
+        val rowTops = with(density) { dims.rows.indices.map { dims.rowTop(it).toPx() } }
+        val rowHs = with(density) { dims.rows.map { it.toPx() } }
         val keyWdp = maxWidth / KeyLayout.COLS
+        val compact = dims.rows.last() < 44.dp
 
-        fun hit(o: Offset): Key? = KeyLayout.hit(keys, o.x / keyW, o.y / rowH)
+        fun rowAt(y: Float): Int {
+            for (i in rowTops.indices.reversed()) if (y >= rowTops[i]) return i
+            return 0
+        }
+        fun hit(o: Offset): Key? = KeyLayout.hitRow(keys, o.x / keyW, rowAt(o.y))
+        val centers = KeyLayout.letterCenters(keys) { r -> (rowTops[r] + rowHs[r] / 2) / keyW }
 
         fun bubbleFor(key: Key, options: List<String>, sel: Int): Bubble {
             val width = options.size * keyW
@@ -111,10 +117,11 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                 enter = ime.enterAction,
                 pressed = key in pressed,
                 showDigitHint = key.row == 0 && key.variants.isNotEmpty(),
+                compact = compact,
                 modifier = Modifier
-                    .offset { IntOffset((key.x * keyW).roundToInt(), (key.row * rowH).roundToInt()) }
+                    .offset { IntOffset((key.x * keyW).roundToInt(), rowTops[key.row].roundToInt()) }
                     .width(keyWdp * key.w)
-                    .height(ROW_HEIGHT),
+                    .height(dims.rows[key.row]),
             )
         }
 
@@ -134,7 +141,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
             Modifier
                 .fillMaxSize()
                 .semantics { contentDescription = "Teclado" }
-                .pointerInput(keys, keyW, rowH) {
+                .pointerInput(keys, keyW, rowTops) {
                     val trackers = ArrayList<Tracker>()
                     awaitPointerEventScope {
                         while (true) {
@@ -243,7 +250,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
                                         TState.PRESS -> if (t.key.kind != KeyKind.BACKSPACE) ime.onKeyTap(t.key)
                                         TState.GLIDE -> {
                                             val pts = t.points.map { P(it.x / keyW, it.y / keyW) }
-                                            ime.onGlide(pts, rowH / keyW)
+                                            ime.onGlide(pts, centers)
                                             scope.launch { delay(90); trail.clear() }
                                         }
                                         TState.LONG -> bubble?.let { b -> ime.typeText(b.options[b.selected.coerceAtLeast(0)]) }
@@ -262,7 +269,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
 
         // Balão de prévia / acentos
         bubble?.let { b ->
-            val top = b.key.row * rowH - with(density) { 40.dp.toPx() }
+            val top = rowTops[b.key.row] - with(density) { 40.dp.toPx() }
             Row(
                 Modifier
                     .offset { IntOffset(b.left.roundToInt(), top.roundToInt()) }
@@ -295,7 +302,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun KeyView(key: Key, shift: Shift, enter: EnterAction, pressed: Boolean, showDigitHint: Boolean, modifier: Modifier) {
+private fun KeyView(key: Key, shift: Shift, enter: EnterAction, pressed: Boolean, showDigitHint: Boolean, compact: Boolean, modifier: Modifier) {
     val kc = LocalKeyColors.current
     val c = MaterialTheme.colorScheme
     val isEnter = key.kind == KeyKind.ENTER
@@ -306,7 +313,7 @@ private fun KeyView(key: Key, shift: Shift, enter: EnterAction, pressed: Boolean
         special -> kc.special
         else -> kc.key
     }
-    Box(modifier.padding(horizontal = 3.dp, vertical = 4.dp)) {
+    Box(modifier.padding(horizontal = 3.dp, vertical = if (compact) 3.dp else 4.dp)) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -317,7 +324,7 @@ private fun KeyView(key: Key, shift: Shift, enter: EnterAction, pressed: Boolean
             when (key.kind) {
                 KeyKind.CHAR -> {
                     val label = if (shift != Shift.OFF && key.isLetter) key.label.uppercase() else key.label
-                    Text(label, fontSize = if (key.isLetter) 23.sp else 21.sp, color = kc.label)
+                    Text(label, fontSize = if (compact) 19.sp else if (key.isLetter) 23.sp else 21.sp, color = kc.label)
                     if (showDigitHint) {
                         Text(
                             key.variants.first(),

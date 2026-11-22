@@ -192,6 +192,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }.also { composeView = it }
     }
 
+    /** Nunca tela cheia (o Android faz isso deitado): o teclado ocupa só a parte de baixo. */
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
     /** Teclado aparece mesmo com teclado físico (Bluetooth, DeX). */
     override fun onEvaluateInputViewShown(): Boolean {
         super.onEvaluateInputViewShown()
@@ -503,7 +506,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun space() {
         haptic()
-        onKeyTap(KeyLayout.letters.first { it.kind == KeyKind.SPACE })
+        onKeyTap(Key(KeyKind.SPACE, " ", 0, 0f))
     }
 
     fun enter() {
@@ -618,9 +621,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     /** Fim de um deslizar. [points] em unidades de tecla (x 0..10). */
-    fun onGlide(points: List<P>, rowAspect: Float) {
+    fun onGlide(points: List<P>, centers: Map<Char, P>) {
         val lex = lexicon ?: return
-        val results = lex.decodeGesture(points, KeyLayout.letterCenters(rowAspect), 1f)
+        val results = lex.decodeGesture(points, centers, 1f)
         if (results.isEmpty()) return
         val ic = currentInputConnection ?: return
         val word = applyCase(lex.display(results[0]))

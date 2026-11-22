@@ -31,6 +31,8 @@ data class AppSettings(
     val learn: Boolean = true,
     /** Botão de troca (microfone/teclado) à direita; configurações à esquerda. Bom para destros. */
     val toggleRight: Boolean = true,
+    val kbSize: KbSize = KbSize.NORMAL,
+    val numberRow: Boolean = true,
     /** Muda quando o usuário apaga o que o teclado aprendeu. */
     val learnedResetAt: Long = 0L,
 ) {
@@ -98,6 +100,8 @@ class Prefs(context: Context) {
             haptics = sp.getBoolean("haptics", d.haptics),
             learn = sp.getBoolean("learn", d.learn),
             toggleRight = sp.getBoolean("toggleRight", d.toggleRight),
+            kbSize = runCatching { KbSize.valueOf(sp.getString("kbSize", null)!!) }.getOrDefault(d.kbSize),
+            numberRow = sp.getBoolean("numberRow", d.numberRow),
             learnedResetAt = sp.getLong("learnedResetAt", 0L),
         )
     }
@@ -138,6 +142,8 @@ class Prefs(context: Context) {
             putBoolean("haptics", s.haptics)
             putBoolean("learn", s.learn)
             putBoolean("toggleRight", s.toggleRight)
+            putString("kbSize", s.kbSize.name)
+            putBoolean("numberRow", s.numberRow)
         }
     }
 }

@@ -130,7 +130,14 @@ test('HTTP: fluxo completo de pareamento v2 e rotas de admin só locais', async 
   const pollLegacy = async (s = secret) => fetch(`${base}/v1/pair/claim/${requestId}?secret=${s}`);
   assert.deepEqual(await (await poll()).json(), { status: 'pending' });
   assert.deepEqual(await (await pollLegacy()).json(), { status: 'pending' });
-  assert.equal((await poll('0'.repeat(32))).status, 404);
+  const wrong = await poll('0'.repeat(32));
+  assert.equal(wrong.status, 404);
+  // contrato novo: o 404 traz a versão e um corpo JSON (o celular só cai para ?secret= sem os dois)
+  assert.equal(wrong.headers.get('x-pair-v'), '3');
+  assert.equal(((await wrong.json()) as { error: string }).error, 'unknown_request');
+  assert.equal((await poll()).headers.get('x-pair-v'), '3');
+  assert.equal(claim.headers.get('x-pair-v'), '3');
+  assert.equal((await fetch(`${base}/v1/pair/claim/${'e'.repeat(32)}`, { headers: { 'X-Pair-Secret': secret } })).headers.get('x-pair-v'), '3', 'pedido expirado ou desconhecido');
   assert.equal((await fetch(`${base}/v1/pair/claim/${requestId}`)).status, 404, 'sem segredo');
 
   // desktop vê o pedido com o mesmo código e aprova

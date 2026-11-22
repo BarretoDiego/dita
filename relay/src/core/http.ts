@@ -69,6 +69,9 @@ export const clientIp = (req: IncomingMessage): string => {
   return remote;
 };
 
+/** Contrato de pareamento (header X-Pair-V): 3 = segredo no header X-Pair-Secret, 404 com corpo JSON e ack. */
+export const PAIR_CONTRACT_VERSION = '3';
+
 /** Segredo do pareamento: header X-Pair-Secret (preferido) ou ?secret= (celulares antigos). */
 const pairSecretOf = (req: IncomingMessage, url: URL): string => {
   const h = req.headers['x-pair-secret'];
@@ -165,6 +168,8 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
     const url = new URL(req.url ?? '/', 'http://relay.local');
     if (!url.pathname.startsWith(`${base}/`)) return false;
     const path = url.pathname.slice(base.length);
+    // Versão do contrato de pareamento: o celular só cai para ?secret= quando um 404 vem sem este header (relay antigo).
+    if (path === '/v1/pair' || path.startsWith('/v1/pair/')) res.setHeader('X-Pair-V', PAIR_CONTRACT_VERSION);
     try {
       if (path === '/healthz' && req.method === 'GET') {
         send(res, 200, { ok: true });

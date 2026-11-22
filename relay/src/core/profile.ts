@@ -61,7 +61,7 @@ export const validateProfile = (p: unknown): string[] => {
   opt('defaultProvider', oneOf(PROVIDERS));
   opt('enabledProviders', (v) => Array.isArray(v) && v.every((x) => PROVIDERS.includes(x as string)));
   opt('openIn', oneOf(['KEYS', 'VOICE', 'LAST']));
-  for (const k of ['glide', 'haptics', 'learn', 'toggleRight', 'numberRow']) opt(k, isBool);
+  for (const k of ['glide', 'haptics', 'learn', 'inlineAutofill', 'toggleRight', 'numberRow']) opt(k, isBool);
   opt('kbSize', oneOf(['COMPACT', 'NORMAL', 'TALL']));
   opt('lightMotion', isBool);
   opt('lightAngle', (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 359);

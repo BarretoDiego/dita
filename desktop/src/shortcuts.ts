@@ -21,6 +21,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'paste', label: 'Colar', title: 'Colar', detail: 'O que está copiado agora' },
   { id: 'clipboard', label: 'Copiados', title: 'Copiados', detail: 'O que você copiou na última hora' },
   { id: 'sendclip', label: 'Enviar ao PC', title: 'Enviar ao computador', detail: 'Manda o que está copiado para o computador' },
+  { id: 'search', label: 'Buscar', title: 'Buscar e compartilhar', detail: 'Google, YouTube e música: toque para colar o link' },
   { id: 'copy', label: 'Copiar', title: 'Copiar', detail: 'O texto selecionado' },
   { id: 'cut', label: 'Recortar', title: 'Recortar', detail: 'Copia e apaga a seleção' },
   { id: 'selectAll', label: 'Selecionar tudo', title: 'Selecionar tudo', detail: 'Todo o texto do campo' },
@@ -163,7 +164,7 @@ export const settingsOrder = (p: ShortcutPrefs): string[] =>
 export const available = (id: string, c: ShortcutContext = {}): boolean => {
   const secret = !!c.secret;
   switch (id) {
-    case 'clipboard': case 'sendclip': case 'copy': case 'cut': case 'camera': case 'gallery': case 'scanText': case 'scanQr': return !secret;
+    case 'clipboard': case 'sendclip': case 'search': case 'copy': case 'cut': case 'camera': case 'gallery': case 'scanText': case 'scanQr': return !secret;
     case 'dictation': return (c.voice ?? true) && !secret;
     case 'emoji': case 'stickers': return (c.emoji ?? true) && !secret;
     case 'bitwarden': return !!c.bitwardenInstalled;

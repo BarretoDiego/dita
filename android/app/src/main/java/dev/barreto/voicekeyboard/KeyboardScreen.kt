@@ -158,8 +158,18 @@ fun KeyboardScreen(ime: VoiceImeService) {
 private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope) {
     val right = ime.settings.toggleRight
     Column(Modifier.fillMaxWidth()) {
+        // Busca de links: a faixa de resultados cresce de baixo para cima ao abrir e some ao fechar.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = ime.linkQuery != null,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 480f), expandFrom = Alignment.Bottom) +
+                androidx.compose.animation.fadeIn(tween(180)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 600f), shrinkTowards = Alignment.Bottom) +
+                androidx.compose.animation.fadeOut(tween(120)),
+        ) { LinkResultsBand(ime) }
         if (ime.emojiQuery != null) {
             EmojiSearchStrip(ime)
+        } else if (ime.linkQuery != null) {
+            LinkSearchStrip(ime)
         } else {
             Row(Modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val mic: @Composable () -> Unit = {

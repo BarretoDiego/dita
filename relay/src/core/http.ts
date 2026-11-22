@@ -9,6 +9,8 @@ import { PROFILE_MAX_BYTES, ProfileConflict } from './profile.ts';
 import type { ProfileStore } from './profile.ts';
 import { CLIP_MAX_BYTES } from './clip.ts';
 import type { ClipBox } from './clip.ts';
+import { parseSearchParams } from './search.ts';
+import type { Search } from './search.ts';
 
 export interface HttpHandlerOptions {
   /** Token exigido em `Authorization: Bearer <token>`. */
@@ -32,6 +34,8 @@ export interface HttpHandlerOptions {
   profile?: ProfileStore;
   /** Área de transferência compartilhada (só memória). */
   clips?: ClipBox;
+  /** Busca no YouTube, YouTube Music e Spotify (GET /v1/search). Sem isso, a rota não existe. */
+  search?: Search;
   claimRateLimit?: { max: number; windowMs: number };
   pollRateLimit?: { max: number; windowMs: number };
 }
@@ -153,6 +157,7 @@ export const decodeDictionaryHeader = (value: string | string[] | undefined): st
  *  POST {base}/v1/transcribe?provider=chatgpt&language=pt-BR&postprocess=1   (corpo: áudio, ex. audio/wav)
  *  POST {base}/v1/sticker?start=0&duration=5   (corpo: imagem ou vídeo curto; resposta: image/webp 512x512)
  *  POST/GET {base}/v1/clip, GET {base}/v1/clip/events   (área de transferência compartilhada, só memória)
+ *  GET  {base}/v1/search?source=youtube|ytmusic|spotify&q=…&limit=8   → { results }
  * Retorna false quando a rota não é dele (para compor com outros handlers).
  */
 export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => {
@@ -224,9 +229,10 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         send(res, 404, { error: 'not_found' });
         return true;
       }
-      if (!['/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events', '/v1/clip', '/v1/clip/events'].includes(path)) return false;
+      if (!['/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events', '/v1/clip', '/v1/clip/events', '/v1/search'].includes(path)) return false;
       if (!opts.profile && path.startsWith('/v1/profile')) return false;
       if (!opts.clips && path.startsWith('/v1/clip')) return false;
+      if (!opts.search && path === '/v1/search') return false;
       if (!authorized(req)) {
         send(res, 401, { error: 'unauthorized', message: 'Token inválido' });
         return true;
@@ -284,6 +290,12 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         const off = opts.clips.subscribe((c) => res.write(`event: clip\ndata: ${JSON.stringify(c)}\n\n`));
         const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
         res.on('close', () => { off(); clearInterval(ping); });
+        return true;
+      }
+      if (opts.search && path === '/v1/search') {
+        if (req.method !== 'GET') { send(res, 405, { error: 'method_not_allowed' }); return true; }
+        const { source, q, limit } = parseSearchParams(url.searchParams);
+        send(res, 200, { results: await opts.search.search(source, q, limit) });
         return true;
       }
       if (path === '/v1/pair' && req.method === 'GET') {

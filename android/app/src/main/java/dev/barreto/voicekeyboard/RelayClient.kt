@@ -198,6 +198,22 @@ object RelayClient {
         }
     } }
 
+    /**
+     * Busca pelo relay (`/v1/search`): YouTube e YouTube Music com yt-dlp, Spotify com a chave do
+     * computador. 404 = o relay não tem essa busca (antigo ou Spotify sem chave).
+     */
+    suspend fun search(settings0: AppSettings, source: String, q: String, limit: Int): List<LinkResult> = withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
+        val conn = open(settings, "/v1/search?source=${URLEncoder.encode(source, "UTF-8")}&limit=$limit&q=${URLEncoder.encode(q, "UTF-8")}")
+        try {
+            conn.readTimeout = 20_000
+            val code = conn.responseCode
+            if (code !in 200..299) throw RelayException(if (code == 404) "Busca indisponível no computador" else "HTTP $code", code)
+            LinkSearch.parseRelay(conn.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            conn.disconnect()
+        }
+    } }
+
     suspend fun providers(settings0: AppSettings): List<ProviderState> = withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
         val conn = open(settings, "/v1/providers")
         try {

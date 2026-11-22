@@ -9,6 +9,8 @@ export const SHORTCUT_ICONS: Record<string, string> = {
   clipboard: 'M9 3.5h6v3H9zM15 5h2a1.5 1.5 0 0 1 1.5 1.5v12A1.5 1.5 0 0 1 17 20H7a1.5 1.5 0 0 1-1.5-1.5v-12A1.5 1.5 0 0 1 7 5h2M9 11h6M9 14.5h4',
   // ScreenShare: computador com a seta subindo na tela.
   sendclip: 'M5.5 5h13A1.5 1.5 0 0 1 20 6.5V16H4V6.5A1.5 1.5 0 0 1 5.5 5zM2.5 19h19M12 13.5V8M9.5 10.5 12 8l2.5 2.5',
+  // Search: lupa.
+  search: 'M10.5 17.5a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM15.5 15.5 20.5 20.5',
   // ContentCopy.
   copy: 'M9 8.5h9.5A1.5 1.5 0 0 1 20 10v9.5a1.5 1.5 0 0 1-1.5 1.5H9a1.5 1.5 0 0 1-1.5-1.5V10A1.5 1.5 0 0 1 9 8.5zM16 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v9.5A1.5 1.5 0 0 0 5 16h2.5',
   // ContentCut: tesoura.

@@ -23,8 +23,8 @@ const FINISH = /^[A-Z][A-Z_]{1,31}$/;
 const PROVIDERS = ['chatgpt', 'claude', 'gemini', 'local'];
 /** Atalhos que o app conhece hoje; versões novas trazem outros, então qualquer id no formato passa. */
 export const SHORTCUTS = [
-  'paste', 'clipboard', 'sendclip', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera', 'gallery',
-  'scanText', 'scanQr', 'dictation', 'emoji', 'stickers', 'bitwarden', 'switchKeyboard', 'settings',
+  'paste', 'clipboard', 'sendclip', 'search', 'copy', 'cut', 'selectAll', 'undo', 'redo', 'cursor', 'camera',
+  'gallery', 'scanText', 'scanQr', 'dictation', 'emoji', 'stickers', 'bitwarden', 'switchKeyboard', 'settings',
 ];
 const SHORTCUT_ID = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 export const MAX_PINNED_SHORTCUTS = 4;

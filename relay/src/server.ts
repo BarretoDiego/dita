@@ -6,6 +6,7 @@ import { createHttpHandler } from './core/http.ts';
 import { Pairing } from './core/pairing.ts';
 import { ProfileStore } from './core/profile.ts';
 import { ClipBox } from './core/clip.ts';
+import { Search } from './core/search.ts';
 import { startListeners } from './listen.ts';
 import type { TlsListenOptions } from './listen.ts';
 
@@ -57,6 +58,8 @@ const handler = createHttpHandler(core, {
   profile: new ProfileStore({ file: env.VOICE_RELAY_PROFILE_FILE || undefined }),
   // área de transferência compartilhada: só em memória, 10 min por item
   clips: env.VOICE_RELAY_CLIPS === 'off' ? undefined : new ClipBox(),
+  // busca (YouTube por yt-dlp, Spotify pela Web API): resultados só em memória por 10 min, o texto nunca vai ao log
+  search: env.VOICE_RELAY_SEARCH === 'off' ? undefined : new Search({ env, logger }),
   pairing: env.VOICE_RELAY_PAIRING === 'off' ? undefined : new Pairing({ devicesFile: env.VOICE_RELAY_DEVICES_FILE || undefined }),
 });
 

@@ -116,6 +116,19 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Não nulo = buscando emoji: as teclas escrevem aqui, não no app. */
     var emojiQuery by mutableStateOf<String?>(null)
         private set
+    /** Não nulo = atalho "Buscar" aberto: as teclas escrevem a busca (Google, YouTube, música). */
+    var linkQuery by mutableStateOf<String?>(null)
+        private set
+    var linkTab by mutableStateOf(LinkTab.GOOGLE)
+    /** Serviço do link das músicas (o último escolhido fica guardado). */
+    var musicTarget by mutableStateOf(MusicTarget.SPOTIFY)
+        private set
+    /** Link sendo resolvido (música em outro serviço): o cartão mostra que está carregando. */
+    var linkBusy by mutableStateOf<String?>(null)
+        private set
+    /** Resultado escolhido: mostra o ✓ por um instante antes de colar. */
+    var linkDone by mutableStateOf<String?>(null)
+        private set
     var emojiTab by mutableStateOf(0)
     val stickers by lazy { StickerStore(this) }
     /** Muda quando figurinhas são criadas/baixadas, para o painel reler. */
@@ -224,6 +237,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         settings = prefs.load()
         mode = settings.startMode
         recentEmojis = prefs.recentEmojis()
+        musicTarget = MusicTarget.fromWire(linkPrefs.getString("music_target", null))
         loadLexicon()
         startClipboard()
         CaptureInbox.sweep(this)
@@ -361,7 +375,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         loadLexicon()
         stickerTick++
         emojiQuery = null
-        if (!restarting) { panel = KbPanel.NONE; selecting = false }
+        if (!restarting) { panel = KbPanel.NONE; selecting = false; linkQuery = null }
         refreshClips()
         if (!restarting) {
             lastInserted = null
@@ -626,6 +640,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (phase !is Phase.Transcribing) phase = Phase.Idle
         level = 0f
         emojiQuery = null
+        linkQuery = null
         panel = KbPanel.NONE
         setModeInternal(KbMode.KEYS)
     }
@@ -637,6 +652,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (!field.emoji) return
         haptic()
         emojiQuery = null
+        linkQuery = null
         panel = KbPanel.NONE
         if (phase is Phase.Recording) recorder.cancel()
         if (phase !is Phase.Transcribing) phase = Phase.Idle
@@ -681,6 +697,112 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         haptic()
         emojiQuery = null
         showEmoji()
+    }
+
+    /** Pede a busca já (Enter nos resultados que vêm da rede). */
+    var linkSubmit by mutableStateOf(0)
+        private set
+
+    /** Atalho "Buscar": a busca começa com o texto selecionado, se houver. */
+    fun startLinkSearch() {
+        haptic()
+        val sel = currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        emojiQuery = null
+        panel = KbPanel.NONE
+        selecting = false
+        page = Page.LETTERS
+        shift = Shift.OFF
+        mode = KbMode.KEYS
+        linkQuery = sel.replace(Regex("\\s+"), " ").take(LINK_QUERY_MAX)
+    }
+
+    fun closeLinkSearch() {
+        haptic()
+        linkQuery = null
+        linkBusy = null
+        linkDone = null
+    }
+
+    /** Seta ↖ de uma sugestão: ela vira a busca (para refinar). */
+    fun fillLinkQuery(s: String) {
+        haptic()
+        linkQuery = "${s.trim()} ".take(LINK_QUERY_MAX)
+    }
+
+    /** Toque num resultado: ✓ no item, vibração de confirmação e, logo depois, o link no campo. */
+    fun pickLink(key: String, url: String) {
+        if (linkDone != null) return
+        feel(Haptic.CONFIRM)
+        linkBusy = null
+        linkDone = key
+        scope.launch {
+            delay(LINK_DONE_MS)
+            if (linkDone == key && linkQuery != null) insertLink(url, confirm = false)
+        }
+    }
+
+    fun clearLinkQuery() {
+        haptic()
+        linkQuery = ""
+    }
+
+    fun chooseLinkTab(t: LinkTab) {
+        if (t == linkTab) return
+        haptic()
+        linkTab = t
+    }
+
+    fun chooseMusicTarget(t: MusicTarget) {
+        haptic()
+        musicTarget = t
+        linkPrefs.edit().putString("music_target", t.wire).apply()
+    }
+
+    private val linkPrefs by lazy { getSharedPreferences("link_search", MODE_PRIVATE) }
+
+    /** Cola o link no campo (com espaço antes, se colado numa palavra) e volta a digitar normalmente. */
+    fun insertLink(url: String, confirm: Boolean = true) {
+        val ic = currentInputConnection ?: return
+        if (confirm) feel(Haptic.CONFIRM)
+        val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        val sel = ic.getSelectedText(0)
+        // Texto selecionado foi o que se buscou: o link entra no lugar dele.
+        val prefix = if (sel.isNullOrEmpty() && before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+        ic.commitText("$prefix$url ", 1)
+        linkQuery = null
+        linkBusy = null
+        linkDone = null
+        lastInserted = null
+        lastGlide = null
+        refreshSuggestions()
+    }
+
+    /** Toque num resultado de música: o link do serviço escolhido sai agora (pode ir à rede). */
+    fun insertMusic(r: LinkResult) {
+        if (linkBusy != null || linkDone != null) return
+        haptic()
+        linkBusy = r.url
+        val s = settings
+        val target = musicTarget
+        scope.launch {
+            val url = LinkSearch.musicLink(s, r, target)
+            if (linkBusy == r.url && linkQuery != null) pickLink(r.url, url) else linkBusy = null
+        }
+    }
+
+    /** Segurar um resultado: abre no app (YouTube, Spotify, navegador...). */
+    fun openLink(url: String) {
+        haptic()
+        runCatching {
+            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { toast("Nenhum app abre esse link") }
+    }
+
+    /** Segurar uma música: abre no serviço escolhido. */
+    fun openMusic(r: LinkResult) {
+        val s = settings
+        val target = musicTarget
+        scope.launch { openLink(LinkSearch.musicLink(s, r, target)) }
     }
 
     fun sendSticker(pack: StickerPack, item: StickerItem) {
@@ -870,6 +992,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun backspace() {
         emojiQuery?.let { emojiQuery = it.dropLast(1); return }
+        linkQuery?.let { linkQuery = it.dropLast(1); return }
         lastInserted = null
         lastGlide = null
         autoSpaced = false
@@ -905,6 +1028,25 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun keyDown() = haptic()
 
     fun onKeyTap(key: Key) {
+        val lq = linkQuery
+        if (lq != null) {
+            when (key.kind) {
+                KeyKind.CHAR -> linkQuery = (lq + if (shift != Shift.OFF && key.isLetter) key.label.uppercase() else key.label).take(LINK_QUERY_MAX)
+                KeyKind.SPACE -> linkQuery = "$lq ".take(LINK_QUERY_MAX)
+                KeyKind.BACKSPACE -> linkQuery = lq.dropLast(1)
+                // Enter: no Google, cola o link da pesquisa; nos outros, busca já (sem esperar a pausa).
+                KeyKind.ENTER -> if (linkTab == LinkTab.GOOGLE) { if (lq.isNotBlank()) insertLink(LinkSearch.googleUrl(lq)) } else linkSubmit++
+                KeyKind.EMOJI -> Unit
+                KeyKind.SHIFT -> shift = if (shift == Shift.OFF) Shift.ONCE else Shift.OFF
+                KeyKind.TO_SYMBOLS -> page = Page.SYMBOLS
+                KeyKind.TO_SYMBOLS2 -> page = Page.SYMBOLS2
+                KeyKind.TO_NUMBERS -> page = Page.NUMBERS
+                KeyKind.TO_LETTERS -> page = Page.LETTERS
+                KeyKind.NONE -> Unit
+            }
+            if (key.kind == KeyKind.CHAR && shift == Shift.ONCE) shift = Shift.OFF
+            return
+        }
         val q = emojiQuery
         if (q != null) {
             when (key.kind) {
@@ -948,6 +1090,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun typeText(s: String) {
         emojiQuery?.let { emojiQuery = it + s; return }
+        linkQuery?.let { linkQuery = (it + s).take(LINK_QUERY_MAX); return }
         val ic = currentInputConnection ?: return
         if (field.kind == FieldKind.RAW && s.length == 1) {
             // Terminal e afins: manda como tecla, não como texto.
@@ -1136,6 +1279,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun togglePanel() {
         haptic()
         emojiQuery = null
+        linkQuery = null
         selecting = false
         panel = if (panel == KbPanel.NONE) KbPanel.SHORTCUTS else KbPanel.NONE
     }
@@ -1181,6 +1325,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             ShortcutId.EMOJI -> { emojiTab = 0; showEmoji() }
             ShortcutId.STICKERS -> { emojiTab = 1; showEmoji() }
             ShortcutId.BITWARDEN -> { closePanel(); openBitwarden() }
+            ShortcutId.SEARCH -> startLinkSearch()
             ShortcutId.SWITCH_KEYBOARD -> { closePanel(); switchKeyboard() }
             ShortcutId.SETTINGS -> { haptic(); closePanel(); openSettings() }
         }
@@ -1462,6 +1607,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     companion object {
         const val HOLD_THRESHOLD_MS = 350L
+        const val LINK_QUERY_MAX = 120
+        const val LINK_DONE_MS = 220L
         const val MIN_AUDIO_MS = 300L
         const val MAX_INLINE = 6
         private const val PINNED_CLIPS = "clips_pinned.json"

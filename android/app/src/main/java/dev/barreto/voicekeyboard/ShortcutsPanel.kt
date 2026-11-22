@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -109,6 +110,7 @@ fun shortcutIcon(id: ShortcutId): ImageVector = when (id) {
     ShortcutId.PASTE -> Icons.Outlined.ContentPasteGo
     ShortcutId.CLIPBOARD -> Icons.Outlined.ContentPaste
     ShortcutId.SEND_TO_COMPUTER -> Icons.AutoMirrored.Outlined.ScreenShare
+    ShortcutId.SEARCH -> Icons.Outlined.TravelExplore
     ShortcutId.COPY -> Icons.Outlined.ContentCopy
     ShortcutId.CUT -> Icons.Outlined.ContentCut
     ShortcutId.SELECT_ALL -> Icons.Outlined.SelectAll

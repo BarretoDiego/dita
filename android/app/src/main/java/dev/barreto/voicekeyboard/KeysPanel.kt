@@ -102,7 +102,7 @@ fun KeysPanel(ime: VoiceImeService, modifier: Modifier = Modifier) {
     val trailAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
     var bubble by remember { mutableStateOf<Bubble?>(null) }
     val scope = rememberCoroutineScope()
-    val glideOn by rememberUpdatedState(ime.settings.glide && !ime.plainField && ime.page == Page.LETTERS && ime.emojiQuery == null)
+    val glideOn by rememberUpdatedState(ime.settings.glide && !ime.plainField && ime.page == Page.LETTERS && ime.emojiQuery == null && ime.linkQuery == null)
 
     BoxWithConstraints(modifier.fillMaxWidth().height(dims.body)) {
         val density = LocalDensity.current

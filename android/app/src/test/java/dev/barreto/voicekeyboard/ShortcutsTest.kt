@@ -112,19 +112,19 @@ class ShortcutsTest {
             .apply { if (off != null) put("off", JSONArray(off)) }
 
     @Test fun legacyIsTheCatalogBeforeSendToComputer() {
-        assertEquals(ShortcutId.entries.map { it.wire } - "sendclip", Shortcuts.LEGACY)
+        assertEquals(ShortcutId.entries.map { it.wire } - "sendclip" - "search", Shortcuts.LEGACY)
     }
 
     @Test fun legacyProfileWithoutOffTurnsOnOnlyTheNewShortcutInPlace() {
-        // Perfil antigo: a pessoa desligou copiar, recortar etc. Só o "Enviar ao computador" aparece, logo
-        // depois de "Copiados" (quem o precede no catálogo), fora da barra.
+        // Perfil antigo: a pessoa desligou copiar, recortar etc. Só os atalhos novos ("Enviar ao computador" e
+        // "Buscar") aparecem, cada um logo depois de quem o precede no catálogo, fora da barra.
         val p = Shortcuts.fromJson(profile(listOf("camera", "paste", "clipboard", "undo"), listOf("paste", "clipboard")))!!
-        assertEquals(listOf("camera", "paste", "clipboard", "sendclip", "undo"), p.enabled)
+        assertEquals(listOf("camera", "paste", "clipboard", "sendclip", "search", "undo"), p.enabled)
         assertEquals(listOf("paste", "clipboard"), p.pinned)
         assertEquals(Shortcuts.LEGACY.filter { it !in listOf("camera", "paste", "clipboard", "undo") }, p.off)
         // Quem o precede desligado: vai para o fim. Todos desligados: só ele.
-        assertEquals(listOf("camera", "paste", "sendclip"), Shortcuts.fromJson(profile(listOf("camera", "paste")))!!.enabled)
-        assertEquals(listOf("sendclip"), Shortcuts.fromJson(profile(emptyList()))!!.enabled)
+        assertEquals(listOf("camera", "paste", "sendclip", "search"), Shortcuts.fromJson(profile(listOf("camera", "paste")))!!.enabled)
+        assertEquals(listOf("sendclip", "search"), Shortcuts.fromJson(profile(emptyList()))!!.enabled)
         // Armazenamento local antigo (sem shortcutsOff) segue a mesma regra.
         assertEquals(p, Shortcuts.restore(listOf("camera", "paste", "clipboard", "undo"), listOf("paste", "clipboard"), null))
     }

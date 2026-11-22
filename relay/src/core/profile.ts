@@ -88,7 +88,7 @@ export const validateProfile = (p: unknown): string[] => {
     if (!Array.isArray(p.customThemes) || p.customThemes.length > 100) errs.push('customThemes inválido');
     else p.customThemes.forEach((t, i) => errs.push(...themeErrors(t, `customThemes[${i}]`, true)));
   }
-  opt('rewriteAgent', oneOf(['ollama', 'codex', 'claude', 'api']));
+  opt('rewriteAgent', oneOf(['server', 'ollama', 'codex-acp', 'claude-acp', 'opencode', 'openrouter', 'openai', 'anthropic', 'codex', 'claude', 'api']));
   opt('language', isStr(35));
   opt('postprocess', isBool);
   opt('dictionary', isStr(64 * 1024));

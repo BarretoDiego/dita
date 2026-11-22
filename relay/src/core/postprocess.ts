@@ -38,7 +38,7 @@ export class CodexPostProcessor implements PostProcessor {
     this.#log = opts.logger ?? silentLogger;
   }
 
-  async generate(text: string, instructions: string, signal?: AbortSignal, timeoutMs = this.#timeoutMs): Promise<string> {
+  async generate(text: string, instructions: string, signal?: AbortSignal, timeoutMs = this.#timeoutMs, model = this.#model): Promise<string> {
     const creds = await this.#auth.get();
     const timeout = AbortSignal.timeout(timeoutMs);
     const res = await fetch(CODEX_RESPONSES_URL, {
@@ -53,7 +53,7 @@ export class CodexPostProcessor implements PostProcessor {
         Accept: 'text/event-stream',
       },
       body: JSON.stringify({
-        model: this.#model,
+        model,
         instructions,
         input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
         stream: true,

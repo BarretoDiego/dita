@@ -129,6 +129,9 @@ let config = {
   nodePath: '',
   relayDir: '',
   autoStartRelay: true,
+  clipHub: '',
+  clipPeer: '',
+  clipHubs: ['https://homelab.example.ts.net:8460'],
 };
 
 let devices = [
@@ -198,7 +201,7 @@ let clipSent: { snippet: string; at: number; device: string } | undefined = { sn
 let clipReceived: { snippet: string; at: number; device: string } | undefined;
 const clipStatus = () => {
   const srv = fleetServer();
-  const base = { enabled: clipEnabled, server: srv?.name, lastSent: clipSent, lastReceived: clipReceived, hiddenDetection: clipMode !== 'linux' };
+  const base = { enabled: clipEnabled, server: config.clipHub || srv?.name, lastSent: clipSent, lastReceived: clipReceived, hiddenDetection: clipMode !== 'linux' };
   if (!clipEnabled) return { ...base, conn: 'off', message: 'Desligado' };
   if (clipMode === 'outdated') return { ...base, conn: 'outdated', message: 'O servidor ainda não tem essa função. Atualize o Dita no servidor (em Aparelhos) e depois desligue e ligue de novo.' };
   if (clipMode === 'error' || (!srv && !relayRunning)) return { ...base, conn: 'error', message: srv ? `Sem conexão com o ${srv.name}. Tentando de novo…` : 'O Dita está desligado neste computador. Ligue-o em Início.' };
@@ -209,6 +212,11 @@ const clipStatus = () => {
 
 const commands: Record<string, (a: Record<string, any>) => unknown | Promise<unknown>> = {
   overview: () => overview(),
+  reveal_writing_file: () => null,
+  writing_models: ({agent}) => {
+    const models = (agent === 'ollama' ? ['gemma3:4b','qwen3:4b'] : ['modelo-de-exemplo']).map(id => ({ id, name: id }));
+    return { models, selected: models[0]!.id };
+  },
   checks: async () => {
     await sleep(250);
     return {
@@ -313,6 +321,11 @@ const commands: Record<string, (a: Record<string, any>) => unknown | Promise<unk
   regenerate_cert: () => undefined,
   rotate_master_token: () => undefined,
   tailscale_install: () => undefined,
+  clip_select_hub: ({ url }) => {
+    if (url && !config.clipHubs.includes(url)) config.clipHubs.push(url);
+    config.clipHub = url;
+    emit('clip-state', clipStatus());
+  },
   clip_status: () => clipStatus(),
   clip_set: async (a) => { await sleep(200); clipEnabled = !!a.enabled; return clipStatus(); },
   ...fleetCommands,

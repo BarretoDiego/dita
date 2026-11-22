@@ -35,15 +35,18 @@ fun InputConnection.readRewriteTarget(): RewriteTarget? {
 }
 
 enum class WritingAgent(val wire: String, val label: String) {
-    OLLAMA("ollama", "Ollama"), CODEX("codex", "Codex"), CLAUDE("claude", "Claude"), API("api", "API");
+    SERVER("server", "Padrão do servidor"), OLLAMA("ollama", "Ollama"),
+    CODEX_ACP("codex-acp", "Codex · ACP"), CLAUDE_ACP("claude-acp", "Claude · ACP"), OPENCODE("opencode", "OpenCode · ACP"),
+    OPENROUTER("openrouter", "OpenRouter"), OPENAI("openai", "OpenAI · API"), ANTHROPIC("anthropic", "Anthropic · API"), CODEX("codex", "ChatGPT · assinatura"), CLAUDE("claude", "Claude · CLI"), API("api", "API");
     companion object {
-        fun fromWire(id: String?) = entries.firstOrNull { it.wire == id } ?: OLLAMA
+        fun fromWire(id: String?) = entries.firstOrNull { it.wire == id } ?: SERVER
     }
 }
 
 data class RewriteState(
     val target: RewriteTarget,
     val agent: WritingAgent,
+    val model: String = "",
     val tone: WritingTone = WritingTone.PROFESSIONAL,
     val busy: Boolean = false,
     val result: String? = null,

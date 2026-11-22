@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Dita Desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "dev.barreto.dita.desktop",
   "build": {
     "devUrl": "http://localhost:1420",
@@ -39,6 +39,7 @@
       "../../relay/package.json": "relay/package.json",
       "../../relay/node_modules/ws/": "relay/node_modules/ws/"
     },
+    "linux": { "deb": { "files": { "/usr/bin/dita-clip": "../linux/dita-clip" } } },
     "macOS": {
       "minimumSystemVersion": "11.0"
     }

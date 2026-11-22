@@ -41,7 +41,7 @@ test('HTTP /v1/clip: exige token, grava, lista e transmite por SSE', async (t) =
   assert.equal(events.status, 200);
   const reader = events.body!.getReader();
 
-  const post = await fetch(base, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'https://exemplo.com', from: 'computer', device: 'Mac' }) });
+  const post = await fetch(base, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'https://exemplo.com', from: 'computer', device: 'Mac', origin: 'a'.repeat(32) }) });
   assert.equal(post.status, 200);
   const { at } = (await post.json()) as { at: number };
 
@@ -51,10 +51,31 @@ test('HTTP /v1/clip: exige token, grava, lista e transmite por SSE', async (t) =
 
   const list = (await (await fetch(`${base}?since=${at - 1}`, { headers: auth })).json()) as { clips: { text: string; from: string; device: string }[] };
   assert.deepEqual(list.clips.map((c) => [c.text, c.from, c.device]), [['https://exemplo.com', 'computer', 'Mac']]);
+  assert.equal((list.clips[0] as { origin?: string }).origin, 'a'.repeat(32));
+  assert.match(got, /"origin":"a{32}"/);
   assert.equal(((await (await fetch(`${base}?since=${at}`, { headers: auth })).json()) as { clips: unknown[] }).clips.length, 0);
   const big = await fetch(base, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'x'.repeat(70_000) }) });
   assert.equal(big.status, 413);
   // fecha o SSE antes de desligar o servidor (senão o close espera a conexão aberta)
   await reader.cancel().catch(() => {});
   ac.abort();
+});
+
+test('servidores vinculados convergem sem eco, reversão ou renovação do prazo', () => {
+  let now = 10_000;
+  const left = new ClipBox({ now: () => now });
+  const right = new ClipBox({ now: () => now });
+  const first = left.put({ text: 'um' });
+  right.importPeer(first);
+  const second = right.put({ text: 'dois' });
+  let events = 0;
+  left.subscribe(() => events++);
+  left.importPeer(second);
+  left.importPeer(second);
+  left.importPeer(first);
+  assert.equal(events, 1);
+  assert.equal(left.list()[0]?.id, right.list()[0]?.id);
+  now += CLIP_TTL_MS + 3;
+  left.importPeer(second);
+  assert.deepEqual(left.list(), []);
 });

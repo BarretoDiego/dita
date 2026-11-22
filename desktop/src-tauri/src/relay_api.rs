@@ -48,7 +48,7 @@ impl Api {
     pub fn request_body(&self, method: &str, path: &str, auth: bool, body: Option<&str>) -> Result<Reply, String> {
         let addr: SocketAddr = ([127, 0, 0, 1], self.port).into();
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).map_err(|e| format!("o Dita não está respondendo: {e}"))?;
-        s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+        s.set_read_timeout(Some(Duration::from_secs(if path.starts_with("/v1/rewrite/models?") { 32 } else { 10 }))).ok();
         s.set_write_timeout(Some(Duration::from_secs(5))).ok();
         let auth_h = if auth { format!("Authorization: Bearer {}\r\n", self.token) } else { String::new() };
         let body = body.unwrap_or("");

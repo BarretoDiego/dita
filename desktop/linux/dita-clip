@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Cliente do Dita para sessões SSH e computadores sem área de transferência gráfica."""
+import argparse
+import getpass
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+from urllib import error, parse, request
+
+
+class Direct(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class TailnetConnection(http.client.HTTPSConnection):
+    """Mantém o nome TLS mesmo em nós que usam DNS próprio em vez de MagicDNS."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        connect = self._create_connection
+
+        def resolve(address, *options):
+            try:
+                return connect(address, *options)
+            except socket.gaierror as dns_error:
+                host, port = address
+                if not host.lower().endswith(".ts.net"):
+                    raise
+                try:
+                    status = subprocess.run(["tailscale", "status", "--json"], check=True,
+                                            capture_output=True, timeout=4)
+                    nodes = json.loads(status.stdout)
+                    peers = [nodes["Self"], *nodes["Peer"].values()]
+                    ip = next(n["TailscaleIPs"][0] for n in peers if n["DNSName"].rstrip(".").lower() == host.lower())
+                except (OSError, KeyError, IndexError, ValueError, StopIteration, subprocess.SubprocessError):
+                    raise dns_error
+                return connect((ip, port), *options)
+        self._create_connection = resolve
+
+
+class TailnetHTTPS(request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(TailnetConnection, req, context=self._context)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("configure", help="guardar o servidor e a chave").add_argument("url")
+    commands.add_parser("copy", help="enviar o texto da entrada padrão")
+    commands.add_parser("paste", help="ler o texto mais recente na saída padrão")
+    args = parser.parse_args()
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "dita-clip" / "config.json"
+    if args.action == "configure":
+        url = args.url.rstrip("/")
+        dest = parse.urlsplit(url)
+        if dest.scheme != "https" or not dest.hostname or dest.username or dest.password or dest.query or dest.fragment:
+            parser.error("informe o endereço HTTPS do Dita")
+        token = getpass.getpass("Chave deste servidor: ").strip()
+        if not token:
+            parser.error("chave vazia")
+        config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=config.parent, delete=False) as f:
+            json.dump(dict(url=url, token=token, origin=secrets.token_hex(16)), f)
+        os.replace(f.name, config)
+        return 0
+    if not config.is_file():
+        parser.error("configure o servidor primeiro com dita-clip configure URL")
+    cfg = json.loads(config.read_text())
+    headers = {"Authorization": "Bearer " + cfg["token"], "Accept": "application/json"}
+    data = None
+    if args.action == "copy":
+        text = sys.stdin.read(65537)
+        if not text.strip() or len(text.encode("utf-16-le")) // 2 > 65536:
+            parser.error("envie entre 1 e 65536 unidades de texto UTF-16")
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(dict(text=text, device=socket.gethostname()[:40], origin=cfg["origin"], **{"from": "computer"})).encode()
+    req = request.Request(cfg["url"] + "/v1/clip", data=data, headers=headers)
+    with request.build_opener(Direct(), TailnetHTTPS()).open(req, timeout=12) as response:
+        payload = json.load(response)
+    if args.action == "paste":
+        if not payload["clips"]:
+            return 1
+        sys.stdout.write(payload["clips"][0]["text"])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, error.URLError) as exc:
+        sys.exit("Dita: " + str(exc))

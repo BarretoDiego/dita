@@ -11,4 +11,6 @@ build/
 env
 *.local
 dist/*.apk
+dist/*.deb
+android/.kotlin/
 !dist/.gitkeep

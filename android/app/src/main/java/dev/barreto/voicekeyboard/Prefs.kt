@@ -24,6 +24,8 @@ data class AppSettings(
     val pinFp: String = "",
     val pairedName: String = "",
     val token: String = BuildConfig.RELAY_TOKEN,
+    val savedComputers: List<SavedComputer> = emptyList(),
+    val clipServer: String = SavedComputer.bundled().takeIf { it.configured }?.url.orEmpty(),
     val defaultProvider: ProviderId = ProviderId.CHATGPT,
     val language: String = "pt-BR",
     val postprocess: Boolean = false,
@@ -34,7 +36,7 @@ data class AppSettings(
     val lastMode: KbMode = KbMode.KEYS,
     val glide: Boolean = true,
     val rewriteEnabled: Boolean = true,
-    val rewriteAgent: WritingAgent = WritingAgent.OLLAMA,
+    val rewriteAgent: WritingAgent = WritingAgent.SERVER,
     val autoCorrect: Boolean = true,
     val haptics: Boolean = true,
     val learn: Boolean = true,
@@ -138,13 +140,16 @@ class Prefs(context: Context) {
     fun load(): AppSettings {
         val d = AppSettings()
         val enabled = sp.getStringSet("enabled", null)?.mapNotNull { ProviderId.fromWire(it) }?.toSet()
+        val url = sp.getString("url", null)?.takeIf { it.isNotBlank() } ?: d.relayUrl
         return AppSettings(
             // Vazio = usa o que veio embutido no build.
-            relayUrl = sp.getString("url", null)?.takeIf { it.isNotBlank() } ?: d.relayUrl,
+            relayUrl = url,
             relayFallbacks = sp.getString("urlFallbacks", "") ?: "",
             pinFp = sp.getString("pinFp", "") ?: "",
             pairedName = sp.getString("pairedName", "") ?: "",
-            token = sp.getString("token", null)?.takeIf { it.isNotBlank() } ?: d.token,
+            token = sp.getString("token", null)?.takeIf { it.isNotBlank() } ?: d.token.takeIf { url.trimEnd('/') == d.relayUrl.trimEnd('/') }.orEmpty(),
+            savedComputers = SavedComputer.decode(sp.getString("computers", "[]") ?: "[]"),
+            clipServer = sp.getString("clipServer", d.clipServer) ?: d.clipServer,
             defaultProvider = ProviderId.fromWire(sp.getString("default", null)) ?: d.defaultProvider,
             language = sp.getString("language", d.language) ?: d.language,
             postprocess = sp.getBoolean("postprocess", d.postprocess),
@@ -229,6 +234,8 @@ class Prefs(context: Context) {
             putString("pinFp", s.pinFp)
             putString("pairedName", s.pairedName)
             putString("token", s.token.trim())
+            putString("computers", SavedComputer.encode(s.availableComputers))
+            putString("clipServer", s.clipServer)
             putString("default", s.defaultProvider.wire)
             putString("language", s.language.trim().ifBlank { "pt-BR" })
             putBoolean("postprocess", s.postprocess)

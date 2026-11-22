@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "defaultAgent": "ollama",
+  "ollamaUrl": "http://127.0.0.1:11434",
+  "ollamaModel": "gemma3:4b",
+  "apiBase": "",
+  "apiModel": "",
+  "models": {
+    "openrouter": "openrouter/auto"
+  }
+}

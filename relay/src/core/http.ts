@@ -230,12 +230,19 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         send(res, 404, { error: 'not_found' });
         return true;
       }
-      if (!['/v1/rewrite', '/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events', '/v1/clip', '/v1/clip/events', '/v1/search'].includes(path)) return false;
+      if (!['/v1/rewrite', '/v1/rewrite/models', '/v1/providers', '/v1/pair', '/v1/transcribe', '/v1/sticker', '/v1/profile', '/v1/profile/events', '/v1/clip', '/v1/clip/events', '/v1/clip/sync', '/v1/search'].includes(path)) return false;
       if (!opts.profile && path.startsWith('/v1/profile')) return false;
       if (!opts.clips && path.startsWith('/v1/clip')) return false;
       if (!opts.search && path === '/v1/search') return false;
       if (!authorized(req)) {
         send(res, 401, { error: 'unauthorized', message: 'Token inválido' });
+        return true;
+      }
+      if (path === '/v1/rewrite/models' && req.method === 'GET') {
+        if (!core.writingModels) throw new RelayError('unavailable', 'Catálogo indisponível', 503);
+        const abort = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+        send(res, 200, await core.writingModels(url.searchParams.get('agent') || 'server', abort.signal));
         return true;
       }
       if (path === '/v1/rewrite' && req.method === 'POST') {
@@ -275,7 +282,13 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         res.on('close', () => { off(); clearInterval(ping); });
         return true;
       }
+      if (opts.clips && path === '/v1/clip/sync' && req.method === 'POST') {
+        opts.clips.importPeer(await readJson(req, CLIP_MAX_BYTES));
+        send(res, 200, { ok: true });
+        return true;
+      }
       if (opts.clips && path === '/v1/clip') {
+        res.setHeader('Dita-Clip-Protocol', '2');
         res.setHeader('Cache-Control', 'no-store');
         if (req.method === 'GET') {
           const since = Number(url.searchParams.get('since') ?? 0);

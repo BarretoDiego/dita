@@ -34,12 +34,15 @@ android {
     namespace = "dev.barreto.voicekeyboard"
     compileSdk = 36
 
+    testBuildType = if (providers.gradleProperty("dita.deviceTest").isPresent) "deviceTest" else "debug"
+
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "dev.barreto.voicekeyboard"
         minSdk = 31
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.10.1"
+        versionCode = 19
+        versionName = "0.11.0"
         buildConfigField("String", "RELAY_URL", quoted(embeddedRelayUrl))
         buildConfigField("String", "RELAY_TOKEN", quoted(embeddedRelayToken))
     }
@@ -63,6 +66,14 @@ android {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             // Fora do build pessoal, o endereço do relay também não vai embutido (o token é barrado abaixo).
             if (!personalBuild) buildConfigField("String", "RELAY_URL", quoted(""))
+        }
+        if (providers.gradleProperty("dita.deviceTest").isPresent) {
+            create("deviceTest") {
+                initWith(getByName("release"))
+                isMinifyEnabled = false
+                isShrinkResources = false
+                matchingFallbacks += "release"
+            }
         }
     }
 
@@ -101,6 +112,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     // Ler texto de foto (atalho "Ler texto"): no aparelho, modelo baixado pelo Google Play services.
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

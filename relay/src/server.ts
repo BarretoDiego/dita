@@ -6,6 +6,7 @@ import { createHttpHandler } from './core/http.ts';
 import { Pairing } from './core/pairing.ts';
 import { ProfileStore } from './core/profile.ts';
 import { ClipBox } from './core/clip.ts';
+import { linkClipServer } from './core/clip-network.ts';
 import { Search } from './core/search.ts';
 import { startListeners } from './listen.ts';
 import type { TlsListenOptions } from './listen.ts';
@@ -35,7 +36,10 @@ const version = (() => {
 })();
 
 const core = createVoiceCore({
+  writingFile: env.DITA_WRITING_FILE,
   writing: {
+    apiKeyBase: env.DITA_REWRITE_API_KEY_BASE || env.DITA_REWRITE_API_BASE || '',
+    providerKeys: { openrouter: env.OPENROUTER_API_KEY, openai: env.OPENAI_API_KEY, anthropic: env.ANTHROPIC_API_KEY },
     enabled: env.DITA_REWRITE_ENABLED !== 'off',
     ollamaUrl: env.DITA_OLLAMA_URL, ollamaModel: env.DITA_OLLAMA_MODEL,
     apiUrl: env.DITA_REWRITE_API_BASE, apiModel: env.DITA_REWRITE_API_MODEL, apiKey: env.DITA_REWRITE_API_KEY,
@@ -55,6 +59,16 @@ const core = createVoiceCore({
   logger,
 });
 
+const clips = env.VOICE_RELAY_CLIPS === 'off' ? undefined : new ClipBox();
+let stopClipLink: (() => void) | undefined;
+if (clips && env.DITA_CLIP_PEER_URL && env.DITA_CLIP_PEER_TOKEN) {
+  try {
+    stopClipLink = linkClipServer(clips, env.DITA_CLIP_PEER_URL, env.DITA_CLIP_PEER_TOKEN, (msg) => logger.warn(msg));
+  } catch {
+    logger.warn('Confira o endereço HTTPS do vínculo da área de transferência.');
+  }
+}
+
 const handler = createHttpHandler(core, {
   token,
   ffmpegBin: env.VOICE_FFMPEG_BIN,
@@ -62,7 +76,7 @@ const handler = createHttpHandler(core, {
   // pareamento v2: tokens por aparelho (só o hash fica no arquivo, 0600)
   profile: new ProfileStore({ file: env.VOICE_RELAY_PROFILE_FILE || undefined }),
   // área de transferência compartilhada: só em memória, 10 min por item
-  clips: env.VOICE_RELAY_CLIPS === 'off' ? undefined : new ClipBox(),
+  clips,
   // busca (YouTube por yt-dlp, Spotify pela Web API): resultados só em memória por 10 min, o texto nunca vai ao log
   search: env.VOICE_RELAY_SEARCH === 'off' ? undefined : new Search({ env, logger }),
   pairing: env.VOICE_RELAY_PAIRING === 'off' ? undefined : new Pairing({ devicesFile: env.VOICE_RELAY_DEVICES_FILE || undefined }),
@@ -99,6 +113,7 @@ if (tls) logger.info('voice-relay TLS ouvindo', { host: tls.host, port: listenin
 
 const shutdown = (signal: string) => {
   logger.info('encerrando', { signal });
+  stopClipLink?.();
   void listening.close().then(() => core.dispose()).finally(() => process.exit(0));
   setTimeout(() => process.exit(0), 5000).unref();
 };

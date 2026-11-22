@@ -150,7 +150,24 @@ object RelayClient {
         return json ?: throw RelayException("Resposta inválida do computador", code)
     }
 
-    suspend fun rewrite(settings0: AppSettings, text: String, agent: String, tone: WritingTone): String =
+    data class ModelChoice(val id: String, val name: String)
+    data class ModelCatalog(val models: List<ModelChoice>, val selected: String)
+    suspend fun writingModels(settings: AppSettings, agent: WritingAgent): ModelCatalog = withContext(Dispatchers.IO) {
+        anyRelay(settings) { route ->
+            val c = open(route, "/v1/rewrite/models?agent=${agent.wire}")
+            try {
+                c.readTimeout = 32_000
+                val json = c.readJson()
+                val list = json.getJSONArray("models")
+                ModelCatalog((0 until list.length()).map { i ->
+                    val item = list.getJSONObject(i)
+                    ModelChoice(item.getString("id"), item.getString("name"))
+                }, json.optString("selected"))
+            } finally { c.disconnect() }
+        }
+    }
+
+    suspend fun rewrite(settings0: AppSettings, text: String, agent: String, tone: WritingTone, model: String = ""): String =
         withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
             val conn = open(settings, "/v1/rewrite")
             try {
@@ -158,7 +175,7 @@ object RelayClient {
                 conn.doOutput = true
                 conn.readTimeout = 100_000
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                val body = JSONObject().put("text", text).put("agent", agent).put("tone", tone.wire).toString().toByteArray()
+                val body = JSONObject().put("text", text).put("agent", agent).put("tone", tone.wire).apply { if (model.isNotBlank()) put("model", model) }.toString().toByteArray()
                 conn.setFixedLengthStreamingMode(body.size)
                 conn.outputStream.use { it.write(body) }
                 if (conn.responseCode == 404) throw RelayException("Atualize o relay para usar a reescrita", 404)

@@ -22,11 +22,12 @@ import { SHORTCUT_ICONS, UI_ICONS } from './shortcut-icons.ts';
 
 interface RelayState { running: boolean; pid?: number; startedAt?: number; exitCode?: number; lastError?: string }
 interface ConfigView {
+  clipHub: string; clipPeer: string; clipHubs: string[];
   deviceName: string; relayPort: number; tailscaleEnabled: boolean; tailscaleHttpsPort: number;
   lanEnabled: boolean; lanPort: number; customUrls: string[]; hasGeminiKey: boolean; localModelPath: string;
   nodePath: string; relayDir: string; autoStartRelay: boolean;
-  writing: { enabled: boolean; ollamaUrl: string; ollamaModel: string; apiBase: string; apiModel: string };
-  hasWritingApiKey: boolean;
+  writing: { enabled: boolean; defaultAgent?: string; models?: Record<string,string>; ollamaUrl: string; ollamaModel: string; apiBase: string; apiModel: string };
+  hasWritingApiKey: boolean; writingKeyAgents?: string[];
 }
 interface Overview { relay: RelayState; healthy: boolean; version?: string; relayDir?: string; config: ConfigView; configDir: string; os: string }
 interface Check { ok: boolean; found: boolean; detail: string; path?: string; version?: string; hint?: string }
@@ -570,7 +571,7 @@ screens.inicio = () => {
           <label class="field"><span>Node.js (vazio = achar sozinho)</span><input id="f-node" value="${esc(o?.config.nodePath)}" placeholder="${esc(c?.node.path ?? '')}" spellcheck="false"></label>
           <label class="field"><span>Pasta do serviço do Dita (vazio = a do app)</span><input id="f-relaydir" value="${esc(o?.config.relayDir)}" placeholder="${esc(o?.relayDir ?? '')}" spellcheck="false"></label>
           <div class="row"><button class="btn ghost sm" id="b-adv">Salvar</button><button class="btn ghost sm" id="b-rotate">${ico('key')}Trocar a chave mestra</button></div>
-          <p class="muted small">Configuração em ${esc(o?.configDir)} (só a sua conta lê). A chave mestra serve para uso manual, como um servidor seu; celulares pareados por QR têm chave própria.</p>
+          <p class="muted small">Configuração em ${esc(o?.configDir)} (só a sua conta lê). A chave mestra serve para uso manual, como um servidor seu; aparelhos pareados por QR têm chave própria.</p>
         </details>
       </section>
     </div>`;
@@ -614,7 +615,7 @@ screens.inicio = () => {
     await loadChecks();
   }, 'Salvo'));
   $('#b-rotate').addEventListener('click', async (e) => {
-    if (await confirmDialog('Trocar a chave mestra?', '<p>O Dita reinicia. Celulares pareados por QR continuam funcionando; quem usa a chave mestra (um servidor seu, um APK antigo) precisa da nova.</p>', 'Trocar'))
+    if (await confirmDialog('Trocar a chave mestra?', '<p>O Dita reinicia. Aparelhos pareados por QR continuam funcionando; quem usa a chave mestra (um servidor seu, um APK antigo) precisa da nova.</p>', 'Trocar'))
       void run(e.currentTarget as HTMLButtonElement, () => call('rotate_master_token'), 'Chave mestra trocada');
   });
   $('#b-gemini')?.addEventListener('click', () => {
@@ -638,11 +639,11 @@ const phonesHtml = () => {
   const list = [...state.devices].sort((a, b) => Date.parse(b.lastSeenAt ?? b.createdAt) - Date.parse(a.lastSeenAt ?? a.createdAt));
   if (!state.devicesLoaded) return '';
   if (!list.length) {
-    return `<div class="phones"><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>Nenhum celular conectado${srv ? ` em ${esc(srv)}` : ''}</b><small>Para começar, <a href="#" data-go="parear">pareie o celular</a>.</small></div></div>`;
+    return `<div class="phones"><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>Nenhum aparelho pareado${srv ? ` em ${esc(srv)}` : ''}</b><small>Para começar, <a href="#" data-go="parear">pareie o celular</a>.</small></div></div>`;
   }
   const shown = list.slice(0, 3);
   return `<div class="phones"><span class="dev-ico">${ico('phone')}</span><div class="grow">
-    <b>${list.length === 1 ? '1 celular conectado' : `${list.length} celulares conectados`}${srv ? ` (pelo ${esc(srv)})` : ''}</b>
+    <b>${list.length === 1 ? '1 aparelho pareado' : `${list.length} aparelhos pareados`}${srv ? ` (pelo ${esc(srv)})` : ''}</b>
     <ul class="phone-list">${shown.map((d) => `<li><span>${esc(d.name)}</span><small>${d.lastSeenAt ? `usado ${esc(timeAgo(d.lastSeenAt))}` : 'ainda não usou'}</small></li>`).join('')}</ul>
     ${list.length > shown.length ? `<small><a href="#" data-go="parear">e mais ${list.length - shown.length}</a></small>` : ''}</div></div>`;
 };
@@ -665,6 +666,56 @@ const afterRelayChange = async () => {
   await refreshOverview();
   render();
 };
+
+const writers: [string, string][] = [
+  ['ollama', 'Ollama'], ['codex-acp', 'Codex · ACP'], ['claude-acp', 'Claude Code · ACP'], ['opencode', 'OpenCode · ACP'],
+  ['openrouter', 'OpenRouter · API'], ['openai', 'OpenAI · API'], ['anthropic', 'Anthropic · API'],
+  ['api', 'API compatível com OpenAI'], ['codex', 'ChatGPT · assinatura'], ['claude', 'Claude Code · CLI'],
+];
+interface WritingCatalog { models: { id: string; name: string }[]; selected: string; detail?: string }
+const catalogs = new Map<string, WritingCatalog>();
+const loadingCatalogs = new Set<string>();
+const catalogEpoch = new Map<string, number>();
+
+const loadModels = async (id: string, refresh = false) => {
+  if (loadingCatalogs.has(id) || (!refresh && catalogs.has(id))) return;
+  const epoch = catalogEpoch.get(id) ?? 0;
+  loadingCatalogs.add(id);
+  try {
+    const result = await call<WritingCatalog>('writing_models', { agent: id });
+    if (epoch === (catalogEpoch.get(id) ?? 0)) catalogs.set(id, result);
+  } catch (e) {
+    if (epoch === (catalogEpoch.get(id) ?? 0)) catalogs.set(id, { models: [], selected: '', detail: errText(e) });
+  } finally {
+    loadingCatalogs.delete(id);
+    render('rede');
+  }
+};
+const clearModels = () => {
+  for (const [a] of writers) catalogEpoch.set(a, (catalogEpoch.get(a) ?? 0) + 1);
+  catalogs.clear();
+};
+function writerFields(id: string, label: string, cfg?: ConfigView) {
+  const w = cfg?.writing;
+  const saved = (id === 'ollama' ? w?.ollamaModel ?? 'gemma3:4b' : id === 'api' ? w?.apiModel : w?.models?.[id]) || '';
+  const current = String(editsOf('rede').get('w-model-' + id) ?? saved);
+  const list = catalogs.get(id);
+  const opts = new Map((list?.models ?? []).map(m => [m.id, m.name]));
+  for (const model of [saved, current]) if (model && !opts.has(model)) opts.set(model, model);
+  const key = id === 'api' ? cfg?.hasWritingApiKey : cfg?.writingKeyAgents?.includes(id);
+  return `<div data-writer="${id}" hidden>
+    ${id === 'ollama' ? `<label class="field"><span>Endereço do Ollama</span><input id="w-url" type="url" value="${esc(w?.ollamaUrl ?? 'http://127.0.0.1:11434')}"></label>` : ''}
+    ${id === 'api' ? `<label class="field"><span>URL base da API</span><input id="w-api" type="url" placeholder="https://provedor.com/v1" value="${esc(w?.apiBase)}"></label>` : ''}
+    <label class="field"><span>Modelo · ${esc(label)}</span><select id="w-model-${id}">
+      <option value="" ${!saved ? 'selected' : ''}>${['openai','anthropic','api'].includes(id) ? 'Selecione um modelo' : 'Padrão do provedor' + (list?.selected ? ' · ' + esc(list.selected) : '')}</option>
+      ${[...opts].map(([v,n]) => `<option value="${esc(v)}" ${v === saved ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+    </select></label>
+    <div class="row"><button class="btn ghost sm" data-refresh-models="${id}">${loadingCatalogs.has(id) ? 'Buscando modelos…' : 'Atualizar modelos'}</button>
+    ${id === 'api' ? '<button class="btn ghost sm" id="w-model-manual">Informar ID do modelo</button>' : ''}
+    ${['api','openai','anthropic','openrouter'].includes(id) ? `<button class="btn ghost sm" data-writing-key="${id}">${key ? 'Gerenciar' : 'Adicionar'} chave</button>` : ''}</div>
+    ${list?.detail ? `<p class="hint" role="status">${esc(list.detail)}</p>` : ''}
+    </div>`;
+}
 
 // ---------- Rede ----------
 
@@ -714,25 +765,47 @@ screens.rede = () => {
     </section>
     <section class="card">
       <div class="card-head"><h3>Reescrita de mensagens</h3>${toggle('w-enabled', cfg?.writing?.enabled ?? true, '', '', 'Permitir reescrita neste servidor')}</div>
-      <label class="field"><span>Endereço do Ollama</span><input id="w-url" type="url" value="${esc(cfg?.writing?.ollamaUrl ?? 'http://127.0.0.1:11434')}"></label>
-      <label class="field"><span>Modelo do Ollama</span><input id="w-model" value="${esc(cfg?.writing?.ollamaModel ?? 'gemma3:4b')}"></label>
-      <details class="adv"><summary>API compatível com OpenAI</summary>
-        <label class="field"><span>URL base da API</span><input id="w-api" type="url" placeholder="https://provedor.com/v1" value="${esc(cfg?.writing?.apiBase)}"></label>
-        <label class="field"><span>Modelo da API</span><input id="w-api-model" value="${esc(cfg?.writing?.apiModel)}"></label>
-        <button class="btn ghost sm" id="b-writing-key">${cfg?.hasWritingApiKey ? 'Gerenciar chave da API' : 'Adicionar chave da API'}</button>
-      </details>
+      <label class="field"><span>Provedor padrão</span><select id="w-agent">${writers.map(([id,label]) => `<option value="${id}" ${id === (cfg?.writing?.defaultAgent || 'ollama') ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      ${writers.map(([id,label]) => writerFields(id, label, cfg)).join('')}
+      <details class="adv"><summary>Arquivo de configuração</summary>
+        <p>Você pode editar ou copiar os provedores e modelos por este arquivo. As chaves ficam na configuração privada de cada computador.</p>
+        <code>${esc(o?.configDir)}/writing.json</code><button class="btn ghost sm" id="w-reveal">Mostrar na pasta</button><button class="btn ghost sm" id="w-copy-path">Copiar caminho</button></details>
     </section>
     <div class="savebar" id="net-bar" role="region" aria-label="Salvar alterações da Rede" inert><span id="net-dirty"></span><button class="btn ghost" id="b-discard-net">Descartar</button><button class="btn primary" id="b-save-net">Salvar</button></div>`;
-  $('#b-writing-key').addEventListener('click', () => {
-    const m = modal(`<h3>Chave da API de reescrita</h3><input id="w-secret" type="password" autocomplete="off" aria-label="Chave da API" autofocus>
-      <div class="row end">${cfg?.hasWritingApiKey ? '<button class="btn ghost" data-a="del">Apagar chave</button>' : ''}<button class="btn ghost" data-a="cancel">Cancelar</button><button class="btn primary" data-a="ok">Salvar chave</button></div>`, { label: 'Chave da API de reescrita' });
-    $$('button[data-a]', m.box).forEach((b) => b.addEventListener('click', () => {
+  const showWriter = () => {
+    if (!document.querySelector('#w-agent')) return;
+    const id = $<HTMLSelectElement>('#w-agent').value;
+    $$<HTMLElement>('[data-writer]').forEach(el => { el.hidden = el.dataset.writer !== id; });
+    if (o?.healthy) void loadModels(id);
+  };
+  queueMicrotask(showWriter); // O render restaura os campos que a pessoa ainda não salvou.
+  $('#w-agent').addEventListener('change', showWriter);
+  $('#w-reveal').addEventListener('click', () => void call('reveal_writing_file').catch(e => toast(errText(e), 'err')));
+  $('#w-copy-path').addEventListener('click', () => void copy((o?.configDir || '') + '/writing.json'));
+  $$<HTMLButtonElement>('[data-refresh-models]').forEach(b => b.addEventListener('click', () => void loadModels(b.dataset.refreshModels!, true)));
+  $('#w-model-manual').addEventListener('click', () => {
+    const m = modal('<h3>Modelo da API</h3><label class="field"><span>ID publicado pelo provedor</span><input id="w-manual-id" maxlength="256" autofocus></label><div class="row end"><button class="btn primary">Usar modelo</button></div>');
+    $('button', m.box).onclick = () => {
+      const v = $<HTMLInputElement>('#w-manual-id',m.box).value.trim();
+      if (!v) return;
+      const field = $<HTMLSelectElement>('#w-model-api');
+      if (![...field.options].some(o => o.value === v)) field.add(new Option(v,v));
+      field.value = v; field.dispatchEvent(new Event('change', { bubbles: true })); m.close();
+    };
+  });
+  $$<HTMLButtonElement>('[data-writing-key]').forEach(button => button.addEventListener('click', () => {
+    const agent = button.dataset.writingKey!;
+    if (agent === 'api' && (!cfg?.writing.apiBase || editsOf('rede').has('w-api'))) return toast('Salve a URL da API antes da chave.', 'err');
+    const hasKey = agent === 'api' ? cfg?.hasWritingApiKey : cfg?.writingKeyAgents?.includes(agent);
+    const m = modal(`<h3>Chave de ${esc(writers.find(a => a[0] === agent)?.[1])}</h3><input id="w-secret" type="password" autocomplete="off" aria-label="Chave da API" autofocus>
+      <div class="row end">${hasKey ? '<button class="btn ghost" data-a="del">Apagar chave</button>' : ''}<button class="btn ghost" data-a="cancel">Cancelar</button><button class="btn primary" data-a="ok">Salvar chave</button></div>`, { label: 'Chave da API de reescrita' });
+    $$('button[data-a]', m.box).forEach(b => b.addEventListener('click', () => {
       if (b.dataset.a === 'cancel') return m.close();
       const key = b.dataset.a === 'del' ? '' : $<HTMLInputElement>('#w-secret', m.box).value.trim();
       if (b.dataset.a === 'ok' && !key) return toast('Cole a chave da API', 'err');
-      void run(b as HTMLButtonElement, async () => { await save({ writingApiKey: key }); m.close(); render('rede'); });
+      void run(b as HTMLButtonElement, async () => { await save({ writingApiKey: key, writingKeyAgent: agent }); clearModels(); m.close(); render('rede'); });
     }));
-  });
+  }));
   $('[data-go]')?.addEventListener('click', (e) => { e.preventDefault(); go('tailscale'); });
   $('#b-discard-net').addEventListener('click', () => { editsOf('rede').clear(); render('rede'); toast('Alterações descartadas'); });
   $('#b-cert')?.addEventListener('click', async (e) => {
@@ -751,20 +824,25 @@ screens.rede = () => {
       customUrls: $<HTMLTextAreaElement>('#f-custom').value.split('\n').map((s) => s.trim()).filter(Boolean),
       writing: {
         enabled: $<HTMLInputElement>('#w-enabled').checked,
-        ollamaUrl: $<HTMLInputElement>('#w-url').value.trim(), ollamaModel: $<HTMLInputElement>('#w-model').value.trim(),
-        apiBase: $<HTMLInputElement>('#w-api').value.trim(), apiModel: $<HTMLInputElement>('#w-api-model').value.trim(),
+        ollamaUrl: $<HTMLInputElement>('#w-url').value.trim(), ollamaModel: $<HTMLSelectElement>('#w-model-ollama').value,
+        apiBase: $<HTMLInputElement>('#w-api').value.trim(), apiModel: $<HTMLSelectElement>('#w-model-api').value,
+        defaultAgent: $<HTMLSelectElement>('#w-agent').value,
+        models: Object.fromEntries(writers.filter(([id]) => id !== 'ollama' && id !== 'api').map(([id]) => [id, $<HTMLSelectElement>('#w-model-' + id).value]).filter(([,value]) => value)),
       },
     });
     state.pair = null;
     state.pairError = '';
     editsOf('rede').clear();
+    clearModels();
     await loadNetwork();
     if (!r.warnings.length) toast(r.restarted ? 'Salvo; o Dita reiniciou' : 'Salvo');
   }));
 };
 
-const loadNetwork = async () => {
+const loadNetwork = async (background = false) => {
   state.network = await call<NetworkView>('network');
+  // Recriar um select focado fecha o menu nativo enquanto a pessoa procura o modelo.
+  if (background && document.activeElement instanceof HTMLSelectElement) return;
   if (state.screen === 'rede' || state.screen === 'tailscale') render();
 };
 
@@ -840,7 +918,7 @@ screens.parear = () => {
       </section>
     </div>
     <section class="card">
-      <div class="card-head"><h3>Celulares pareados${state.devicesServer ? ` <span class="tag">em ${esc(state.devicesServer)}</span>` : ''}</h3><button class="btn ghost sm" id="b-dev-refresh">${ico('refresh')}Atualizar</button></div>
+      <div class="card-head"><h3>Aparelhos pareados${state.devicesServer ? ` <span class="tag">em ${esc(state.devicesServer)}</span>` : ''}</h3><button class="btn ghost sm" id="b-dev-refresh">${ico('refresh')}Atualizar</button></div>
       ${state.devicesServer ? `<p class="muted small lead">Estes celulares usam o ${esc(state.devicesServer)}, que atende o celular. Desconectar aqui desconecta lá.</p>` : ''}
       <div id="devices">${devicesHtml()}</div>
     </section>`;
@@ -868,7 +946,7 @@ const devicesHtml = () =>
   : state.devicesError && !state.devices.length ? `<p class="muted empty-line">${esc(state.devicesError)}</p>`
   : state.devices.length
     ? `<ul class="devices">${state.devices.map((d) => `<li><span class="dev-ico">${ico('phone')}</span><div class="grow"><b>${esc(d.name)}</b><small>Pareado em ${fmtDate(d.createdAt)}${d.lastSeenAt ? ` · usado ${timeAgo(d.lastSeenAt)}` : ''}</small></div><button class="btn ghost sm danger-text" data-revoke="${esc(d.id)}" data-name="${esc(d.name)}" aria-label="Desconectar ${esc(d.name)}">Desconectar</button></li>`).join('')}</ul>`
-    : `<p class="muted empty-line">${state.overview?.relay.running || state.devicesServer ? 'Nenhum celular pareado ainda. Leia o QR acima com o Dita do celular.' : 'Ligue o Dita para ver os celulares.'}</p>`;
+    : `<p class="muted empty-line">${state.overview?.relay.running || state.devicesServer ? 'Nenhum aparelho pareado ainda. Leia o QR acima com o Dita do celular.' : 'Ligue o Dita para ver os aparelhos.'}</p>`;
 
 const bindDevices = () =>
   $$('[data-revoke]').forEach((b) => b.addEventListener('click', async () => {
@@ -1538,7 +1616,7 @@ screens.teclado = () => {
           <p class="muted small" id="font-note" aria-live="polite"></p>
           ${toggle('p-num', p.numberRow ?? true, 'Linha de números')}
           ${toggle('p-rewrite', p.rewriteEnabled ?? true, 'Reescrever mensagens')}
-          <label class="field"><span>Agente de reescrita</span>${sel('p-agent', p.rewriteAgent ?? 'ollama', [['ollama', 'Ollama'], ['codex', 'Codex'], ['claude', 'Claude'], ['api', 'API do relay']])}</label>
+          <label class="field"><span>Agente de reescrita</span>${sel('p-agent', p.rewriteAgent ?? 'server', [['server', 'Padrão do servidor'], ...writers])}</label>
           ${toggle('p-correct', p.autoCorrect ?? true, 'Correção automática')}
           ${toggle('p-glide', p.glide ?? true, 'Deslizar para digitar')}
           ${toggle('p-hap', p.haptics ?? true, 'Vibrar ao tocar')}
@@ -2295,30 +2373,63 @@ const clipItem = (title: string, it?: ClipItem, from = '') =>
 
 screens.clip = () => {
   const c = state.clip;
-  const name = state.overview?.config.deviceName ?? 'este computador';
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Área de transferência</h1><p>O que você copia neste computador aparece no celular, no botão Colar do teclado e em Copiados.</p></header>
+    <header class="page-head"><h1>Área de transferência</h1><p>Os aparelhos que usam o mesmo servidor compartilham texto. No celular, os itens aparecem em Copiados.</p></header>
+    <section class="card"><label class="field"><span>Servidor da área de transferência</span><select id="c-hub">
+      <option value="">Usar o servidor do ditado</option>
+      ${(state.overview?.config.clipHubs ?? []).map(url => `<option value="${esc(url)}" ${url === state.overview?.config.clipHub ? 'selected' : ''}>${esc(url)}</option>`).join('')}
+    </select></label><button class="btn ghost sm" id="c-add">Configurar servidor…</button>
+      <label class="field"><span>Vincular este servidor a outro para trocar textos entre as duas redes</span><select id="c-peer">
+        <option value="">Sem vínculo</option>
+        ${(state.overview?.config.clipHubs ?? []).map(url => `<option value="${esc(url)}" ${url === state.overview?.config.clipPeer ? 'selected' : ''}>${esc(url)}</option>`).join('')}
+      </select></label></section>
     <section class="card" data-no-keep>
-      ${toggle('c-on', !!c?.enabled, 'Compartilhar a área de transferência com o celular', 'Só texto (links incluídos).')}
+      ${toggle('c-on', !!c?.enabled, 'Compartilhar a área de transferência', 'Só texto (links incluídos).')}
       ${c ? `<div class="clip-state" role="status">${clipPill(c)}${c.enabled && c.message ? `<span class="muted small">${esc(c.message)}</span>` : ''}</div>` : skel(1)}
       ${c?.enabled ? `<div class="clip-items">
-        ${clipItem('Último enviado ao celular', c.lastSent)}
-        ${clipItem('Último que veio do celular', c.lastReceived, c.lastReceived?.device || 'Celular')}
+        ${clipItem('Último texto enviado', c.lastSent)}
+        ${clipItem('Último texto recebido', c.lastReceived, c.lastReceived?.device || 'Outro aparelho')}
       </div>
       ${c.lastSkipped ? `<p class="small clip-skip">${ico('alert')}${esc(c.lastSkipped)}</p>` : ''}` : ''}
     </section>
     <section class="card">
       <h3>Como funciona</h3>
       <ul class="clip-how">
-        <li>${ico('check')}<span><b>Daqui para o celular é automático:</b> o que você copia aqui vai sozinho.</span></li>
+        <li>${ico('check')}<span><b>Entre computadores é automático:</b> o que você copia aqui vai sozinho.</span></li>
         <li>${ico('phone')}<span><b>Do celular para cá, só quando você pede:</b> toque em <b>Enviar ao computador</b> (no atalho ou num item de Copiados). Chegou, já fica pronto para colar aqui.</span></li>
         <li>${ico('key')}<span>${c && !c.hiddenDetection
           ? '<b>Neste sistema o Dita não reconhece senhas copiadas.</b> Se for copiar senhas, desligue antes.'
           : '<b>Senhas não vão:</b> o que gerenciadores de senha copiam marcado como oculto fica só aqui.'}</span></li>
         <li>${ico('other')}<span>O servidor guarda cada item por <b>10 minutos</b>, só na memória: nada vai para o disco.</span></li>
-        ${c?.server ? `<li>${ico('laptop')}<span>Quem atende o celular é o <b>${esc(c.server)}</b>. Este computador aparece lá em Celulares pareados como “${esc(name)}”: desconectar lá corta o acesso.</span></li>` : ''}
+        ${c?.server ? `<li>${ico('laptop')}<span>A área de transferência usa <b>${esc(c.server)}</b>. Os itens chegam aos aparelhos que escolherem esse endereço.</span></li>` : ''}
       </ul>
     </section>`;
+  const selectHub = async (url: string, token?: string) => {
+    await call('clip_select_hub', { url, token: token ?? null });
+    state.overview = await call<Overview>('overview');
+    await loadClip();
+  };
+  $('#c-hub').addEventListener('change', e => void run(null, () => selectHub((e.target as HTMLSelectElement).value)));
+  $('#c-peer').addEventListener('change', e => void run(null, async () => {
+    await call('save_settings', { input: { clipPeer: (e.target as HTMLSelectElement).value } });
+    state.overview = await call<Overview>('overview');
+    await loadClip();
+  }));
+  $('#c-add').addEventListener('click', () => {
+    const m = modal(`<h3>Servidor da área de transferência</h3>
+      <form><label class="field"><span>Endereço HTTPS</span><input id="hub-url" type="url" required placeholder="https://…"></label>
+      <label class="field"><span>Chave deste servidor</span><input id="hub-key" type="password" required autocomplete="off"></label>
+      <div class="row end"><button type="button" class="btn ghost">Cancelar</button><button class="btn primary">Salvar</button></div></form>`,
+      { label: 'Servidor da área de transferência' });
+    m.box.querySelector('button')!.onclick = m.close;
+    m.box.querySelector('form')!.onsubmit = e => {
+      e.preventDefault();
+      void run(null, async () => {
+        await selectHub($<HTMLInputElement>('#hub-url').value, $<HTMLInputElement>('#hub-key').value);
+        m.close();
+      });
+    };
+  });
   $('#c-on').addEventListener('change', (e) => {
     const input = e.target as HTMLInputElement;
     const v = input.checked;
@@ -2386,7 +2497,7 @@ const boot = async () => {
   void loadClip();
   await listen<string>('relay-log', (e) => appendLog(e.payload));
   await listen<ClipStatus>('clip-state', (e) => { state.clip = e.payload; render('clip'); });
-  await listen<string>('clip-received', (e) => toast(e.payload ? `Copiado do celular (${e.payload})` : 'Copiado do celular'));
+  await listen<string>('clip-received', (e) => toast(e.payload ? `Copiado de outro aparelho (${e.payload})` : 'Copiado de outro aparelho'));
   await listen<PendingRequest[]>('pair-requests', (e) => showRequests(e.payload));
   await listen<boolean>('relay-state', async () => {
     await refreshOverview();
@@ -2406,7 +2517,7 @@ const boot = async () => {
   setInterval(pollRequests, 1500);
   setInterval(loadProfile, 4000);
   setInterval(() => { if (state.screen === 'inicio' || state.screen === 'parear') void loadDevices(); }, 30000);
-  setInterval(() => { if (state.screen === 'rede' || state.screen === 'tailscale') void loadNetwork(); }, 10000);
+  setInterval(() => { if (state.screen === 'rede' || state.screen === 'tailscale') void loadNetwork(true); }, 10000);
   setInterval(() => { if (state.screen === 'aparelhos' && !fleetState.loading && !document.querySelector('dialog[open]')) void loadFleet(); }, 30000);
 };
 

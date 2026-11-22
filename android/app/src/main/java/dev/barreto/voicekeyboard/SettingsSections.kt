@@ -1,5 +1,6 @@
 package dev.barreto.voicekeyboard
 
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -116,8 +117,19 @@ internal fun KeyboardPane(s: AppSettings, onChange: (AppSettings) -> Unit, resum
             SwitchRow(Icons.Outlined.Edit, "Reescrever mensagens", "Escolha um tom e revise o texto antes de aplicar.", s.rewriteEnabled) { onChange(s.copy(rewriteEnabled = it)) }
             if (s.rewriteEnabled) {
                 RowDivider()
-                LabeledRow(Icons.Outlined.Psychology, "Agente padrão", "Ollama usa o modelo configurado no relay.") {
-                    Segmented(WritingAgent.entries.map { it to it.label }, s.rewriteAgent) { onChange(s.copy(rewriteAgent = it)) }
+                LabeledRow(Icons.Outlined.Psychology, "Agente padrão", "O servidor guarda o modelo de cada provedor.") {
+                    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { open = true }) { Text(s.rewriteAgent.label) }
+                        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            WritingAgent.entries.forEach { agent ->
+                                androidx.compose.material3.DropdownMenuItem(text = { Text(agent.label) }, onClick = {
+                                    open = false
+                                    onChange(s.copy(rewriteAgent = agent))
+                                })
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -290,7 +302,7 @@ internal fun ServerPane(
                     Button(onClick = onScan, enabled = pairing == null) {
                         Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (s.pairedName.isNotBlank()) "Parear de novo" else "Ler QR")
+                        Text(if (s.isConfigured) "Adicionar computador" else "Ler QR")
                     }
                     if (server is Server.Offline && s.isConfigured) {
                         FilledTonalButton(onClick = onRetry) { Text("Tentar de novo") }
@@ -300,8 +312,19 @@ internal fun ServerPane(
                 }
             }
         }
+        if (s.availableComputers.isNotEmpty()) {
+            Group("Servidor de ditado e reescrita", top = Gap.section) {
+                s.availableComputers.forEach { pc ->
+                    ServerChoice(pc.label, pc.url == s.computer.url) { onChange(s.useComputer(pc)) }
+                }
+            }
+        }
         // Por aparelho (fora do perfil): cada celular decide se recebe o que o computador copia.
-        Group("Área de transferência", top = Gap.section) {
+        Group("Servidor da área de transferência", top = Gap.section) {
+            ServerChoice("Usar o mesmo do ditado", s.clipServer.isEmpty()) { onChange(s.copy(clipServer = "")) }
+            s.availableComputers.forEach { pc ->
+                ServerChoice(pc.label, pc.url == s.clipServer) { onChange(s.copy(clipServer = pc.url)) }
+            }
             SwitchRow(
                 Icons.Outlined.ContentPaste, "Receber o que você copia no computador",
                 "Aparece em Colar e em Copiados. O celular só envia quando você toca em Enviar. O servidor guarda por 10 minutos, só na memória.",
@@ -311,6 +334,15 @@ internal fun ServerPane(
         Group("Avançado", top = Gap.section) {
             NavRow(Icons.Outlined.Edit, "Endereço e token", "Ajustar à mão e testar a conexão", onManual)
         }
+    }
+}
+
+@Composable
+private fun ServerChoice(label: String, selected: Boolean, choose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = choose).padding(horizontal = Gap.gutter, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        androidx.compose.material3.RadioButton(selected = selected, onClick = null)
+        Text(label)
     }
 }
 

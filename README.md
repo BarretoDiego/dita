@@ -12,7 +12,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 - `desktop/`: Dita Desktop (Tauri), roda o relay no seu computador e pareia o celular por QR.
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/dita-0.10.1.apk` é o instalador que permite parear pelo QR do Dita Desktop. O instalador pessoal `dist/dita-0.10.1-pessoal.apk` já inclui a URL e o token do relay do dono.
+- `dist/dita-0.11.0.apk` é o instalador que permite parear pelo QR do Dita Desktop. O instalador pessoal `dist/dita-0.11.0-pessoal.apk` já inclui a URL e o token do relay do dono.
 - `docs/brand/`: ícone (SVG e PNG 512) e imagem de divulgação.
 
 ## Providers: o que cada um usa
@@ -84,15 +84,13 @@ Variáveis em `env`: `VOICE_RELAY_TOKEN`, `VOICE_RELAY_PORT`, `VOICE_CODEX_HOME`
 - `GET /v1/pair` → `{ name, version, providers }` (Bearer; confirma o pareamento). `POST /v1/pair/claim`, `GET /v1/pair/claim/<id>` (segredo no header `X-Pair-Secret`; `?secret=` continua aceito para apps antigos) e `POST /v1/pair/claim/<id>/ack` são o pareamento por QR, sem Bearer e com limite por IP (atrás do `tailscale serve`, vale o último salto do `X-Forwarded-For`) (ver "App de desktop e pareamento"). Tokens aceitos: o mestre (`VOICE_RELAY_TOKEN`) e os de cada aparelho pareado.
 - `GET /v1/profile`, `PUT /v1/profile` (`{baseVersion, updatedAt, profile}`; 409 com o atual se a versão mudou; até 256 KB) e `GET /v1/profile/events` (SSE): tema e preferências do teclado, sincronizados entre celular e desktop.
 - `POST /v1/transcribe?provider=chatgpt|claude|gemini|local&language=pt-BR&postprocess=0|1`: corpo é o áudio (WAV 16 kHz mono de preferência; outros formatos passam por ffmpeg); header opcional `X-Voice-Dictionary` (base64 do dicionário em UTF-8). Resposta: `{ text, raw, provider, language, postprocessed, audioMs, elapsedMs }`. Com `provider=local` o relay ignora `postprocess=1` (o texto do motor local nunca vai para a correção na nuvem).
-- `POST /v1/rewrite` recebe JSON com `text` (até 4.000 caracteres), `agent` (`ollama`, `codex`, `claude` ou `api`) e `tone` (`professional`, `casual`, `direct` ou `kind`). Exige o token do relay e devolve `{ text }`. Codex usa o login ChatGPT e Claude usa o Claude Code em modo texto, com ferramentas desligadas.
+- `GET /v1/rewrite/models?agent=ollama` lista modelos do provedor. `POST /v1/rewrite` recebe `text`, `agent`, `tone` e, opcionalmente, `model`. Ambas as rotas usam o token do relay. [Contrato e provedores de reescrita](docs/reescrita.md)
 - `POST /v1/sticker?start=0&duration=5`: corpo é uma imagem (png, jpeg, webp, gif) ou vídeo curto (mp4, webm, mov), até 25 MB; o formato vem dos bytes (o `Content-Type` só ajuda). Devolve figurinha do WhatsApp em `image/webp`: 512x512 com fundo transparente, estática < 100 KB, ou animada (GIF com vários quadros ou vídeo) < 500 KB, até 10 s e 15 fps, em loop. `start`/`duration` (segundos, `duration` ≤ 10) escolhem o trecho. Se não couber, o relay baixa qualidade, fps e duração; se mesmo assim passar, responde 422. Headers `X-Sticker-Animated: 1|0` e `X-Sticker-Bytes`. A mídia passa por uma pasta temporária apagada ao responder.
 - `GET /v1/search?source=youtube|ytmusic|spotify&q=<texto>&limit=<1..10, padrão 8>` (Bearer): busca do atalho **Buscar** do teclado. Resposta: `{ results: [{ title, subtitle, url, thumb?, durationS? }] }`. YouTube e YouTube Music passam pelo `yt-dlp` (sem shell, no máximo 3 ao mesmo tempo, 15 s cada); o Spotify usa a Web API com Client Credentials e só funciona com as chaves configuradas. Erros: 400 `invalid_search` (texto vazio, com mais de 200 caracteres ou fonte desconhecida), 404 `spotify_off` (Spotify sem chaves), 502 `search_failed` (falha ou tempo esgotado). Privacidade: o texto da busca vai para o YouTube ou para o Spotify; o relay não grava nada em disco, só guarda os resultados em memória por 10 minutos (até 200 buscas), e o log registra apenas a fonte e o tempo, nunca o texto.
 
 ### Servidor de reescrita
 
-Em **Configurações → Teclado → Reescrita**, ative o atalho e escolha o agente inicial. Ollama é o padrão. A escolha de API envia a mensagem ao provedor configurado. Uma falha devolve um erro ao teclado e mantém o rascunho.
-
-No Dita Desktop, abra **Rede → Reescrita de mensagens** para configurar o servidor Ollama e o modelo. Em **API compatível com OpenAI**, informe a URL base do provedor, o modelo e, se necessário, a chave. Essas opções se aplicam aos celulares que usam aquele computador como relay.
+No Desktop, abra **Rede → Reescrita de mensagens** e escolha o provedor e um modelo do catálogo. No Android, ative **Configurações → Teclado → Reescrita**. No teclado, você pode mudar o modelo e o tom antes de aplicar a sugestão. As preferências do servidor ficam em `writing.json`. [Configuração, ACP, APIs e arquivo de exemplo](docs/reescrita.md)
 
 No homelab, ajuste as variáveis em `~/.config/voice-relay/env` e execute `systemctl --user restart voice-relay`. Use os seguintes valores conforme a instalação.
 
@@ -137,6 +135,18 @@ Ainda não liguei ao SDK de plugins do T3, porque a assinatura exata de `host.ht
 Revogar um aparelho só responde 200 depois de gravar o `devices.json` (gravação atômica); se o disco falhar, responde 500 e o aparelho continua valendo.
 
 Cada aparelho tem token próprio (o relay guarda só o hash) e pode ser revogado na tela Parear. O token mestre continua valendo (o homelab segue igual). O contrato completo, com códigos de erro e o vetor de teste do código, está em `desktop/README.md`.
+
+### Uma área de transferência para a rede
+
+No Android, abra **Configurações → Computador**. Escolha o Mac ou o homelab em **Servidor de ditado e reescrita**. Em **Servidor da área de transferência**, escolha um deles ou **Usar o mesmo do ditado**. O pareamento por QR e a opção **Endereço e token** guardam cada computador com suas próprias credenciais. O APK pessoal deste S24+ inclui também o homelab. A instalação distribuível começa pelo pareamento.
+
+No Dita Desktop, abra **Área de transferência → Servidor da área de transferência**. Escolha o mesmo servidor nos aparelhos que devem trocar texto. O homelab ligado continuamente permite que os demais troquem itens mesmo quando o Mac está desligado. Na opção **Vincular este servidor a outro**, um vínculo em um dos computadores distribui texto nos dois sentidos. O homelab está vinculado ao Mac, de modo que clientes desses dois servidores participam da mesma rede. Durante uma interrupção, cada servidor continua localmente. Na reconexão prevalece a cópia mais recente ainda válida. Cada item fica na memória dele por até 10 minutos, com limite de 20 itens.
+
+Mac e Linux enviam e recebem o texto da área de transferência gráfica automaticamente enquanto o Dita Desktop está em execução. No Android, o texto recebido aparece em **Copiados** quando o teclado abre. Para enviar, toque em **Enviar ao computador**. No Linux, gerenciadores de senhas podem copiar conteúdo sem um sinal que o Dita consiga reconhecer. O interruptor da tela **Área de transferência** pausa o compartilhamento.
+
+O instalador Ubuntu/Debian x86-64 fica em `dist/dita-desktop-0.3.0-amd64.deb`. Instale com `sudo apt install ./dist/dita-desktop-0.3.0-amd64.deb`. O pacote inclui o cliente de terminal `dita-clip`. Em um Raspberry Pi sem sessão gráfica, copie o script `desktop/linux/dita-clip` para `~/.local/bin`, execute `dita-clip configure https://servidor:porta` e informe a chave quando solicitado. Para enviar, use `printf %s 'texto' | dita-clip copy`. Para receber, use `dita-clip paste`. O cliente guarda apenas endereço, identificação e chave em `~/.config/dita-clip/config.json` com permissão 0600.
+
+No homelab, o serviço `voice-relay.service` atende antes do login gráfico e continua ativo depois de fechar a janela. O Desktop abre junto com a sessão GNOME. Reinicie o serviço com `systemctl --user restart voice-relay`. A configuração local da janela e do serviço fica em `~/.config/dev.barreto.dita.desktop/config.json`, que contém chaves privadas. O serviço preserva os arquivos de aparelhos e perfil definidos em `~/.config/voice-relay/env`.
 
 ## App Android (Dita)
 
@@ -219,7 +229,7 @@ Dados embutidos em `app/src/main/assets/`:
 - `emoji.tsv`: Unicode 16 (`emoji-test.txt`) + nomes e palavras-chave em português do CLDR 46.
 
 ### Instalar no S24
-Com o S24 conectado e a depuração USB autorizada, execute `adb install -r dist/dita-0.10.1.apk` a partir da raiz do projeto. A assinatura e o identificador `dev.barreto.voicekeyboard` permitem atualizar a instalação e preservar as preferências. Para instalar a edição pessoal no seu próprio aparelho, use `dist/dita-0.10.1-pessoal.apk`. Esse arquivo contém a credencial do seu relay.
+Com o S24 conectado e a depuração USB autorizada, execute `adb install -r dist/dita-0.11.0.apk` a partir da raiz do projeto. A assinatura e o identificador `dev.barreto.voicekeyboard` permitem atualizar a instalação e preservar as preferências. Para instalar a edição pessoal no seu próprio aparelho, use `dist/dita-0.11.0-pessoal.apk`. Esse arquivo contém a credencial do seu relay.
 
 ### Zero configuração
 O build pessoal (`-Pdita.personal=true`) embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:

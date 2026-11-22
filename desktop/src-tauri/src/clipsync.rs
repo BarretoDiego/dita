@@ -69,9 +69,9 @@ pub fn snippet(text: &str) -> String {
 }
 
 /// Corpo do POST /v1/clip.
-pub fn post_body(text: &str, device: &str) -> String {
+pub fn post_body(text: &str, device: &str, origin: &str) -> String {
     let device: String = device.trim().chars().take(40).collect();
-    serde_json::json!({ "text": text, "from": "computer", "device": device }).to_string()
+    serde_json::json!({ "text": text, "from": "computer", "device": device, "origin": origin }).to_string()
 }
 
 // ---------- decisão de envio (lógica pura) ----------
@@ -148,6 +148,7 @@ impl Guard {
     pub fn wrote_from_phone(&mut self, text: &str) {
         let h = hash(text);
         self.seen = Some(h);
+        self.sent = None;
         self.from_phone = Some(h);
     }
 }
@@ -161,6 +162,8 @@ pub struct Clip {
     pub from: String,
     #[serde(default)]
     pub device: String,
+    #[serde(default)]
+    pub origin: String,
     pub at: u64,
 }
 
@@ -215,10 +218,15 @@ impl Sse {
 /// O que já foi visto do relay (pelo `at`, estritamente crescente lá).
 #[derive(Default, Debug)]
 pub struct Inbox {
+    own: String,
     last_at: Option<u64>,
 }
 
 impl Inbox {
+    fn from_peer(&self, c: &Clip) -> bool {
+        if c.origin.is_empty() { c.from == "phone" } else { c.origin != self.own }
+    }
+
     pub fn since(&self) -> u64 {
         self.last_at.unwrap_or(0)
     }
@@ -232,7 +240,7 @@ impl Inbox {
             return None;
         }
         let since = self.since();
-        let newest = clips.iter().filter(|c| c.at > since && c.from == "phone").max_by_key(|c| c.at).cloned();
+        let newest = clips.iter().filter(|c| c.at > since && self.from_peer(c)).max_by_key(|c| c.at).cloned();
         if let Some(m) = max {
             self.last_at = Some(since.max(m));
         }
@@ -245,7 +253,7 @@ impl Inbox {
             return false;
         }
         self.last_at = Some(c.at);
-        c.from == "phone"
+        self.from_peer(c)
     }
 }
 
@@ -316,6 +324,7 @@ pub trait Host: Send + Sync + 'static {
     /// O relay recusou o token (401).
     fn token_rejected(&self, ep: &Endpoint);
     fn device_name(&self) -> String;
+    fn origin(&self) -> String;
     fn changed(&self, status: &Status);
     /// Chegou texto do celular e já está na área de transferência daqui.
     fn received(&self, device: &str);
@@ -579,7 +588,7 @@ fn board_loop(sh: &Shared, host: &dyn Host, rx: mpsc::Receiver<Clip>, board: &mu
                     sh.update(host, |st| st.last_skipped = Some(msg.into()));
                 }
             }
-            Decision::Send => match post_clip(&a, &ep, &post_body(&text, &host.device_name())) {
+            Decision::Send => match post_clip(&a, &ep, &post_body(&text, &host.device_name(), &host.origin())) {
                 Ok(()) => {
                     guard.sent(&text);
                     let item = Item { snippet: snippet(&text), at: now_ms(), device: String::new() };
@@ -631,7 +640,7 @@ fn net_loop(sh: &Shared, host: &dyn Host, tx: mpsc::Sender<Clip>) {
             break;
         }
         if key.as_deref() != Some(ep.key.as_str()) {
-            inbox = Inbox::default();
+            inbox = Inbox { own: host.origin(), ..Inbox::default() };
             key = Some(ep.key.clone());
         }
         sh.update(host, |st| st.server = ep.server.clone());
@@ -703,6 +712,10 @@ fn listen(sh: &Shared, a: &ureq::Agent, ep: &Endpoint, inbox: &mut Inbox, tx: &m
     let code = r.status().as_u16();
     if code != 200 {
         return Err(NetErr::Status(code));
+    }
+    let backlog = get_since(&agent(false), ep, inbox.since())?;
+    if let Some(c) = inbox.connected(&backlog) {
+        let _ = tx.send(c);
     }
     let reader = std::io::BufReader::new(r.into_body().into_reader());
     let mut sse = Sse::default();
@@ -995,7 +1008,7 @@ mod tests {
     }
 
     fn clip(at: u64, from: &str, text: &str) -> Clip {
-        Clip { id: format!("{at}"), text: text.into(), from: from.into(), device: "Pixel".into(), at }
+        Clip { id: format!("{at}"), text: text.into(), from: from.into(), device: "Pixel".into(), origin: String::new(), at }
     }
 
     #[test]
@@ -1020,6 +1033,21 @@ mod tests {
     }
 
     #[test]
+    fn sincroniza_entre_computadores_e_ignora_o_proprio_envio() {
+        let mut inbox = Inbox { own: "mac".into(), ..Inbox::default() };
+        inbox.connected(&[]);
+        let mut item = clip(1, "computer", "texto");
+        item.origin = "linux".into();
+        assert!(inbox.accept(&item));
+        item.at += 1;
+        item.origin = "mac".into();
+        assert!(!inbox.accept(&item));
+        item.at += 1;
+        item.origin = "linux".into();
+        assert_eq!(inbox.connected(&[item.clone()]), Some(item));
+    }
+
+    #[test]
     fn lista_do_relay() {
         let l = parse_list(r#"{"clips":[{"id":"ab","text":"oi","from":"phone","device":"Pixel","at":3},{"id":"cd","text":"x","from":"computer","at":2}]}"#).unwrap();
         assert_eq!(l.len(), 2);
@@ -1029,7 +1057,7 @@ mod tests {
 
     #[test]
     fn corpo_e_trecho() {
-        let b: serde_json::Value = serde_json::from_str(&post_body("linha 1\n\"aspas\"", "  MacBook do Diego com um nome bem comprido demais  ")).unwrap();
+        let b: serde_json::Value = serde_json::from_str(&post_body("linha 1\n\"aspas\"", "  MacBook do Diego com um nome bem comprido demais  ", "a")).unwrap();
         assert_eq!(b["text"], "linha 1\n\"aspas\"");
         assert_eq!(b["from"], "computer");
         assert_eq!(b["device"].as_str().unwrap().chars().count(), 40);
@@ -1064,6 +1092,7 @@ mod tests {
             Err("sem servidor no teste".into())
         }
         fn token_rejected(&self, _: &Endpoint) {}
+        fn origin(&self) -> String { "a".repeat(32) }
         fn device_name(&self) -> String {
             "Mac".into()
         }
@@ -1166,7 +1195,7 @@ mod tests {
         let (sh2, ep2) = (sh.clone(), ep.clone());
         let t = std::thread::spawn(move || listen(&sh2, &agent(true), &ep2, &mut inbox, &tx));
         std::thread::sleep(Duration::from_millis(300));
-        post_clip(&a, &ep, &post_body("do computador", "Mac")).unwrap();
+        post_clip(&a, &ep, &post_body("do computador", "Mac", "")).unwrap();
         let phone = serde_json::json!({"text": "do celular ✓", "from": "phone", "device": "Pixel"}).to_string();
         post_clip(&a, &ep, &phone).unwrap();
         let got = rx.recv_timeout(Duration::from_secs(5)).expect("chegou pelo SSE");
@@ -1174,11 +1203,11 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "o do computador não volta");
         let list = get_since(&a, &ep, 0).unwrap();
         assert_eq!(list.iter().map(|c| c.from.as_str()).collect::<Vec<_>>(), vec!["phone", "computer"]);
-        assert!(matches!(post_clip(&a, &ep, &post_body(&"a".repeat(MAX_CHARS + 1), "Mac")), Err(NetErr::Status(413))));
+        assert!(matches!(post_clip(&a, &ep, &post_body(&"a".repeat(MAX_CHARS + 1), "Mac", "")), Err(NetErr::Status(413))));
         let bad = Endpoint { token: "0".repeat(64), ..ep.clone() };
         assert!(matches!(get_since(&a, &bad, 0), Err(NetErr::Status(401))));
         sh.stop.store(true, Ordering::SeqCst);
-        post_clip(&a, &ep, &post_body("acorda", "Mac")).unwrap();
+        post_clip(&a, &ep, &post_body("acorda", "Mac", "")).unwrap();
         t.join().unwrap().unwrap();
     }
 

@@ -160,8 +160,19 @@ detect_layout() {
   fi
 }
 
+# O serviço Linux integrado ao Desktop lê porta e chave do mesmo arquivo da janela.
+desktop_setting() {
+  [ "$LAYOUT" = voice-relay ] || return 1
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/dev.barreto.dita.desktop/config.json"
+  [ -f "$f" ] && [ -n "$NODE" ] || return 1
+  "$NODE" -e 'try { const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    if (cfg.linuxUserService !== true || !cfg[process.argv[2]]) process.exit(1);
+    process.stdout.write(String(cfg[process.argv[2]])); } catch { process.exit(1); }' "$f" "$1" </dev/null
+}
+
 relay_port() {
   local p
+  if desktop_setting relayPort; then return; fi
   p="$(env_get VOICE_RELAY_PORT "$ENVF")"
   printf '%s' "${p:-3140}"
 }
@@ -403,7 +414,7 @@ admin_api() {
   detect_layout
   [ "$LAYOUT" != none ] || fail not_installed "o Dita não está instalado aqui"
   require_node
-  DITA_PORT="$(relay_port)" DITA_TOKEN="$(env_get VOICE_RELAY_TOKEN "$ENVF")" "$NODE" --input-type=module -e '
+  DITA_PORT="$(relay_port)" DITA_TOKEN="$(desktop_setting token || env_get VOICE_RELAY_TOKEN "$ENVF")" "$NODE" --input-type=module -e '
 const [, cmd, a1, a2] = process.argv;
 const h = { authorization: "Bearer " + process.env.DITA_TOKEN };
 const root = "http://127.0.0.1:" + process.env.DITA_PORT;

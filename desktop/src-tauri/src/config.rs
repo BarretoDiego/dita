@@ -28,7 +28,10 @@ pub struct Config {
     pub custom_urls: Vec<String>,
     /// Chave gratuita do Google AI Studio (opcional). Segredo.
     pub gemini_api_key: String,
+    #[serde(skip_serializing)] // Migrado de config.json para o arquivo portátil.
     pub writing: WritingServer,
+    pub writing_keys: BTreeMap<String, String>,
+    pub writing_api_key_base: String,
     pub writing_api_key: String,
     /// Modelo local (Qwen3-ASR .gguf), opcional.
     pub local_model_path: String,
@@ -38,6 +41,8 @@ pub struct Config {
     pub relay_dir: String,
     /// Sobe o relay quando o app abre.
     pub auto_start_relay: bool,
+    /// Serviço de usuário voice-relay.service provisionado no Linux.
+    pub linux_user_service: bool,
     /// Aparelhos da tailnet (tela Aparelhos).
     pub fleet: FleetConfig,
     /// Área de transferência compartilhada com o celular: o que você copia aqui vai para o celular.
@@ -46,12 +51,18 @@ pub struct Config {
     /// Token deste computador no Dita de outro nó (para a área de transferência), pelo nome DNS do nó.
     /// Segredo: nunca vai para log nem para a tela. Só vale para aquele nó.
     pub clip_tokens: BTreeMap<String, String>,
+    pub clip_origin: String,
+    pub clip_hub: String,
+    pub clip_peer: String,
+    pub clip_hubs: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WritingServer {
     pub enabled: bool,
+    pub default_agent: String,
+    pub models: BTreeMap<String, String>,
     pub ollama_url: String,
     pub ollama_model: String,
     pub api_base: String,
@@ -60,8 +71,17 @@ pub struct WritingServer {
 
 impl Default for WritingServer {
     fn default() -> Self {
-        Self { enabled: true, ollama_url: "http://127.0.0.1:11434".into(), ollama_model: "gemma3:4b".into(),
+        Self { enabled: true, default_agent: "ollama".into(), models: BTreeMap::new(), ollama_url: "http://127.0.0.1:11434".into(), ollama_model: "gemma3:4b".into(),
             api_base: String::new(), api_model: String::new() }
+    }
+}
+
+impl WritingServer {
+    pub fn read(dir: &Path) -> std::io::Result<Self> {
+        serde_json::from_slice(&fs::read(dir.join("writing.json"))?).map_err(std::io::Error::other)
+    }
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        write_private(&dir.join("writing.json"), &serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -103,14 +123,21 @@ impl Default for Config {
             custom_urls: Vec::new(),
             gemini_api_key: String::new(),
             writing: WritingServer::default(),
+            writing_keys: BTreeMap::new(),
+            writing_api_key_base: String::new(),
             writing_api_key: String::new(),
             local_model_path: String::new(),
             node_path: String::new(),
             relay_dir: String::new(),
             auto_start_relay: true,
+            linux_user_service: false,
             fleet: FleetConfig::default(),
             clip_sync: true,
             clip_tokens: BTreeMap::new(),
+            clip_origin: String::new(),
+            clip_hub: String::new(),
+            clip_peer: String::new(),
+            clip_hubs: BTreeMap::new(),
         }
     }
 }
@@ -119,6 +146,10 @@ impl Config {
     /// Corrige valores inválidos e preenche o que falta (token novo, nome do computador).
     pub fn normalize(&mut self, default_name: &str) -> bool {
         let mut changed = false;
+        if self.clip_origin.len() != 32 || !self.clip_origin.bytes().all(|b| b.is_ascii_hexdigit()) {
+            self.clip_origin = secrets::generate_token()[..32].to_string();
+            changed = true;
+        }
         if !secrets::is_valid_token(&self.token) {
             self.token = secrets::generate_token();
             changed = true;
@@ -162,7 +193,15 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
             Err(e) => return Err(e),
         };
-        if cfg.normalize(default_name) || !path.exists() {
+        let portable = dir.join("writing.json");
+        let bind_old_key = !cfg.writing_api_key.is_empty() && cfg.writing_api_key_base.is_empty() && !cfg.writing.api_base.is_empty();
+        if bind_old_key { cfg.writing_api_key_base = cfg.writing.api_base.clone(); }
+        if !portable.exists() {
+            cfg.writing.save(dir)?;
+        } else if let Ok(writing) = WritingServer::read(dir) {
+            cfg.writing = writing;
+        }
+        if cfg.normalize(default_name) || bind_old_key || !path.exists() {
             cfg.save(dir)?;
         } else {
             set_private_file(&path)?;

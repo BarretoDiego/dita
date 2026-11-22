@@ -368,15 +368,8 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean, scanResult: Pa
             when {
                 result?.status == "approved" && result.token != null -> {
                     RelayClient.forgetRoutes()
-                    ProfileSync.reset(ctx)
-                    ClipShare.reset(ctx)
-                    s = s.copy(
-                        relayUrl = url,
-                        relayFallbacks = info.urls.filter { it != url }.joinToString("\n"),
-                        token = result.token,
-                        pinFp = info.fingerprint.orEmpty(),
-                        pairedName = result.name ?: info.name,
-                    )
+                    s = s.useComputer(SavedComputer(url.trimEnd('/'), result.token!!, result.name ?: info.name,
+                        info.urls.filter { it != url }.joinToString("\n"), info.fingerprint.orEmpty()))
                     checkTick++
                     sheet = null
                     // Token guardado: avisa o relay para não reentregar (relay antigo ignora).
@@ -410,15 +403,17 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean, scanResult: Pa
     LaunchedEffect(s.appearance) { (ctx as? android.app.Activity)?.let { IconSwitcher.applySplash(it, s.appearance) } }
 
     // Sincroniza com o Dita Desktop: traz ao abrir, envia ~1 s depois de cada mudança.
-    var synced by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        ProfileSync.pull(ctx, s)?.let { s = it }
+    var synced by remember(s.computer) { mutableStateOf(false) }
+    LaunchedEffect(s.computer) {
+        val source = s.computer
+        ProfileSync.pull(ctx, s)?.let { if (s.computer == source) s = it }
         synced = true
     }
     LaunchedEffect(s, synced) {
         if (!synced) return@LaunchedEffect
         kotlinx.coroutines.delay(1200)
-        ProfileSync.push(ctx, s)?.let { if (it != s) s = it }
+        val before = s
+        ProfileSync.push(ctx, before)?.let { if (s == before && it != before) s = it }
     }
     // Fonte do catálogo escolhida em outro aparelho: o app baixa (o teclado nunca baixa; usa a do sistema até chegar).
     LaunchedEffect(s.keyFont) { KeyFonts.ensureDownloaded(ctx, s.keyFont) }
@@ -482,7 +477,13 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean, scanResult: Pa
                     Pane.DICTATION -> DictationPane(s, { s = it }, server, onLanguage = { sheet = "language" }, onDictionary = { sheet = "dictionary" }, onBack = back)
                     Pane.PASSWORDS -> PasswordsPane(s, { s = it }, back)
                     Pane.SERVER -> ServerPane(
-                        s, server, pairing, onChange = { s = it },
+                        s, server, pairing, onChange = { next ->
+                            if (s.computer != next.computer) {
+                                RelayClient.forgetRoutes()
+                                checkTick++
+                            }
+                            s = next
+                        },
                         onScan = ::scanQr, onPaste = { pasting = true }, onManual = { sheet = "server" },
                         onRetry = { checkTick++ }, onBack = back,
                     )
@@ -529,9 +530,7 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean, scanResult: Pa
             if (url.trimEnd('/') != s.relayUrl.trimEnd('/') || token != s.token) {
                 // Servidor manual: os reservas, o pino e o nome eram do pareamento anterior.
                 RelayClient.forgetRoutes()
-                ProfileSync.reset(ctx)
-                ClipShare.reset(ctx)
-                s = s.copy(relayUrl = url, token = token, relayFallbacks = "", pinFp = "", pairedName = "")
+                s = s.useComputer(SavedComputer(url.trimEnd('/'), token))
             }
             sheet = null
             scope.launch { checkTick++ }

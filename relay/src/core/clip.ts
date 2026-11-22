@@ -25,6 +25,8 @@ export interface Clip {
   from: ClipFrom;
   /** Nome curto do aparelho que mandou (ex.: "MacBook"), para mostrar de onde veio. */
   device: string;
+  origin?: string;
+  createdAt: number;
   /** Epoch ms em que o relay recebeu. */
   at: number;
 }
@@ -41,10 +43,30 @@ export class ClipBox {
 
   #sweep(): void {
     const min = this.#now() - CLIP_TTL_MS;
-    this.#items = this.#items.filter((c) => c.at > min);
+    this.#items = this.#items.filter((c) => c.createdAt > min);
+  }
+
+  /** Um item replicado mantém sua identidade e validade nos dois servidores. Em uma reconexão,
+   * o desempate total impede que um rascunho antigo substitua a cópia mais recente. */
+  importPeer(body: unknown): void {
+    const b = (body ?? {}) as Partial<Clip>;
+    const now = this.#now();
+    if (typeof b.id !== 'string' || !/^[0-9a-f]{16}$/.test(b.id) || !Number.isSafeInteger(b.createdAt)
+      || b.createdAt! > now + 60_000) throw new RelayError('invalid_clip', 'Evento de rede inválido', 400);
+    if (b.createdAt! <= now - CLIP_TTL_MS) return;
+    this.#sweep();
+    const head = this.#items[0];
+    if (head && compareClip({ id: b.id, createdAt: b.createdAt! }, head) <= 0) return;
+    this.#put(body, b.id, b.createdAt!);
   }
 
   put(body: unknown): Clip {
+    this.#sweep();
+    const created = Math.max(this.#now(), (this.#items[0]?.createdAt ?? 0) + 1);
+    return this.#put(body, randomBytes(8).toString('hex'), created);
+  }
+
+  #put(body: unknown, id: string, createdAt: number): Clip {
     const b = (body ?? {}) as Record<string, unknown>;
     const text = typeof b.text === 'string' ? b.text : '';
     if (!text.trim()) throw new RelayError('invalid_clip', 'Texto vazio', 400);
@@ -57,7 +79,8 @@ export class ClipBox {
     // `at` estritamente crescente: o `since` dos clientes nunca perde um item do mesmo milissegundo.
     const at = Math.max(this.#now(), this.#last + 1);
     this.#last = at;
-    const clip: Clip = { id: randomBytes(8).toString('hex'), text, from, device, at };
+    const origin = typeof b.origin === 'string' && /^[a-f0-9]{32}$/.test(b.origin) ? b.origin : undefined;
+    const clip: Clip = { ...(origin && { origin }), id, createdAt, text, from, device, at };
     this.#items.unshift(clip);
     this.#items.length = Math.min(this.#items.length, CLIP_MAX);
     for (const l of this.#listeners) l(clip);
@@ -77,4 +100,9 @@ export class ClipBox {
   clear(): void {
     this.#items = [];
   }
+}
+
+/** Ordem estável mesmo quando os dois aparelhos copiam no mesmo milissegundo. */
+export function compareClip(a: Pick<Clip, 'createdAt' | 'id'>, b: Pick<Clip, 'createdAt' | 'id'>): number {
+  return a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }

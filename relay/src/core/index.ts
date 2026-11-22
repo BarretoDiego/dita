@@ -10,6 +10,10 @@ import { CodexPostProcessor } from './postprocess.ts';
 import type { PostProcessor } from './postprocess.ts';
 import { claudeRewrite, modelRewrite, rewriteInstructions } from './rewrite.ts';
 import type { RewriteInput, WritingConfig } from './rewrite.ts';
+import { acpSession } from './writing-acp.ts';
+import type { ModelList } from './writing-acp.ts';
+import { discoverModels, isHttpWriter, readWritingConfig, selectedModel } from './writing-models.ts';
+import { isWritingAgent } from './rewrite.ts';
 import { RelayError, silentLogger } from './types.ts';
 import type { Logger, Provider, ProviderId, ProviderStatus, TranscribeInput, TranscribeResult } from './types.ts';
 
@@ -21,6 +25,7 @@ export type { StickerOptions, StickerResult, MediaFormat } from './sticker.ts';
 
 export interface VoiceCoreConfig {
   writing?: WritingConfig;
+  writingFile?: string;
   codexHome?: string;
   codexBin?: string;
   claudeConfigDir?: string;
@@ -43,6 +48,7 @@ export interface VoiceCoreConfig {
 }
 
 export interface VoiceCore {
+  writingModels?(agent: string, signal: AbortSignal): Promise<ModelList>;
   rewrite?(input: RewriteInput, signal: AbortSignal): Promise<string>;
   providers(): Promise<ProviderStatus[]>;
   transcribe(input: TranscribeInput): Promise<TranscribeResult>;
@@ -114,16 +120,35 @@ export const createVoiceCore = (config: VoiceCoreConfig = {}): VoiceCore => {
     ffmpegBin: config.ffmpegBin,
     logger,
   });
+  const writingConfig = () => readWritingConfig(config.writing ?? {}, config.writingFile);
+  let active = 0;
+  const limit = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= 4) throw new RelayError('writing_busy', 'Há outras reescritas em andamento. Tente novamente.', 429);
+    active++;
+    try { return await fn(); } finally { active--; }
+  };
   return {
     ...core,
-    async rewrite({ agent, text, tone }, signal) {
-      if (config.writing?.enabled === false) throw new RelayError('rewrite_disabled', 'Reescrita desligada no relay', 503);
+    async writingModels(requested, signal) {
+      const cfg = await writingConfig();
+      const agent = requested === 'server' ? cfg.defaultAgent || 'ollama' : requested;
+      if (!isWritingAgent(agent)) throw new RelayError('invalid_agent', 'Agente desconhecido', 400);
+      return limit(() => discoverModels(agent, cfg, codex, config.claudeConfigDir, signal, config.postprocessModel));
+    },
+    async rewrite({ agent: requested, model, text, tone }, signal) {
+      const cfg = await writingConfig();
+      if (cfg.enabled === false) throw new RelayError('rewrite_disabled', 'Reescrita desligada no relay', 503);
+      const agent = requested === 'server' ? cfg.defaultAgent || 'ollama' : requested;
       const instructions = rewriteInstructions(tone);
-      if (agent === 'ollama' || agent === 'api') return modelRewrite(agent, config.writing ?? {}, text, instructions, signal);
+      const chosen = model || selectedModel(agent, cfg, config.postprocessModel);
+      if (isHttpWriter(agent)) return limit(() => modelRewrite(agent, cfg, text, instructions, signal, chosen));
+      if (agent === 'codex-acp' || agent === 'claude-acp' || agent === 'opencode') {
+        return limit(async () => (await acpSession(agent, codex, config.claudeConfigDir, signal, { text, instructions, model: chosen }, cfg)).output);
+      }
       if (disabled.has(agent === 'codex' ? 'chatgpt' : 'claude')) throw new RelayError('agent_disabled', 'Este agente está desligado no relay', 503);
       try {
-        const output = agent === 'codex' ? await writer.generate(text, instructions, signal, 45_000)
-          : await claudeRewrite(text, instructions, signal, config.claudeBin, config.claudeConfigDir);
+        const output = agent === 'codex' ? await writer.generate(text, instructions, signal, 45_000, chosen)
+          : await claudeRewrite(text, instructions, signal, config.claudeBin, config.claudeConfigDir, chosen);
         if (!output || output.length > 8000) throw Error();
         return output;
       } catch (error) {

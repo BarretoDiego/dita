@@ -83,6 +83,9 @@ impl App {
         relay_api::Api { port: c.relay_port, token: c.token.clone() }
     }
     fn running(&self) -> bool {
+        if cfg!(target_os = "linux") && self.config.lock().unwrap().linux_user_service {
+            return detect::run("systemctl", &["--user", "is-active", "--quiet", "voice-relay.service"], &self.path(), Duration::from_secs(4)).is_some_and(|o| o.ok);
+        }
         self.relay.lock().unwrap().state.running
     }
     fn scratch(&self) -> PathBuf {
@@ -126,12 +129,20 @@ pub fn build_env(cfg: &Config, cfg_dir: &Path, cert: Option<&tls::CertInfo>, lan
         ("VOICE_RELAY_PROFILE_FILE".into(), cfg_dir.join("profile.json").display().to_string()),
         ("VOICE_DEFAULT_LANGUAGE".into(), "pt-BR".into()),
         ("NODE_NO_WARNINGS".into(), "1".into()),
+        ("DITA_WRITING_FILE".into(), cfg_dir.join("writing.json").display().to_string()),
         ("DITA_REWRITE_ENABLED".into(), if cfg.writing.enabled { "on" } else { "off" }.into()),
     ];
     for (key, value) in [("DITA_OLLAMA_URL", &cfg.writing.ollama_url), ("DITA_OLLAMA_MODEL", &cfg.writing.ollama_model),
         ("DITA_REWRITE_API_BASE", &cfg.writing.api_base), ("DITA_REWRITE_API_MODEL", &cfg.writing.api_model),
-        ("DITA_REWRITE_API_KEY", &cfg.writing_api_key)] {
+        ("DITA_REWRITE_API_KEY_BASE", &cfg.writing_api_key_base), ("DITA_REWRITE_API_KEY", &cfg.writing_api_key)] {
         if !value.trim().is_empty() { env.push((key.into(), value.trim().into())); }
+    }
+    for (agent, var) in [("openrouter","OPENROUTER_API_KEY"),("openai","OPENAI_API_KEY"),("anthropic","ANTHROPIC_API_KEY")] {
+        if let Some(key) = cfg.writing_keys.get(agent) { env.push((var.into(), key.clone())); }
+    }
+    if let Some(token) = cfg.clip_hubs.get(&cfg.clip_peer) {
+        env.push(("DITA_CLIP_PEER_URL".into(), cfg.clip_peer.clone()));
+        env.push(("DITA_CLIP_PEER_TOKEN".into(), token.clone()));
     }
     if let Some(c) = cert.filter(|_| cfg.lan_enabled) {
         env.push(("VOICE_RELAY_TLS_CERT".into(), c.cert_path.display().to_string()));
@@ -161,9 +172,41 @@ fn cert_for(app: &App, cfg: &Config) -> Res<tls::CertInfo> {
     tls::ensure(&app.cfg_dir, &format!("Dita Desktop ({})", cfg.device_name), &names, &ips)
 }
 
+/// O serviço usa a mesma configuração da janela e o diretório de providers já instalado.
+#[cfg(target_os = "linux")]
+pub fn serve_linux(cfg_dir: &Path) -> Res<()> {
+    use std::os::unix::process::CommandExt;
+    let cfg = Config::load_or_init(cfg_dir, &default_device_name()).map_err(|e| e.to_string())?;
+    let path = detect::augmented_path();
+    let (check, node) = detect::detect_node(&cfg.node_path, &path);
+    let node = node.ok_or(check.detail)?;
+    let dir = if cfg.relay_dir.is_empty() { std::env::current_dir().map_err(|e| e.to_string())? } else { PathBuf::from(&cfg.relay_dir) };
+    let cert = if cfg.lan_enabled {
+        Some(tls::ensure(cfg_dir, &cfg.device_name, &[hostname()], &net::lan_ips())?)
+    } else { None };
+    let ffmpeg = detect::which("ffmpeg", &path);
+    let mut cmd = std::process::Command::new(node.path);
+    if let Some(flag) = node.flag { cmd.arg(flag); }
+    cmd.arg("src/server.ts").current_dir(dir);
+    for (key, value) in build_env(&cfg, cfg_dir, cert.as_ref(), "0.0.0.0", &path, ffmpeg.as_deref()) {
+        // O serviço existente pode guardar o perfil e os aparelhos fora da pasta da janela.
+        if matches!(key.as_str(), "VOICE_RELAY_PROFILE_FILE" | "VOICE_RELAY_DEVICES_FILE") && std::env::var_os(&key).is_some() { continue; }
+        cmd.env(key, value);
+    }
+    cmd.env_remove("VOICE_RELAY_EXIT_WITH_PARENT");
+    Err(cmd.exec().to_string())
+}
+
+fn service_action(app: &App, action: &str) -> Res<()> {
+    let r = detect::run("systemctl", &["--user", action, "voice-relay.service"], &app.path(), Duration::from_secs(25))
+        .ok_or("systemctl não respondeu")?;
+    if r.ok { Ok(()) } else { Err(format!("Falha no serviço voice-relay ({action}): {}", r.stderr.trim())) }
+}
+
 fn start_relay(handle: &AppHandle) -> Res<()> {
     let app = handle.state::<App>();
     let cfg = app.cfg();
+    if cfg!(target_os = "linux") && cfg.linux_user_service { return service_action(&app, "start"); }
     let path_env = app.path();
     let (check, node) = detect::detect_node(&cfg.node_path, &path_env);
     let node = node.ok_or_else(|| format!("{}. {}", check.detail, check.hint.unwrap_or_default()))?;
@@ -176,6 +219,8 @@ fn start_relay(handle: &AppHandle) -> Res<()> {
     if !cfg.gemini_api_key.is_empty() {
         secrets.push(cfg.gemini_api_key.clone());
     }
+    secrets.extend(cfg.writing_keys.values().cloned());
+    secrets.extend(cfg.clip_hubs.values().cloned());
     secrets.extend(cfg.clip_tokens.values().cloned());
     if !cfg.writing_api_key.is_empty() { secrets.push(cfg.writing_api_key.clone()); }
     let h = handle.clone();
@@ -186,10 +231,12 @@ fn start_relay(handle: &AppHandle) -> Res<()> {
     relay::start(&app.relay, relay::LaunchSpec { node: node.path, node_flag: node.flag, relay_dir, env, secrets }, sink)
 }
 
-fn stop_relay(handle: &AppHandle) {
+fn stop_relay(handle: &AppHandle) -> Res<()> {
     let app = handle.state::<App>();
+    if cfg!(target_os = "linux") && app.cfg().linux_user_service { return service_action(&app, "stop"); }
     relay::stop(&app.relay);
     *app.pair.lock().unwrap() = None;
+    Ok(())
 }
 
 /// Liga o `tailscale serve` se o modo estiver ativo (é idempotente; roda ao abrir e ao trocar portas).
@@ -233,9 +280,13 @@ struct ConfigView {
     lan_enabled: bool,
     lan_port: u16,
     custom_urls: Vec<String>,
+    clip_hub: String,
+    clip_peer: String,
+    clip_hubs: Vec<String>,
     has_gemini_key: bool,
     writing: config::WritingServer,
     has_writing_api_key: bool,
+    writing_key_agents: Vec<String>,
     local_model_path: String,
     node_path: String,
     relay_dir: String,
@@ -251,9 +302,13 @@ fn view(c: &Config) -> ConfigView {
         lan_enabled: c.lan_enabled,
         lan_port: c.lan_port,
         custom_urls: c.custom_urls.clone(),
+        clip_hub: c.clip_hub.clone(),
+        clip_peer: c.clip_peer.clone(),
+        clip_hubs: c.clip_hubs.keys().cloned().collect(),
         has_gemini_key: !c.gemini_api_key.is_empty(),
         writing: c.writing.clone(),
         has_writing_api_key: !c.writing_api_key.is_empty(),
+        writing_key_agents: c.writing_keys.keys().cloned().collect(),
         local_model_path: c.local_model_path.clone(),
         node_path: c.node_path.clone(),
         relay_dir: c.relay_dir.clone(),
@@ -269,8 +324,10 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 async fn overview(handle: AppHandle) -> Res<Overview> {
     blocking(move || {
         let app = handle.state::<App>();
-        let cfg = app.cfg();
-        let state = app.relay.lock().unwrap().state.clone();
+        let mut cfg = app.cfg();
+        if let Ok(w) = config::WritingServer::read(&app.cfg_dir) { cfg.writing = w; }
+        let mut state = app.relay.lock().unwrap().state.clone();
+        if cfg!(target_os = "linux") && cfg.linux_user_service { state.running = app.running(); }
         let healthy = state.running && app.api().healthy();
         let dir = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref());
         Overview {
@@ -297,6 +354,32 @@ struct Checks {
 }
 
 #[tauri::command]
+fn reveal_writing_file(handle: AppHandle) -> Res<()> {
+    let app = handle.state::<App>();
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("/usr/bin/open")
+        .arg("-R").arg(app.cfg_dir.join("writing.json")).spawn();
+    #[cfg(target_os = "linux")]
+    let cmd = std::process::Command::new("xdg-open").arg(&app.cfg_dir).spawn();
+    #[cfg(target_os = "windows")]
+    let cmd = std::process::Command::new("explorer.exe").arg(&app.cfg_dir).spawn();
+    cmd.map(|mut child| { std::thread::spawn(move || { let _ = child.wait(); }); })
+        .map_err(|_| "Não foi possível abrir a pasta de configuração.".into())
+}
+
+#[tauri::command]
+async fn writing_models(handle: AppHandle, agent: String) -> Res<serde_json::Value> {
+    if !agent.bytes().all(|c| c.is_ascii_lowercase() || c == b'-') { return Err("Agente inválido".into()); }
+    blocking(move || {
+        let api = handle.state::<App>().api();
+        let reply = api.request("GET", &format!("/v1/rewrite/models?agent={agent}"), true)?;
+        let data: serde_json::Value = serde_json::from_str(&reply.body).map_err(|_| "Resposta de catálogo inválida")?;
+        if reply.status != 200 { return Err(data["message"].as_str().unwrap_or("Catálogo indisponível").into()); }
+        Ok(data)
+    }).await?
+}
+
+#[tauri::command]
 async fn checks(handle: AppHandle) -> Res<Checks> {
     blocking(move || {
         let app = handle.state::<App>();
@@ -320,26 +403,36 @@ async fn relay_start(handle: AppHandle) -> Res<()> {
 
 #[tauri::command]
 async fn relay_stop(handle: AppHandle) -> Res<()> {
-    blocking(move || stop_relay(&handle)).await
+    blocking(move || stop_relay(&handle)).await?
 }
 
 #[tauri::command]
 async fn relay_restart(handle: AppHandle) -> Res<()> {
     blocking(move || {
-        stop_relay(&handle);
+        stop_relay(&handle)?;
         start_relay(&handle)
     })
     .await?
 }
 
 #[tauri::command]
-fn logs(state: tauri::State<'_, App>) -> Vec<String> {
-    state.relay.lock().unwrap().logs.iter().cloned().collect()
+async fn logs(handle: AppHandle) -> Res<Vec<String>> {
+    blocking(move || {
+        let state = handle.state::<App>();
+        if cfg!(target_os = "linux") && state.cfg().linux_user_service {
+            if let Some(out) = detect::run("journalctl", &["--user", "-u", "voice-relay.service", "-n", "100", "--no-pager", "-o", "cat"], &state.path(), Duration::from_secs(4)) {
+                return out.stdout.lines().map(|l| secrets::mask_secrets(l, &[])).collect();
+            }
+        }
+        let lines = state.relay.lock().unwrap().logs.iter().cloned().collect();
+        lines
+    }).await
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsInput {
+    clip_peer: Option<String>,
     device_name: Option<String>,
     relay_port: Option<u16>,
     tailscale_enabled: Option<bool>,
@@ -351,6 +444,7 @@ struct SettingsInput {
     gemini_api_key: Option<String>,
     writing: Option<config::WritingServer>,
     writing_api_key: Option<String>,
+    writing_key_agent: Option<String>,
     local_model_path: Option<String>,
     node_path: Option<String>,
     relay_dir: Option<String>,
@@ -371,6 +465,10 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
         let old = app.cfg();
         let mut c = old.clone();
         let mut warnings = Vec::new();
+        if let Some(peer) = input.clip_peer {
+            if !peer.is_empty() && !c.clip_hubs.contains_key(&peer) { return Err("Configure a chave desse servidor primeiro.".into()); }
+            c.clip_peer = peer;
+        }
         if let Some(v) = input.device_name {
             let v = v.trim().chars().filter(|ch| !ch.is_control()).take(64).collect::<String>();
             if !v.is_empty() {
@@ -417,9 +515,23 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
                     return Err(format!("Use uma URL HTTP ou HTTPS para {label}, com a chave no campo próprio."));
                 }
             }
+            let agents = ["ollama","api","codex-acp","claude-acp","opencode","openrouter","openai","anthropic","claude","codex"];
+            if !agents.contains(&writing.default_agent.as_str()) || writing.models.iter().any(|(a, m)| !agents.contains(&a.as_str()) || m.len() > 256 || m.chars().any(char::is_control)) {
+                return Err("Agente ou modelo inválido".into());
+            }
+            writing.save(&app.cfg_dir).map_err(|e| e.to_string())?;
             c.writing = writing;
         }
-        if let Some(key) = input.writing_api_key { c.writing_api_key = key.trim().into(); }
+        if let Some(key) = input.writing_api_key {
+            let agent = input.writing_key_agent.as_deref().unwrap_or("api");
+            if agent == "api" {
+                c.writing_api_key = key.trim().into();
+                c.writing_api_key_base = config::WritingServer::read(&app.cfg_dir).unwrap_or_else(|_| c.writing.clone()).api_base;
+                if !c.writing_api_key.is_empty() && c.writing_api_key_base.is_empty() { return Err("Salve a URL da API antes da chave.".into()); }
+            } else if ["openrouter","openai","anthropic"].contains(&agent) {
+                if key.trim().is_empty() { c.writing_keys.remove(agent); } else { c.writing_keys.insert(agent.into(), key.trim().into()); }
+            } else { return Err("Provedor desconhecido.".into()); }
+        }
         if let Some(v) = input.local_model_path {
             c.local_model_path = v.trim().into();
         }
@@ -454,18 +566,18 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
                 }
             }
         }
-        let needs_restart = old.relay_port != c.relay_port
+        let needs_restart = old.clip_peer != c.clip_peer || old.relay_port != c.relay_port
             || old.lan_enabled != c.lan_enabled
             || old.lan_port != c.lan_port
             || old.device_name != c.device_name
             || old.gemini_api_key != c.gemini_api_key
-            || old.writing != c.writing || old.writing_api_key != c.writing_api_key
+            || old.writing_keys != c.writing_keys || old.writing_api_key_base != c.writing_api_key_base || old.writing_api_key != c.writing_api_key
             || old.local_model_path != c.local_model_path
             || old.node_path != c.node_path
             || old.relay_dir != c.relay_dir;
         let mut restarted = false;
         if needs_restart && app.running() {
-            stop_relay(&handle);
+            stop_relay(&handle)?;
             start_relay(&handle)?;
             restarted = true;
         }
@@ -715,7 +827,7 @@ async fn rotate_master_token(handle: AppHandle) -> Res<()> {
             c.save(&app.cfg_dir).map_err(|e| e.to_string())?;
         }
         if app.running() {
-            stop_relay(&handle);
+            stop_relay(&handle)?;
             start_relay(&handle)?;
         }
         clip_nudge(&handle);
@@ -732,7 +844,7 @@ async fn regenerate_cert(handle: AppHandle) -> Res<String> {
         let host = hostname();
         let info = tls::regenerate(&app.cfg_dir, &format!("Dita Desktop ({})", cfg.device_name), &[host], &net::lan_ips())?;
         if app.running() && cfg.lan_enabled {
-            stop_relay(&handle);
+            stop_relay(&handle)?;
             start_relay(&handle)?;
         }
         Ok(info.fingerprint)
@@ -1286,6 +1398,11 @@ impl clipsync::Host for ClipHost {
     fn endpoint(&self) -> Res<clipsync::Endpoint> {
         let app = self.0.state::<App>();
         let cfg = app.cfg();
+        if !cfg.clip_hub.is_empty() {
+            let base = cfg.clip_hub;
+            let token = cfg.clip_hubs.get(&base).ok_or("Escolha um servidor da área de transferência.")?.clone();
+            return Ok(clipsync::Endpoint { server: Some(base.clone()), key: base.clone(), base, token });
+        }
         let Some(node) = remote_server(&app, &cfg)? else {
             if !app.running() {
                 return Err("O Dita está desligado neste computador. Ligue-o em Início.".into());
@@ -1364,6 +1481,8 @@ impl clipsync::Host for ClipHost {
         }
     }
 
+    fn origin(&self) -> String { self.0.state::<App>().cfg().clip_origin }
+
     fn device_name(&self) -> String {
         self.0.state::<App>().cfg().device_name
     }
@@ -1375,7 +1494,7 @@ impl clipsync::Host for ClipHost {
     fn received(&self, device: &str) {
         let _ = self.0.emit("clip-received", device);
         if let Some(t) = self.0.tray_by_id("main") {
-            let _ = t.set_tooltip(Some("Dita: copiado do celular"));
+            let _ = t.set_tooltip(Some("Dita: copiado de outro aparelho"));
             let h = self.0.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(5));
@@ -1385,6 +1504,34 @@ impl clipsync::Host for ClipHost {
             });
         }
     }
+}
+
+#[tauri::command]
+async fn clip_select_hub(handle: AppHandle, url: String, token: Option<String>) -> Res<()> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        let mut stored = app.config.lock().unwrap();
+        let mut cfg = stored.clone();
+        let base = url.trim().trim_end_matches('/');
+        if !base.is_empty() {
+            let parsed = tauri::Url::parse(base).map_err(|_| "Endereço inválido")?;
+            if parsed.scheme() != "https" || parsed.host_str().is_none() || !parsed.username().is_empty()
+                || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
+                return Err("Use o endereço HTTPS do Dita.".into());
+            }
+            if let Some(key) = token {
+                let key = key.trim();
+                if key.is_empty() || key.contains(['\r','\n']) { return Err("Informe a chave deste servidor.".into()); }
+                cfg.clip_hubs.insert(base.into(), key.into());
+            } else if !cfg.clip_hubs.contains_key(base) { return Err("Servidor ainda não configurado.".into()); }
+        }
+        cfg.clip_hub = base.into();
+        cfg.save(&app.cfg_dir).map_err(|e| e.to_string())?;
+        *stored = cfg;
+        drop(stored);
+        clip_nudge(&handle);
+        Ok(())
+    }).await?
 }
 
 #[tauri::command]
@@ -1494,7 +1641,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<(MenuItem<tauri::Wry>, MenuItem
                 let h = app.clone();
                 std::thread::spawn(move || {
                     if h.state::<App>().running() {
-                        stop_relay(&h);
+                        let _ = stop_relay(&h);
                     } else if let Err(e) = start_relay(&h) {
                         let _ = h.emit("relay-log", format!("[dita] {e}"));
                         show_main(&h);
@@ -1502,7 +1649,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<(MenuItem<tauri::Wry>, MenuItem
                 });
             }
             "quit" => {
-                stop_relay(app);
+                relay::stop(&app.state::<App>().relay);
                 app.exit(0);
             }
             _ => {}
@@ -1577,6 +1724,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             overview,
             checks,
+            writing_models,
+            reveal_writing_file,
             relay_start,
             relay_stop,
             relay_restart,
@@ -1605,6 +1754,7 @@ pub fn run() {
             fleet_plan,
             fleet_run,
             key_font,
+            clip_select_hub,
             clip_status,
             clip_set,
         ])

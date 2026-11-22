@@ -17,7 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Item da área de transferência compartilhada como o relay manda (GET /v1/clip e SSE). */
-data class SharedClip(val id: String, val text: String, val from: String, val device: String, val at: Long) {
+data class SharedClip(val id: String, val text: String, val from: String, val device: String, val at: Long, val origin: String = "") {
     val fromComputer: Boolean get() = from == "computer"
 }
 
@@ -43,8 +43,9 @@ object ClipShare {
     const val MAX_DEVICE = 40
 
     /** Corpo do POST /v1/clip: sempre `from: "phone"`. */
-    fun body(text: String, device: String): String {
+    fun body(text: String, device: String, origin: String = ""): String {
         val o = JSONObject().put("text", text).put("from", "phone")
+        if (origin.isNotEmpty()) o.put("origin", origin)
         device.trim().take(MAX_DEVICE).takeIf { it.isNotEmpty() }?.let { o.put("device", it) }
         return o.toString()
     }
@@ -58,7 +59,7 @@ object ClipShare {
         val text = o.opt("text") as? String ?: return null
         val at = (o.opt("at") as? Number)?.toLong() ?: return null
         if (text.isBlank() || at <= 0) return null
-        return SharedClip(o.optString("id"), text, o.optString("from"), o.optString("device").trim(), at)
+        return SharedClip(o.optString("id"), text, o.optString("from"), o.optString("device").trim(), at, o.optString("origin"))
     }
 
     /** Resposta do GET /v1/clip (`{clips: [...]}`); resposta estranha vira lista vazia. */
@@ -75,10 +76,10 @@ object ClipShare {
      * velho para o mais novo (o último vira o chip "Colar"). O [since] avança também com os ecos do
      * próprio celular, para não pedir de novo.
      */
-    fun accept(clips: List<SharedClip>, since: Long): Pair<List<SharedClip>, Long> {
+    fun accept(clips: List<SharedClip>, since: Long, own: String = ""): Pair<List<SharedClip>, Long> {
         val fresh = clips.filter { it.at > since }
         val next = (fresh.maxOfOrNull { it.at } ?: since).coerceAtLeast(since)
-        val keep = fresh.filter { it.fromComputer && it.text.isNotBlank() && it.text.length <= ClipboardHistory.MAX_CHARS }
+        val keep = fresh.filter { (if (it.origin.isEmpty()) it.fromComputer else it.origin != own) && it.text.isNotBlank() && it.text.length <= ClipboardHistory.MAX_CHARS }
             .sortedBy { it.at }
         // Mesmo texto duas vezes no lote (ou o mesmo item pelo SSE e pelo GET): fica a vez mais nova.
         val newest = keep.associateBy { it.text }
@@ -121,11 +122,14 @@ object ClipShare {
 
     private const val PREFS = "clip_share"
     private fun state(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    fun since(ctx: Context): Long = state(ctx).getLong("since", 0L)
-    fun saveSince(ctx: Context, at: Long) = state(ctx).edit { putLong("since", at) }
+    fun since(ctx: Context, url: String): Long = state(ctx).getLong("since:$url", 0L)
+    fun saveSince(ctx: Context, url: String, at: Long) = state(ctx).edit { putLong("since:$url", at) }
 
     /** Servidor novo (pareamento ou endereço manual): o `since` era do relógio do anterior. */
-    fun reset(ctx: Context) = state(ctx).edit { clear() }
+    @Synchronized
+    fun origin(ctx: Context): String = state(ctx).getString("origin", null) ?: java.util.UUID.randomUUID().toString().replace("-", "").also {
+        state(ctx).edit { putString("origin", it) }
+    }
 }
 
 /** Leitor de Server-Sent Events, linha a linha (o relay manda `event:` + `data:` e comentários `:`). */
@@ -193,6 +197,7 @@ class ClipLink(
             this.readTimeout = readTimeout
             setRequestProperty("Authorization", "Bearer ${s.token.trim()}")
             setRequestProperty("Accept", accept)
+            instanceFollowRedirects = false
             useCaches = false
             Pairing.secure(this, base, s.pinFp.ifBlank { null })
         }
@@ -203,9 +208,10 @@ class ClipLink(
     }
 
     /** Envia ao computador. Devolve null se deu certo, senão o aviso para mostrar. */
-    suspend fun send(s: AppSettings, text: String, device: String): String? = withContext(Dispatchers.IO) {
+    suspend fun send(settings: AppSettings, text: String, device: String): String? = withContext(Dispatchers.IO) {
+        val s = settings.clipConnection() ?: return@withContext "Escolha um servidor para a área de transferência"
         if (!s.isConfigured) return@withContext "Pareie com o computador primeiro"
-        val body = ClipShare.body(text, device).toByteArray()
+        val body = ClipShare.body(text, device, ClipShare.origin(ctx)).toByteArray()
         var err: String = ClipShare.OFFLINE
         for (base in order(s)) {
             val c = try { open(s, base, "/v1/clip", "application/json", 10_000) } catch (_: IOException) { continue }
@@ -230,15 +236,16 @@ class ClipLink(
     }
 
     /** Teclado apareceu: conecta (se a opção estiver ligada e o relay souber fazer isso). */
-    fun start(s: AppSettings) {
+    fun start(settings: AppSettings) {
+        val s = settings.clipConnection() ?: return stop()
         if (!s.isConfigured || !s.clipReceive) return
-        if (job?.isActive == true) return
         // Pareou com outro servidor (nas configurações): a pausa e o endereço bom eram do anterior.
         val k = s.allUrls.joinToString("\n") + "\n" + s.token.trim().hashCode()
-        if (k != server) { server = k; lastGood = null; pausedUntil = 0L }
+        if (k != server) { stop(); server = k; lastGood = null; pausedUntil = 0L }
+        if (job?.isActive == true) return
         if (SystemClock.elapsedRealtime() < pausedUntil) return
         // Relido a cada vez: as configurações zeram ao parear de novo.
-        since = ClipShare.since(ctx)
+        since = ClipShare.since(ctx, s.relayUrl)
         job = scope.launch(Dispatchers.IO) { loop(s) }
     }
 
@@ -289,7 +296,7 @@ class ClipLink(
                     while (currentCoroutineContext().isActive) {
                         val line = r.readLine() ?: break
                         val ev = parser.line(line) ?: continue
-                        if (ev.event == "clip") ClipShare.parseEvent(ev.data)?.let { deliver(listOf(it)) }
+                        if (ev.event == "clip") ClipShare.parseEvent(ev.data)?.let { deliver(s.relayUrl, listOf(it)) }
                     }
                 }
                 return End.Dropped
@@ -310,19 +317,19 @@ class ClipLink(
         try {
             if (c.responseCode != 200) return
             val body = c.inputStream.bufferedReader().use { it.readText() }
-            deliver(ClipShare.parseList(body))
+            deliver(s.relayUrl, ClipShare.parseList(body))
         } finally {
             c.disconnect()
         }
     }
 
-    private suspend fun deliver(clips: List<SharedClip>) {
+    private suspend fun deliver(url: String, clips: List<SharedClip>) {
         if (clips.isEmpty()) return
         withContext(Dispatchers.Main) {
-            val (fresh, next) = ClipShare.accept(clips, since)
+            val (fresh, next) = ClipShare.accept(clips, since, ClipShare.origin(ctx))
             if (next > since) {
                 since = next
-                ClipShare.saveSince(ctx, next)
+                ClipShare.saveSince(ctx, url, next)
             }
             if (fresh.isNotEmpty()) onReceive(fresh)
         }

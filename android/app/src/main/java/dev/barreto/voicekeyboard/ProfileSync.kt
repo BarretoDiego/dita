@@ -187,19 +187,18 @@ object ProfileSync {
         return JSONObject(merged.toString()).apply { remove("keyFont") }
     }
 
-    private fun state(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun state(ctx: Context, url: String): android.content.SharedPreferences {
+        val id = java.util.UUID.nameUUIDFromBytes(url.trimEnd('/').toByteArray(Charsets.UTF_8))
+        return ctx.getSharedPreferences("${PREFS}_$id", Context.MODE_PRIVATE)
+    }
     private fun snapshot(sp: android.content.SharedPreferences): JSONObject? =
         sp.getString("snapshot", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-
-    /** Servidor novo (pareamento ou endereço manual): o estado de sincronização era do anterior. */
-    fun reset(ctx: Context) {
-        state(ctx).edit { clear() }
-    }
 
     // ---------- rede ----------
 
     private fun conn(s: AppSettings, base: String, method: String): HttpURLConnection =
         (URL("$base/v1/profile").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = method
             connectTimeout = 6_000
             readTimeout = 10_000
@@ -230,7 +229,7 @@ object ProfileSync {
      */
     suspend fun pull(ctx: Context, s: AppSettings): AppSettings? = withContext(Dispatchers.IO) {
         if (!s.isConfigured) return@withContext null
-        val sp = state(ctx)
+        val sp = state(ctx, s.relayUrl)
         runCatching {
             anyUrl(s) { base ->
                 val c = conn(s, base, "GET")
@@ -270,7 +269,7 @@ object ProfileSync {
      */
     suspend fun push(ctx: Context, s: AppSettings): AppSettings? = withContext(Dispatchers.IO) {
         if (!s.isConfigured) return@withContext null
-        val sp = state(ctx)
+        val sp = state(ctx, s.relayUrl)
         val local = toJson(s)
         val seen = snapshot(sp)
         var base = seen

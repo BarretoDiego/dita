@@ -1452,9 +1452,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         rewriteState = RewriteState(target, settings.rewriteAgent)
     }
 
-    fun chooseRewrite(agent: WritingAgent? = null, tone: WritingTone? = null) {
+    fun chooseRewrite(agent: WritingAgent? = null, tone: WritingTone? = null, model: String? = null) {
         val state = rewriteState ?: return
-        if (!state.busy) rewriteState = state.copy(agent = agent ?: state.agent, tone = tone ?: state.tone, result = null, error = null)
+        if (!state.busy) rewriteState = state.copy(agent = agent ?: state.agent, model = model ?: if (agent != null && agent != state.agent) "" else state.model, tone = tone ?: state.tone, result = null, error = null)
     }
 
     fun generateRewrite() {
@@ -1465,7 +1465,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         rewriteState = state.copy(busy = true, error = null)
         rewriteJob = scope.launch {
             try {
-                val result = RelayClient.rewrite(settings, state.target.original, state.agent.wire, state.tone)
+                val result = RelayClient.rewrite(settings, state.target.original, state.agent.wire, state.tone, state.model)
                 if (sessionGen == generation && panel == KbPanel.REWRITE && checkRewriteTarget(state)) {
                     rewriteState = state.copy(result = result)
                 }
@@ -1595,7 +1595,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     /** Atalho "Enviar ao computador": o que está copiado agora (o mesmo do chip "Colar"). */
     private fun sendCopied() {
-        if (!settings.isConfigured) { feel(Haptic.REJECT); toast("Pareie com o computador primeiro (Configurações > Computador)"); return }
+        if (settings.clipConnection()?.isConfigured != true) { feel(Haptic.REJECT); toast("Escolha o servidor em Configurações › Computador"); return }
         val cm = getSystemService(android.content.ClipboardManager::class.java)
         val primary = runCatching { cm?.primaryClip }.getOrNull()
         val sensitive = primary?.description?.extras?.getBoolean(EXTRA_IS_SENSITIVE) == true
@@ -1603,7 +1603,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         when (val pick = ClipShare.pickToSend(text, sensitive, clipboard.latest())) {
             is SendPick.Text -> sendToComputer(pick.text)
             SendPick.Sensitive -> { feel(Haptic.REJECT); toast("Senha não é enviada") }
-            SendPick.FromComputer -> { feel(Haptic.REJECT); toast("Isso veio do computador") }
+            SendPick.FromComputer -> { feel(Haptic.REJECT); toast("Esse texto já veio de outro aparelho") }
             SendPick.TooLong -> { feel(Haptic.REJECT); toast("Texto grande demais para enviar") }
             SendPick.Nothing -> { feel(Haptic.REJECT); toast("Copie um texto para enviar ao computador") }
         }
@@ -1611,8 +1611,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     /** Ação "Enviar ao computador" de um item dos copiados. */
     fun sendClip(clip: Clip) {
-        if (clip.fromComputer) { feel(Haptic.REJECT); toast("Isso veio do computador"); return }
-        if (!settings.isConfigured) { feel(Haptic.REJECT); toast("Pareie com o computador primeiro (Configurações > Computador)"); return }
+        if (clip.fromComputer) { feel(Haptic.REJECT); toast("Esse texto já veio de outro aparelho"); return }
+        if (settings.clipConnection()?.isConfigured != true) { feel(Haptic.REJECT); toast("Escolha o servidor em Configurações › Computador"); return }
         sendToComputer(clip.text)
     }
 
@@ -1627,7 +1627,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val s = settings
         scope.launch {
             val err = try { clipLink.send(s, text, device) } finally { sendingClip = false }
-            if (err == null) { feel(Haptic.CONFIRM); toast("Enviado ao computador") } else { feel(Haptic.REJECT); toast(err) }
+            if (err == null) { feel(Haptic.CONFIRM); toast("Enviado à área de transferência compartilhada") } else { feel(Haptic.REJECT); toast(err) }
         }
     }
 

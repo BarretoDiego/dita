@@ -442,7 +442,7 @@ fun ClipboardPanel(ime: VoiceImeService) {
 private fun ClipCard(ime: VoiceImeService, clip: Clip, height: Dp) {
     val kc = LocalKeyColors.current
     // Só o que foi copiado aqui, com um computador pareado (sensível nunca entra no histórico).
-    val canSend = !clip.fromComputer && ime.settings.isConfigured
+    val canSend = !clip.fromComputer && ime.settings.clipConnection()?.isConfigured == true
     val view = androidx.compose.ui.platform.LocalView.current
     Box(
         Modifier

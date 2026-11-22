@@ -2,10 +2,12 @@
 
 pub mod config;
 pub mod detect;
+pub mod fleet;
 pub mod net;
 pub mod pairing;
 pub mod relay;
 pub mod relay_api;
+pub mod remote;
 pub mod secrets;
 pub mod tailscale;
 pub mod terminal;
@@ -13,9 +15,11 @@ pub mod tls;
 
 use config::Config;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
@@ -30,6 +34,21 @@ pub struct App {
     pair: Mutex<Option<relay_api::PairSecret>>,
     seen_requests: Mutex<Vec<String>>,
     serve_error: Mutex<Option<String>>,
+    /// Último `tailscale status` lido pela tela Aparelhos.
+    fleet: Mutex<Option<fleet::Fleet>>,
+    /// Planos mostrados e ainda não executados (o JS só manda o id; os comandos ficam aqui).
+    plans: Mutex<HashMap<String, PlanEntry>>,
+    /// Nó remoto que criou o segredo do QR atual (quando outro computador é o servidor do celular).
+    pair_remote: Mutex<Option<String>>,
+    /// Cache dos pedidos de pareamento do nó remoto (o SSH roda no máximo a cada 3 s).
+    remote_requests: Mutex<(Option<Instant>, Vec<relay_api::PendingRequest>)>,
+}
+
+struct PlanEntry {
+    plan: remote::Plan,
+    target: remote::Target,
+    bundle: Option<remote::Bundle>,
+    created: Instant,
 }
 
 type Res<T> = Result<T, String>;
@@ -460,16 +479,25 @@ struct PairView {
     fingerprint: Option<String>,
     expires_at: String,
     name: String,
+    /// Nome do nó remoto quando outro computador é o servidor do celular.
+    server: Option<String>,
 }
 
 #[tauri::command]
 async fn pairing_qr(handle: AppHandle, renew: bool) -> Res<PairView> {
     blocking(move || {
         let app = handle.state::<App>();
+        let cfg = app.cfg();
+        if let Some(node) = remote_server(&app, &cfg)? {
+            return remote_pair_view(&app, &cfg, &node, renew);
+        }
         if !app.running() {
             return Err("Inicie o relay para gerar o QR de pareamento.".into());
         }
-        let cfg = app.cfg();
+        if app.pair_remote.lock().unwrap().take().is_some() {
+            // o segredo anterior era de outro computador
+            *app.pair.lock().unwrap() = None;
+        }
         let ts = if cfg.tailscale_enabled { tailscale::status(&app.path()) } else { Default::default() };
         let (urls, fp, _) = current_urls(&app, &cfg, &ts);
         if urls.is_empty() {
@@ -484,7 +512,7 @@ async fn pairing_qr(handle: AppHandle, renew: bool) -> Res<PairView> {
             cur.clone().unwrap()
         };
         let uri = pairing::build_uri(&cfg.device_name, &secret.secret, &urls, fp.as_deref());
-        Ok(PairView { svg: pairing::qr_svg(&uri)?, uri, urls, fingerprint: fp, expires_at: secret.expires_at, name: cfg.device_name })
+        Ok(PairView { svg: pairing::qr_svg(&uri)?, uri, urls, fingerprint: fp, expires_at: secret.expires_at, name: cfg.device_name, server: None })
     })
     .await?
 }
@@ -521,6 +549,26 @@ pub fn parse_iso_secs(s: &str) -> Option<u64> {
 async fn pair_requests(handle: AppHandle) -> Res<Vec<relay_api::PendingRequest>> {
     blocking(move || {
         let app = handle.state::<App>();
+        let remote_host = app.pair_remote.lock().unwrap().clone();
+        if let Some(host) = remote_host {
+            // só enquanto o QR remoto vale, e no máximo uma vez a cada 3 s
+            let valid = app.pair.lock().unwrap().as_ref().is_some_and(|s| !expired(&s.expires_at));
+            if !valid {
+                return Ok(vec![]);
+            }
+            {
+                let cache = app.remote_requests.lock().unwrap();
+                if cache.0.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                    return Ok(cache.1.clone());
+                }
+            }
+            let cfg = app.cfg();
+            let node = find_node(&app, &host)?;
+            let target = target_for(&app, &cfg, &node)?;
+            let list = remote::pair_requests(&target, &remote::ProcRunner { path_env: app.path() })?;
+            *app.remote_requests.lock().unwrap() = (Some(Instant::now()), list.clone());
+            return Ok(list);
+        }
         if !app.running() {
             return Ok(vec![]);
         }
@@ -533,10 +581,20 @@ async fn pair_requests(handle: AppHandle) -> Res<Vec<relay_api::PendingRequest>>
 async fn pair_decide(handle: AppHandle, request_id: String, approve: bool) -> Res<()> {
     blocking(move || {
         let app = handle.state::<App>();
-        app.api().decide(&request_id, approve)?;
+        let remote_host = app.pair_remote.lock().unwrap().clone();
+        if let Some(host) = remote_host {
+            let cfg = app.cfg();
+            let node = find_node(&app, &host)?;
+            let target = target_for(&app, &cfg, &node)?;
+            remote::pair_decide(&target, &remote::ProcRunner { path_env: app.path() }, &request_id, approve)?;
+            *app.remote_requests.lock().unwrap() = (None, vec![]);
+        } else {
+            app.api().decide(&request_id, approve)?;
+        }
         if approve {
             // segredo usado: o próximo QR é outro
             *app.pair.lock().unwrap() = None;
+            *app.pair_remote.lock().unwrap() = None;
         }
         Ok(())
     })
@@ -702,6 +760,377 @@ fn autostart_set(handle: AppHandle, enabled: bool) -> Res<()> {
     if enabled { m.enable() } else { m.disable() }.map_err(|e| e.to_string())
 }
 
+// ---------- aparelhos da tailnet ----------
+
+fn local_user() -> String {
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default().trim().to_string()
+}
+
+fn read_fleet(app: &App) -> Res<fleet::Fleet> {
+    let p = app.path();
+    let cli = detect::find_tailscale(&p).ok_or("A Tailscale não está instalada neste computador.")?;
+    let o = detect::run(&cli, &["status", "--json"], &p, Duration::from_secs(8)).ok_or("a Tailscale não respondeu")?;
+    if o.stdout.trim().is_empty() {
+        return Err("A Tailscale não está rodando. Conecte na aba Tailscale.".into());
+    }
+    let f = fleet::parse_fleet(&o.stdout)?;
+    *app.fleet.lock().unwrap() = Some(f.clone());
+    Ok(f)
+}
+
+fn find_node(app: &App, dns: &str) -> Res<fleet::Node> {
+    let cached = app.fleet.lock().unwrap().clone();
+    let f = match cached {
+        Some(f) if f.nodes.iter().any(|n| n.dns_name == dns) => f,
+        _ => read_fleet(app)?,
+    };
+    f.nodes.into_iter().find(|n| n.dns_name == dns).ok_or_else(|| format!("{dns} não está mais na tailnet"))
+}
+
+fn prefs_of(cfg: &Config, dns: &str) -> config::NodePrefs {
+    cfg.fleet.nodes.get(dns).cloned().unwrap_or_default()
+}
+
+fn node_https_port(cfg: &Config, dns: &str) -> u16 {
+    match prefs_of(cfg, dns).https_port {
+        0 => remote::DEFAULT_HTTPS_PORT,
+        p => p,
+    }
+}
+
+fn target_for(app: &App, cfg: &Config, node: &fleet::Node) -> Res<remote::Target> {
+    let platform = remote::platform_for(&node.os).ok_or_else(|| format!("{} ({}) não roda o Dita Server.", node.name, node.os_label))?;
+    if node.dns_name.is_empty() {
+        return Err("Esse aparelho não tem nome MagicDNS. Ligue o MagicDNS na tailnet.".into());
+    }
+    let prefs = prefs_of(cfg, &node.dns_name);
+    let user = if prefs.user.trim().is_empty() { local_user() } else { prefs.user.trim().to_string() };
+    let p = app.path();
+    let ts_cli = detect::find_tailscale(&p);
+    let transport = match prefs.transport.as_str() {
+        "ssh" => remote::Transport::Ssh,
+        "tailscale" => remote::Transport::TailscaleSsh,
+        _ if node.tailscale_ssh && ts_cli.is_some() => remote::Transport::TailscaleSsh,
+        _ => remote::Transport::Ssh,
+    };
+    let program = match transport {
+        remote::Transport::TailscaleSsh => ts_cli.ok_or("A CLI da Tailscale não está neste computador.")?.display().to_string(),
+        remote::Transport::Ssh => detect::which("ssh", &p).ok_or("Não achei o ssh neste computador.")?.display().to_string(),
+    };
+    remote::Target::new(&node.dns_name, &user, platform, transport, &program)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeView {
+    #[serde(flatten)]
+    node: fleet::Node,
+    dita: fleet::Classified,
+    /// URL HTTPS onde o Dita respondeu agora.
+    url: Option<String>,
+    other_service: bool,
+    user: String,
+    transport: String,
+    /// Transporte que vai ser usado (auto resolvido).
+    effective_transport: Option<remote::Transport>,
+    https_port: u16,
+    relay_port: u16,
+    inspect: Option<remote::Inspect>,
+    is_server: bool,
+    platform: Option<remote::Platform>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FleetView {
+    tailnet: Option<String>,
+    nodes: Vec<NodeView>,
+    /// Versão do relay que este app instala.
+    latest: Option<String>,
+    server_node: String,
+    android_url: String,
+    local_user: String,
+}
+
+#[tauri::command]
+async fn fleet_list(handle: AppHandle) -> Res<FleetView> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        let cfg = app.cfg();
+        let f = read_fleet(&app)?;
+        let latest = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref()).as_deref().and_then(relay::relay_version);
+        let prober = fleet::HttpsProber::new(Duration::from_millis(2500));
+        let local_ts_port = cfg.tailscale_https_port;
+        let ports = |n: &fleet::Node| {
+            let mut v = vec![node_https_port(&cfg, &n.dns_name), remote::DEFAULT_HTTPS_PORT, local_ts_port];
+            v.dedup();
+            let mut seen = Vec::new();
+            v.retain(|p| if seen.contains(p) { false } else { seen.push(*p); true });
+            v
+        };
+        let probes = fleet::probe_all(&f.nodes, &ports, &prober);
+        let server = cfg.fleet.server_node.clone();
+        let p = app.path();
+        let ts_cli = detect::find_tailscale(&p).is_some();
+        let nodes = f
+            .nodes
+            .into_iter()
+            .map(|n| {
+                let prefs = prefs_of(&cfg, &n.dns_name);
+                let probe = probes.get(&n.id);
+                let dita = fleet::classify(&n, probe, prefs.inspect.as_ref(), latest.as_deref());
+                let platform = remote::platform_for(&n.os);
+                let effective = platform.filter(|_| !n.is_self).map(|_| match prefs.transport.as_str() {
+                    "ssh" => remote::Transport::Ssh,
+                    "tailscale" => remote::Transport::TailscaleSsh,
+                    _ if n.tailscale_ssh && ts_cli => remote::Transport::TailscaleSsh,
+                    _ => remote::Transport::Ssh,
+                });
+                let url = if n.is_self {
+                    cfg.tailscale_enabled.then(|| fleet::https_url(&n.dns_name, cfg.tailscale_https_port)).filter(|_| !n.dns_name.is_empty())
+                } else {
+                    probe.and_then(|p| p.url.clone())
+                };
+                NodeView {
+                    is_server: if n.is_self { server.is_empty() || server == n.dns_name } else { !server.is_empty() && server == n.dns_name },
+                    other_service: probe.is_some_and(|p| p.other_service),
+                    user: prefs.user.clone(),
+                    transport: if prefs.transport.is_empty() { "auto".into() } else { prefs.transport.clone() },
+                    effective_transport: effective,
+                    https_port: node_https_port(&cfg, &n.dns_name),
+                    relay_port: if prefs.relay_port == 0 { remote::DEFAULT_RELAY_PORT } else { prefs.relay_port },
+                    inspect: prefs.inspect.clone(),
+                    platform,
+                    url,
+                    dita,
+                    node: n,
+                }
+            })
+            .collect();
+        Ok(FleetView { tailnet: f.tailnet, nodes, latest, server_node: server, android_url: cfg.fleet.android_url.clone(), local_user: local_user() })
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodePrefsInput {
+    dns: String,
+    user: Option<String>,
+    transport: Option<String>,
+    https_port: Option<u16>,
+    relay_port: Option<u16>,
+}
+
+#[tauri::command]
+async fn fleet_prefs(handle: AppHandle, input: NodePrefsInput) -> Res<()> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        remote::validate_host(&input.dns)?;
+        let mut c = app.cfg();
+        let e = c.fleet.nodes.entry(input.dns.clone()).or_default();
+        if let Some(u) = input.user {
+            let u = u.trim().to_string();
+            if !u.is_empty() {
+                remote::validate_user(&u)?;
+            }
+            e.user = u;
+        }
+        if let Some(t) = input.transport {
+            if !["auto", "tailscale", "ssh"].contains(&t.as_str()) {
+                return Err("transporte inválido".into());
+            }
+            e.transport = if t == "auto" { String::new() } else { t };
+        }
+        for (dst, v) in [(&mut e.https_port, input.https_port), (&mut e.relay_port, input.relay_port)] {
+            if let Some(p) = v {
+                if p != 0 && p < 1024 {
+                    return Err("use uma porta entre 1024 e 65535".into());
+                }
+                *dst = p;
+            }
+        }
+        c.save(&app.cfg_dir).map_err(|e| e.to_string())?;
+        *app.config.lock().unwrap() = c;
+        Ok(())
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn fleet_settings(handle: AppHandle, android_url: String) -> Res<()> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        let url = android_url.trim();
+        let url = if url.is_empty() { String::new() } else { pairing::normalize_custom_url(url)? };
+        let mut c = app.cfg();
+        c.fleet.android_url = url;
+        c.save(&app.cfg_dir).map_err(|e| e.to_string())?;
+        *app.config.lock().unwrap() = c;
+        Ok(())
+    })
+    .await?
+}
+
+/// Volta o servidor do celular para este computador (não roda nada remoto).
+#[tauri::command]
+async fn fleet_use_local(handle: AppHandle) -> Res<()> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        let mut c = app.cfg();
+        c.fleet.server_node = String::new();
+        c.save(&app.cfg_dir).map_err(|e| e.to_string())?;
+        *app.config.lock().unwrap() = c;
+        *app.pair.lock().unwrap() = None;
+        *app.pair_remote.lock().unwrap() = None;
+        Ok(())
+    })
+    .await?
+}
+
+#[tauri::command]
+fn fleet_android_qr(url: String) -> Res<String> {
+    let url = pairing::normalize_custom_url(&url)?;
+    pairing::qr_svg(&url)
+}
+
+#[tauri::command]
+async fn fleet_plan(handle: AppHandle, dns: String, action: remote::Action) -> Res<remote::Plan> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        let cfg = app.cfg();
+        let node = find_node(&app, &dns)?;
+        if node.is_self {
+            return Err("Este computador é gerenciado nas outras abas do app.".into());
+        }
+        if !node.online && !matches!(action, remote::Action::Inspect) {
+            return Err(format!("{} está offline.", node.name));
+        }
+        let target = target_for(&app, &cfg, &node)?;
+        let prefs = prefs_of(&cfg, &dns);
+        let bundle = if matches!(action, remote::Action::Install { .. } | remote::Action::Update) {
+            let dir = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref()).ok_or("Não achei o relay deste app (src/server.ts).")?;
+            let version = relay::relay_version(&dir).unwrap_or_else(|| "0.0.0".into());
+            Some(remote::build_bundle(&dir, &app.scratch().join("bundles"), &version)?)
+        } else {
+            None
+        };
+        let id = secrets::generate_token()[..24].to_string();
+        let server_name: String = node.name.chars().filter(|c| c.is_ascii_alphanumeric() || " ._()-".contains(*c)).take(60).collect();
+        let ctx = remote::PlanCtx {
+            node_id: &node.id,
+            node_name: &node.name,
+            target: &target,
+            relay_port: if prefs.relay_port == 0 { remote::DEFAULT_RELAY_PORT } else { prefs.relay_port },
+            https_port: node_https_port(&cfg, &dns),
+            server_name: &server_name,
+            bundle: bundle.as_ref(),
+            inspect: prefs.inspect.as_ref(),
+        };
+        let plan = remote::build_plan(&action, &ctx, &id)?;
+        let mut plans = app.plans.lock().unwrap();
+        plans.retain(|_, e| e.created.elapsed() < Duration::from_secs(600));
+        plans.insert(id, PlanEntry { plan: plan.clone(), target, bundle, created: Instant::now() });
+        Ok(plan)
+    })
+    .await?
+}
+
+/// Roda um plano já mostrado e confirmado (pelo id; só uma vez). O progresso vai pelo canal.
+#[tauri::command]
+async fn fleet_run(handle: AppHandle, plan_id: String, on_event: Channel<remote::Event>) -> Res<remote::Outcome> {
+    blocking(move || {
+        let app = handle.state::<App>();
+        let entry = app.plans.lock().unwrap().remove(&plan_id).ok_or("Esse plano expirou. Abra de novo.")?;
+        let bundle = entry.bundle.as_ref().map(remote::bundle_bytes).transpose()?;
+        let script = remote::script_text(entry.target.platform);
+        let runner = remote::ProcRunner { path_env: app.path() };
+        let out = remote::execute(&entry.plan, &entry.target, &runner, &remote::Inputs { script: &script, bundle: bundle.as_deref() }, &mut |e| {
+            let _ = on_event.send(e);
+        });
+        if let Some(b) = &entry.bundle {
+            let _ = std::fs::remove_file(&b.path);
+        }
+        // guarda o que se aprendeu sobre o nó
+        let mut c = app.cfg();
+        let dns = entry.plan.host.clone();
+        let prefs = c.fleet.nodes.entry(dns.clone()).or_default();
+        if let Some(i) = &out.inspect {
+            prefs.inspect = Some(i.clone());
+        }
+        if out.ok {
+            let r = out.result.clone().unwrap_or_default();
+            let ins = prefs.inspect.get_or_insert_with(Default::default);
+            match &entry.plan.action {
+                remote::Action::Install { .. } | remote::Action::Update => {
+                    if let Some(v) = r.get("version").and_then(|v| v.as_str()) {
+                        ins.version = v.into();
+                    }
+                    if let Some(l) = r.get("layout").and_then(|v| v.as_str()) {
+                        ins.layout = l.into();
+                    }
+                    ins.healthy = true;
+                }
+                remote::Action::Uninstall => {
+                    prefs.inspect = Some(remote::Inspect { layout: "none".into(), checked_at: remote::now_secs(), ..Default::default() });
+                    if c.fleet.server_node == dns {
+                        c.fleet.server_node = String::new();
+                    }
+                }
+                remote::Action::UseAsServer => {
+                    c.fleet.server_node = dns.clone();
+                    *app.pair.lock().unwrap() = None;
+                    *app.pair_remote.lock().unwrap() = None;
+                }
+                remote::Action::Linger => {
+                    if let Some(l) = r.get("linger").and_then(|v| v.as_str()) {
+                        ins.linger = l.into();
+                    }
+                }
+                _ => {}
+            }
+        }
+        c.save(&app.cfg_dir).map_err(|e| e.to_string())?;
+        *app.config.lock().unwrap() = c;
+        Ok(out)
+    })
+    .await?
+}
+
+/// O nó remoto escolhido como servidor do celular, se houver.
+fn remote_server(app: &App, cfg: &Config) -> Res<Option<fleet::Node>> {
+    if cfg.fleet.server_node.is_empty() {
+        return Ok(None);
+    }
+    let n = find_node(app, &cfg.fleet.server_node)?;
+    Ok((!n.is_self).then_some(n))
+}
+
+fn remote_pair_view(app: &App, cfg: &Config, node: &fleet::Node, renew: bool) -> Res<PairView> {
+    if !node.online {
+        return Err(format!("{} (o servidor do celular) está offline. Ligue-o ou volte o servidor para este computador na aba Aparelhos.", node.name));
+    }
+    let target = target_for(app, cfg, node)?;
+    let runner = remote::ProcRunner { path_env: app.path() };
+    let secret = {
+        let same = app.pair_remote.lock().unwrap().as_deref() == Some(node.dns_name.as_str());
+        let cur = app.pair.lock().unwrap().clone();
+        match cur {
+            Some(s) if same && !renew && !expired(&s.expires_at) => s,
+            _ => {
+                let s = remote::pair_secret(&target, &runner)?;
+                *app.pair.lock().unwrap() = Some(s.clone());
+                *app.pair_remote.lock().unwrap() = Some(node.dns_name.clone());
+                *app.remote_requests.lock().unwrap() = (None, vec![]);
+                s
+            }
+        }
+    };
+    let urls = vec![pairing::PairUrl { kind: "tailscale", url: fleet::https_url(&node.dns_name, node_https_port(cfg, &node.dns_name)) }];
+    let uri = pairing::build_uri(&node.name, &secret.secret, &urls, None);
+    Ok(PairView { svg: pairing::qr_svg(&uri)?, uri, urls, fingerprint: None, expires_at: secret.expires_at, name: node.name.clone(), server: Some(node.name.clone()) })
+}
+
 // ---------- janela, bandeja e vigia de pedidos ----------
 
 fn show_main(handle: &AppHandle) {
@@ -807,6 +1236,10 @@ pub fn run() {
                 pair: Mutex::new(None),
                 seen_requests: Mutex::new(Vec::new()),
                 serve_error: Mutex::new(None),
+                fleet: Mutex::new(None),
+                plans: Mutex::new(HashMap::new()),
+                pair_remote: Mutex::new(None),
+                remote_requests: Mutex::new((None, vec![])),
             });
             let (status, toggle) = setup_tray(app)?;
             let handle = app.handle().clone();
@@ -859,6 +1292,13 @@ pub fn run() {
             profile_put,
             autostart_get,
             autostart_set,
+            fleet_list,
+            fleet_prefs,
+            fleet_settings,
+            fleet_use_local,
+            fleet_android_qr,
+            fleet_plan,
+            fleet_run,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Dita Desktop");

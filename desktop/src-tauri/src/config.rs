@@ -2,6 +2,7 @@
 
 use crate::secrets;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,33 @@ pub struct Config {
     pub relay_dir: String,
     /// Sobe o relay quando o app abre.
     pub auto_start_relay: bool,
+    /// Aparelhos da tailnet (tela Aparelhos).
+    pub fleet: FleetConfig,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FleetConfig {
+    /// Nome DNS do nó que serve o celular (o QR de pareamento sai dele). Vazio = este computador.
+    pub server_node: String,
+    /// Página de download do app Android, mostrada em QR para celulares da tailnet.
+    pub android_url: String,
+    /// Preferências e última verificação de cada nó, pelo nome DNS.
+    pub nodes: BTreeMap<String, NodePrefs>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NodePrefs {
+    /// Usuário remoto (vazio = o usuário deste computador).
+    pub user: String,
+    /// "auto" (Tailscale SSH quando o nó tem), "tailscale" ou "ssh".
+    pub transport: String,
+    /// Porta HTTPS do `tailscale serve` lá (0 = 8460).
+    pub https_port: u16,
+    /// Porta local do relay lá (0 = 3140).
+    pub relay_port: u16,
+    pub inspect: Option<crate::remote::Inspect>,
 }
 
 impl Default for Config {
@@ -53,6 +81,7 @@ impl Default for Config {
             node_path: String::new(),
             relay_dir: String::new(),
             auto_start_relay: true,
+            fleet: FleetConfig::default(),
         }
     }
 }

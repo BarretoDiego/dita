@@ -1,0 +1,86 @@
+{
+  "Version": "1.90.6-t0000000-g0000000",
+  "TUN": true,
+  "BackendState": "Running",
+  "HaveNodeKey": true,
+  "AuthURL": "",
+  "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+  "Self": {
+    "ID": "nSELF000CNTRL",
+    "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000001",
+    "HostName": "MacBook",
+    "DNSName": "macbook.tail0000.ts.net.",
+    "OS": "macOS",
+    "UserID": 1000000000000001,
+    "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+    "Online": true,
+    "LastSeen": "0001-01-01T00:00:00Z",
+    "Capabilities": ["https", "https://tailscale.com/cap/ssh"],
+    "CapMap": { "https": null, "https://tailscale.com/cap/ssh": null }
+  },
+  "Health": [],
+  "MagicDNSSuffix": "tail0000.ts.net",
+  "CurrentTailnet": { "Name": "pessoa@example.com", "MagicDNSSuffix": "tail0000.ts.net", "MagicDNSEnabled": true },
+  "CertDomains": ["macbook.tail0000.ts.net"],
+  "Peer": {
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000002": {
+      "ID": "nHOME000CNTRL",
+      "HostName": "homelab",
+      "DNSName": "homelab.tail0000.ts.net.",
+      "OS": "linux",
+      "UserID": 1000000000000001,
+      "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"],
+      "Online": true,
+      "Active": true,
+      "LastSeen": "0001-01-01T00:00:00Z",
+      "sshHostKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExemploExemploExemploExemploExemploExemplo0"]
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000003": {
+      "ID": "nPCSL000CNTRL",
+      "HostName": "PC-SALA",
+      "DNSName": "pc-sala.tail0000.ts.net.",
+      "OS": "windows",
+      "UserID": 1000000000000001,
+      "TailscaleIPs": ["100.64.0.3", "fd7a:115c:a1e0::3"],
+      "Online": true,
+      "LastSeen": "0001-01-01T00:00:00Z",
+      "sshHostKeys": null
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000004": {
+      "ID": "nVPSA000CNTRL",
+      "HostName": "vps-antiga",
+      "DNSName": "vps-antiga.tail0000.ts.net.",
+      "OS": "linux",
+      "UserID": 1000000000000001,
+      "Tags": ["tag:server"],
+      "TailscaleIPs": ["100.64.0.4"],
+      "Online": false,
+      "LastSeen": "2026-10-02T11:20:00Z",
+      "sshHostKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExemploExemploExemploExemploExemploExemplo1"]
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000005": {
+      "ID": "nPIXL000CNTRL",
+      "HostName": "Pixel 8",
+      "DNSName": "pixel.tail0000.ts.net.",
+      "OS": "android",
+      "UserID": 1000000000000001,
+      "TailscaleIPs": ["100.64.0.5"],
+      "Online": true,
+      "LastSeen": "0001-01-01T00:00:00Z"
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000006": {
+      "ID": "nIPHN000CNTRL",
+      "HostName": "iPhone",
+      "DNSName": "iphone.tail0000.ts.net.",
+      "OS": "iOS",
+      "UserID": 1000000000000002,
+      "TailscaleIPs": ["100.64.0.6"],
+      "Online": true,
+      "LastSeen": "0001-01-01T00:00:00Z"
+    }
+  },
+  "User": {
+    "1000000000000001": { "ID": 1000000000000001, "LoginName": "pessoa@example.com", "DisplayName": "Pessoa", "ProfilePicURL": "" },
+    "1000000000000002": { "ID": 1000000000000002, "LoginName": "outra@example.com", "DisplayName": "Outra", "ProfilePicURL": "" }
+  }
+}

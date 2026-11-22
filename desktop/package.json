@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "demo": "DITA_DEMO=1 vite --port 5199 --strictPort",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "test": "cd src-tauri && cargo test"

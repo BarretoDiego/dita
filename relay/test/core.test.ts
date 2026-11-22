@@ -84,3 +84,18 @@ test('core: aplica dicionário, pós-processa sob demanda', async () => {
   assert.equal(r2.postprocessed, true);
   await assert.rejects(core.transcribe({ audio: wav, provider: 'claude' }), /indisponível/);
 });
+
+test('core: motor local nunca manda o texto para a correção na nuvem', async () => {
+  let corrected = 0;
+  const local: Provider = {
+    id: 'local',
+    label: 'local',
+    status: async () => ({ id: 'local', label: 'local', ok: true }),
+    transcribe: async () => 'texto sigiloso',
+  };
+  const core = createVoiceCoreFrom([local], { postprocessor: { correct: async (t) => { corrected++; return `${t}!`; } } });
+  const r = await core.transcribe({ audio: encodeWav(tone(400)), provider: 'local', postprocess: true });
+  assert.equal(r.text, 'texto sigiloso');
+  assert.equal(r.postprocessed, false);
+  assert.equal(corrected, 0);
+});

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016,SC2034 # as condições do check são avaliadas depois (eval), com as variáveis do momento
+# Testa os scripts remotos aqui mesmo, sem rede e sem tocar no sistema: HOME temporário e systemctl,
+# loginctl, journalctl, launchctl, curl e tailscale falsos no PATH (só registram as chamadas).
+# Uso: bash relay/deploy/remote/test.sh      (precisa de node 22.6+ e tar)
+set -Eeuo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+RELAY="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+FAILS=0
+
+ok() { printf '  ok  %s\n' "$1"; }
+no() {
+  printf '  FALHOU  %s\n' "$1"
+  FAILS=$((FAILS + 1))
+}
+check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
+
+fakebin() {
+  local bin="$WORK/bin"
+  mkdir -p "$bin"
+  for c in systemctl loginctl journalctl launchctl tailscale; do
+    cat >"$bin/$c" <<EOF
+#!/usr/bin/env bash
+echo "$c \$*" >>"$WORK/calls"
+case "$c \$1" in
+  "systemctl --user") [ "\${2:-}" = is-active ] && echo active ;;
+  "loginctl show-user") echo no ;;
+  "launchctl print") [ "\${2:-}" != "\${2#gui/}" ] && echo "state = running" ;;
+esac
+exit 0
+EOF
+    chmod +x "$bin/$c"
+  done
+  # curl falso: o "relay" responde se o env existir
+  cat >"$bin/curl" <<EOF
+#!/usr/bin/env bash
+echo "curl \$*" >>"$WORK/calls"
+[ -n "\${FAKE_DOWN:-}" ] && exit 7
+exit 0
+EOF
+  chmod +x "$bin/curl"
+  ln -sf "$(command -v node)" "$bin/node"
+  printf '%s' "$bin"
+}
+
+bundle() {
+  local out="$1/.cache/dita-server"
+  mkdir -p "$out"
+  tar -czf "$out/bundle.tgz" -C "$RELAY" src package.json
+}
+
+run() {
+  # run <os> <home> <comando...>
+  local os="$1" home="$2"
+  shift 2
+  cat "$HERE/$os.sh" "$HERE/lib.sh" | HOME="$home" USER=pessoa PATH="$BIN:/usr/bin:/bin" bash -s -- "$@"
+}
+
+BIN="$(fakebin)"
+
+echo "Linux: instalação nova"
+H="$WORK/home-linux"
+mkdir -p "$H"
+OUT="$(run linux "$H" inspect)"
+check "inspect sem Dita" '[[ "$OUT" == *"\"layout\":\"none\""* && "$OUT" == *"\"nodeOk\":true"* ]]'
+bundle "$H"
+OUT="$(run linux "$H" install 3140 'Meu PC; rm -rf /')"
+check "instalou" '[[ "$OUT" == *"DITA_RESULT {\"ok\":true"* ]]'
+check "app copiado" '[ -f "$H/.local/share/dita-server/app/src/server.ts" ]'
+check "env 0600" '[ "$(stat -f %Lp "$H/.config/dita-server/env" 2>/dev/null || stat -c %a "$H/.config/dita-server/env")" = 600 ]'
+check "token não aparece na saída" '! grep -q "$(grep VOICE_RELAY_TOKEN "$H/.config/dita-server/env" | cut -d= -f2)" <<<"$OUT"'
+check "nome sanitizado" 'grep -q "^VOICE_RELAY_NAME=\"Meu PC rm -rf \"" "$H/.config/dita-server/env"'
+check "só escuta local" 'grep -q "^VOICE_RELAY_HOST=127.0.0.1$" "$H/.config/dita-server/env"'
+check "unit do usuário" 'grep -q "ExecStart=.*src/server.ts" "$H/.config/systemd/user/dita-server.service"'
+check "pacote apagado" '[ ! -f "$H/.cache/dita-server/bundle.tgz" ]'
+check "nunca sudo" '! grep -q sudo "$WORK/calls"'
+TOKEN1="$(grep VOICE_RELAY_TOKEN "$H/.config/dita-server/env")"
+bundle "$H"
+run linux "$H" install 3140 X >/dev/null
+check "reinstalar mantém o token" '[ "$TOKEN1" = "$(grep VOICE_RELAY_TOKEN "$H/.config/dita-server/env")" ]'
+bundle "$H"
+OUT="$(run linux "$H" update)"
+check "atualizar" '[[ "$OUT" == *"\"layout\":\"dita-server\""* ]]'
+OUT="$(run linux "$H" linger || true)"
+check "linger pede sudo como comando" '[[ "$OUT" == "DITA_ERROR needs_sudo sudo loginctl enable-linger"* ]] || [[ "$OUT" == *"DITA_RESULT"* ]]'
+bundle "$H"
+OUT="$(FAKE_DOWN=1 run linux "$H" update || true)"
+check "relay novo fora do ar volta a versão anterior" '[[ "$OUT" == *"DITA_ERROR rolled_back"* ]] && [ -f "$H/.local/share/dita-server/app/src/server.ts" ]'
+OUT="$(run linux "$H" uninstall)"
+check "desinstalar remove só o Dita" '[ ! -e "$H/.local/share/dita-server" ] && [ ! -e "$H/.config/dita-server" ] && [ ! -e "$H/.config/systemd/user/dita-server.service" ]'
+
+echo "Linux: adota um voice-relay antigo"
+H="$WORK/home-vr"
+mkdir -p "$H/.local/share/voice-relay/app/src" "$H/.local/share/voice-relay/app/node_modules/transcribe-cpp" "$H/.config/voice-relay" "$H/.config/systemd/user" "$H/.config/outro"
+printf 'console.log("velho")\n' >"$H/.local/share/voice-relay/app/src/server.ts"
+printf '{"version":"0.1.0"}\n' >"$H/.local/share/voice-relay/app/package.json"
+printf 'VOICE_RELAY_TOKEN=segredo-antigo\nVOICE_RELAY_PORT=3199\n' >"$H/.config/voice-relay/env"
+printf '[Service]\nExecStart=/x\n' >"$H/.config/systemd/user/voice-relay.service"
+printf 'não mexa\n' >"$H/.config/outro/arquivo"
+OUT="$(run linux "$H" inspect)"
+check "detecta voice-relay" '[[ "$OUT" == *"\"layout\":\"voice-relay\""* && "$OUT" == *"\"version\":\"0.1.0\""* && "$OUT" == *"\"port\":\"3199\""* ]]'
+bundle "$H"
+OUT="$(run linux "$H" install 3140 X || true)"
+check "instalar por cima recusa" '[[ "$OUT" == *"DITA_ERROR adopt_existing"* ]]'
+OUT="$(run linux "$H" update)"
+check "atualiza o código" 'grep -q "\"version\"" "$H/.local/share/voice-relay/app/package.json" && ! grep -q velho "$H/.local/share/voice-relay/app/src/server.ts"'
+check "env e unit intactos" 'grep -q segredo-antigo "$H/.config/voice-relay/env" && grep -q "ExecStart=/x" "$H/.config/systemd/user/voice-relay.service"'
+check "outros node_modules ficam" '[ -d "$H/.local/share/voice-relay/app/node_modules/transcribe-cpp" ]'
+check "reinicia o voice-relay" 'grep -q "systemctl --user restart voice-relay.service" "$WORK/calls"'
+run linux "$H" uninstall >/dev/null
+check "desinstalar mantém a config antiga" '[ -f "$H/.config/voice-relay/env" ] && [ ! -e "$H/.local/share/voice-relay/app" ] && [ -f "$H/.config/outro/arquivo" ]'
+
+echo "macOS: agente do launchd"
+H="$WORK/home-mac"
+mkdir -p "$H"
+bundle "$H"
+OUT="$(run macos "$H" install 3140 Mac)"
+check "instalou" '[[ "$OUT" == *"DITA_RESULT {\"ok\":true"* ]]'
+check "plist e run.sh" '[ -f "$H/Library/LaunchAgents/dev.barreto.dita.server.plist" ] && [ -x "$H/.local/share/dita-server/run.sh" ]'
+check "bootstrap no launchd" 'grep -q "launchctl bootstrap" "$WORK/calls"'
+OUT="$(run macos "$H" inspect)"
+check "inspect ativo" '[[ "$OUT" == *"\"service\":\"active\""* ]]'
+run macos "$H" uninstall >/dev/null
+check "desinstalou" '[ ! -e "$H/Library/LaunchAgents/dev.barreto.dita.server.plist" ] && [ ! -e "$H/.local/share/dita-server" ]'
+
+echo "Proteções"
+OUT="$(run linux "$WORK/home-x" nada || true)"
+check "comando desconhecido" '[[ "$OUT" == "DITA_ERROR bad_args"* ]]'
+OUT="$(run linux "$WORK/home-x" pair-decide 'x;id' approve || true)"
+check "pair sem instalação" '[[ "$OUT" == "DITA_ERROR not_installed"* ]]'
+
+if [ "$FAILS" -gt 0 ]; then
+  echo "$FAILS falha(s)"
+  exit 1
+fi
+echo "tudo certo"

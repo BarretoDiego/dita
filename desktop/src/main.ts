@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import themesFile from '../../shared/themes.json';
 import './styles.css';
@@ -26,7 +26,7 @@ interface TsStatus {
 interface PairUrl { kind: 'tailscale' | 'lan' | 'custom'; url: string }
 interface InstallPlan { url: string; run?: string; manual?: string; note: string }
 interface NetworkView { tailscale: TsStatus; tailscaleUrl?: string; serveError?: string; lanIps: string[]; fingerprint?: string; urls: PairUrl[]; install: InstallPlan }
-interface PairView { uri: string; svg: string; urls: PairUrl[]; fingerprint?: string; expiresAt: string; name: string }
+interface PairView { uri: string; svg: string; urls: PairUrl[]; fingerprint?: string; expiresAt: string; name: string; server?: string }
 interface PendingRequest { requestId: string; device: string; code: string; createdAt: string; expiresAt: string }
 interface Device { id: string; name: string; createdAt: string; lastSeenAt?: string }
 interface ProfileState { version: number; updatedAt: number; profile: Profile }
@@ -107,14 +107,14 @@ const toggle = (id: string, checked: boolean, label: string, sub = '') =>
 
 // ---------- modal ----------
 
-const modal = (html: string, opts: { onClose?: () => void; id?: string } = {}) => {
+const modal = (html: string, opts: { onClose?: () => void; id?: string; cls?: string; sticky?: boolean } = {}) => {
   const root = $('#modal-root');
   const wrap = document.createElement('div');
   wrap.className = 'modal-wrap';
   if (opts.id) wrap.dataset.id = opts.id;
-  wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
+  wrap.innerHTML = `<div class="modal ${opts.cls ?? ''}" role="dialog" aria-modal="true">${html}</div>`;
   const close = () => { wrap.remove(); opts.onClose?.(); };
-  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  if (!opts.sticky) wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
   root.append(wrap);
   $<HTMLElement>('.modal button', wrap)?.focus();
   return { el: wrap, close };
@@ -413,6 +413,7 @@ screens.parear = () => {
   const kindLabel = { tailscale: 'Tailscale', lan: 'Rede local', custom: 'URL própria' };
   $('#main').innerHTML = `
     <header class="page-head"><h1>Parear celular</h1><p>No Dita do celular: Configurações › Servidor › <b>Ler QR do computador</b>. Depois confirme aqui o código de 6 dígitos que aparecer nos dois.</p></header>
+    ${p?.server ? `<section class="card note-card"><b>O celular vai usar o ${esc(p.server)}.</b> O QR e o token do celular saem de lá; este app só mostra o QR e a aprovação. <a href="#" data-go="aparelhos">Trocar em Aparelhos</a></section>` : ''}
     <div class="pair-grid">
       <section class="card qr-card">
         ${p ? `<div class="qr">${p.svg}</div>
@@ -431,6 +432,7 @@ screens.parear = () => {
       <div class="card-head"><h3>Aparelhos pareados</h3><button class="btn ghost sm" id="b-dev-refresh">Atualizar</button></div>
       <div id="devices">${devicesHtml()}</div>
     </section>`;
+  $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
   $('#b-start2')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => { await call('relay_start'); await afterRelayChange(); setTimeout(() => void loadPair(false), 1200); }));
   $('#b-newqr')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, () => loadPair(true), 'QR novo'));
   $('#b-copy-uri')?.addEventListener('click', () => void copy(p!.uri));
@@ -511,8 +513,367 @@ const showRequests = (list: PendingRequest[]) => {
 };
 
 const pollRequests = async () => {
-  if (!state.overview?.relay.running) return showRequests([]);
+  if (!state.overview?.relay.running && !state.pair?.server) return showRequests([]);
   try { showRequests(await call<PendingRequest[]>('pair_requests')); } catch { /* relay reiniciando */ }
+};
+
+// ---------- Aparelhos da tailnet ----------
+
+type Platform = 'linux' | 'macos' | 'windows';
+type DitaState = 'thisComputer' | 'installed' | 'outdated' | 'notInstalled' | 'offline' | 'mobile' | 'other';
+interface Inspect {
+  os: string; arch: string; kernel: string; powershell: string; user: string; node: string; nodePath: string; nodeOk: boolean;
+  layout: string; version: string; service: string; port: string; healthy: boolean; linger: string; tailscaleCli: boolean; checkedAt: number;
+}
+interface FleetNode {
+  id: string; hostName: string; dnsName: string; name: string; os: string; osLabel: string; kind: 'computer' | 'mobile' | 'other';
+  online: boolean; lastSeen?: string; ips: string[]; owner?: string; tags: string[]; tailscaleSsh: boolean; isSelf: boolean;
+  dita: { state: DitaState; label: string; version?: string; running?: boolean };
+  url?: string; otherService: boolean; user: string; transport: 'auto' | 'tailscale' | 'ssh'; effectiveTransport?: 'tailscaleSsh' | 'ssh';
+  httpsPort: number; relayPort: number; inspect?: Inspect; isServer: boolean; platform?: Platform;
+}
+interface FleetView { tailnet?: string; nodes: FleetNode[]; latest?: string; serverNode: string; androidUrl: string; localUser: string }
+type FleetAction =
+  | { kind: 'inspect' | 'update' | 'restart' | 'logs' | 'uninstall' | 'serve' | 'linger' | 'installNode' | 'useAsServer' }
+  | { kind: 'install'; serve: boolean; linger: boolean };
+interface PlanStep { label: string; command: string; detail?: string }
+interface Plan {
+  id: string; nodeId: string; host: string; nodeName: string; action: FleetAction; title: string; intro: string; transport: string;
+  steps: PlanStep[]; notes: string[]; danger: boolean; confirmTwice: boolean; okLabel: string;
+}
+type RunEvent =
+  | { type: 'step'; index: number; label: string }
+  | { type: 'line'; index: number; text: string }
+  | { type: 'stepDone'; index: number; ok: boolean }
+  | { type: 'done'; ok: boolean; message: string };
+interface Outcome { ok: boolean; message: string; manual?: string; inspect?: Inspect; result?: unknown; log: string[] }
+
+const fleetState = {
+  view: null as FleetView | null,
+  error: '',
+  loading: false,
+  open: new Set<string>(),
+};
+
+const ICONS: Record<string, string> = {
+  laptop: '<path d="M5 6.5A1.5 1.5 0 0 1 6.5 5h11A1.5 1.5 0 0 1 19 6.5V15H5z"/><path d="M2.5 18h19"/>',
+  server: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>',
+  desktop: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  other: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>',
+};
+const nodeIcon = (n: FleetNode) => {
+  const k = n.kind === 'mobile' ? 'phone' : n.os === 'macos' ? 'laptop' : n.os === 'linux' ? 'server' : n.os === 'windows' ? 'desktop' : 'other';
+  return `<span class="os-tile os-${esc(n.os || 'other')}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg></span>`;
+};
+
+const timeAgo = (iso?: string) => {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (Number.isNaN(s)) return '';
+  if (s < 3600) return `há ${Math.max(1, Math.round(s / 60))} min`;
+  if (s < 86_400) return `há ${Math.round(s / 3600)} h`;
+  if (s < 14 * 86_400) return `há ${Math.round(s / 86_400)} dias`;
+  if (s < 60 * 86_400) return `há ${Math.round(s / 604_800)} semanas`;
+  return `em ${fmtDate(iso).split(' ')[0]}`;
+};
+
+const pillClass: Record<DitaState, string> = {
+  thisComputer: 'accent', installed: 'ok', outdated: 'warn', notInstalled: 'muted', offline: 'off', mobile: 'soft', other: 'off',
+};
+
+const transportLabel = (n: FleetNode) =>
+  n.effectiveTransport === 'tailscaleSsh' ? 'Tailscale SSH' : n.effectiveTransport === 'ssh' ? 'ssh comum' : '';
+
+const installed = (n: FleetNode) => n.dita.state === 'installed' || n.dita.state === 'outdated';
+
+const primaryAction = (n: FleetNode) => {
+  if (n.isSelf) return '';
+  switch (n.dita.state) {
+    case 'notInstalled': return `<button class="btn primary sm" data-act="install">Instalar</button>`;
+    case 'outdated': return `<button class="btn primary sm" data-act="update">Atualizar</button>`;
+    case 'installed': return n.dita.running === false ? `<button class="btn ghost sm" data-act="restart">Reiniciar</button>` : '';
+    case 'mobile': return `<button class="btn ghost sm" data-act="app">Baixar o app</button>`;
+    default: return '';
+  }
+};
+
+const layoutLabel = (l?: string) => (l === 'dita-server' ? 'Dita Server' : l === 'voice-relay' ? 'voice-relay (instalação antiga, adotada)' : l === 'none' ? 'nenhuma' : '—');
+
+const nodeDetail = (n: FleetNode, v: FleetView) => {
+  const i = n.inspect;
+  const kv = (k: string, val: string) => (val ? `<span>${k}</span><b>${val}</b>` : '');
+  const ts = `<div class="kv">
+    ${kv('IPs da Tailscale', `<span class="mono">${n.ips.map(esc).join(' · ')}</span>`)}
+    ${kv('Dono', esc(n.owner ?? ''))}
+    ${kv('Tags', n.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join(' '))}
+    ${n.kind === 'computer' && !n.isSelf ? kv('Acesso', n.tailscaleSsh ? 'Tailscale SSH disponível' : 'Sem Tailscale SSH: usa o ssh com as suas chaves') : ''}
+    ${!n.online ? kv('Visto por último', esc(n.lastSeen ? `${fmtDate(n.lastSeen)} (${timeAgo(n.lastSeen)})` : 'não informado')) : ''}
+  </div>`;
+  if (n.isSelf) {
+    return `${ts}<p class="muted small">Este computador roda o relay pelo próprio app (abas Início e Rede).</p>
+      <div class="row">${n.isServer ? '<span class="pill accent">É o servidor do celular</span>' : '<button class="btn ghost sm" data-act="local">Usar este computador como servidor do celular</button>'}
+      <button class="btn ghost sm" data-go="inicio">Abrir Início</button></div>`;
+  }
+  if (n.kind === 'mobile') {
+    return `${ts}<p class="muted small">${n.os === 'ios' ? 'O teclado Dita é para Android. Num iPhone dá para abrir o link e ver as opções.' : 'Celulares não rodam o Dita Server: instale o teclado e pareie pela aba Parear celular.'}</p>
+      <div class="row"><button class="btn ghost sm" data-act="app">Mostrar QR do app Android</button><button class="btn ghost sm" data-go="parear">Parear celular</button></div>`;
+  }
+  if (n.kind !== 'computer') return ts;
+  const dita = `<div class="kv">
+    ${kv('Endereço', n.url ? `<span class="mono">${esc(n.url)}</span>` : n.otherService ? 'outro serviço responde na porta' : installed(n) ? 'não publicado na tailnet' : '')}
+    ${kv('Instalação', i ? layoutLabel(i.layout) : '')}
+    ${kv('Versão', n.dita.version ? `v${esc(n.dita.version)}${v.latest && n.dita.state === 'outdated' ? ` → v${esc(v.latest)} disponível` : ''}` : '')}
+    ${kv('Serviço', i && i.layout !== 'none' ? esc(i.service === 'active' ? 'rodando' : i.service === 'missing' ? 'não registrado' : i.service) : '')}
+    ${kv('Node.js', i ? (i.nodeOk ? `${esc(i.node)} <span class="muted">${esc(i.nodePath)}</span>` : i.node ? `${esc(i.node)} (antigo)` : 'não encontrado') : '')}
+    ${kv('Sistema', i ? esc(`${i.os} ${i.arch}${i.powershell ? ` · PowerShell ${i.powershell}` : ''}`) : '')}
+    ${kv('Linger', i && i.linger && !['n/a', 'unknown', ''].includes(i.linger) ? (i.linger === 'yes' ? 'ligado' : 'desligado (para quando a sessão fecha)') : '')}
+    ${kv('Verificado', i?.checkedAt ? esc(fmtDate(new Date(i.checkedAt * 1000).toISOString())) : '')}
+  </div>`;
+  const btn = (act: string, label: string, cls = 'ghost') => `<button class="btn ${cls} sm" data-act="${act}">${label}</button>`;
+  const on = n.online;
+  const acts = [
+    on ? btn('inspect', i ? 'Verificar de novo' : 'Verificar') : '',
+    on && !installed(n) ? btn('install', 'Instalar', 'primary') : '',
+    on && installed(n) ? btn('update', n.dita.state === 'outdated' ? `Atualizar para v${esc(v.latest ?? '')}` : 'Reinstalar código', n.dita.state === 'outdated' ? 'primary' : 'ghost') : '',
+    on && installed(n) ? btn('restart', 'Reiniciar') : '',
+    on && installed(n) ? btn('logs', 'Ver logs') : '',
+    on && installed(n) && !n.url ? btn('serve', 'Publicar na tailnet') : '',
+    on && installed(n) && n.os === 'linux' && i?.linger === 'no' ? btn('linger', 'Manter rodando sem login') : '',
+    on && i && !i.nodeOk ? btn('installNode', 'Instalar Node.js') : '',
+    on && installed(n) && n.url && !n.isServer ? btn('useAsServer', 'Usar como servidor do celular') : '',
+    on && installed(n) ? btn('uninstall', 'Desinstalar', 'ghost danger-text') : '',
+  ].filter(Boolean).join('');
+  return `${ts}${dita}
+    <div class="node-acts">${acts || '<span class="muted small">Offline: as ações voltam quando ele conectar.</span>'}</div>
+    <details class="adv"><summary>Acesso por SSH</summary>
+      <div class="grid3">
+        <label class="field"><span>Usuário lá</span><input data-pref="user" value="${esc(n.user)}" placeholder="${esc(v.localUser || 'usuário')}" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Como entrar</span><select data-pref="transport">
+          <option value="auto" ${n.transport === 'auto' ? 'selected' : ''}>Automático (${n.tailscaleSsh ? 'Tailscale SSH' : 'ssh'})</option>
+          <option value="tailscale" ${n.transport === 'tailscale' ? 'selected' : ''}>Tailscale SSH</option>
+          <option value="ssh" ${n.transport === 'ssh' ? 'selected' : ''}>ssh com as minhas chaves</option></select></label>
+        <label class="field"><span>Porta HTTPS na tailnet</span><input data-pref="httpsPort" type="number" min="1024" max="65535" value="${n.httpsPort}"></label>
+      </div>
+      <div class="row"><button class="btn ghost sm" data-act="prefs">Salvar</button><span class="muted small">O app nunca usa senha: com ssh comum, a sua chave precisa estar autorizada lá (ssh-copy-id).</span></div>
+    </details>`;
+};
+
+const nodeRow = (n: FleetNode, v: FleetView) => {
+  const open = fleetState.open.has(n.dnsName || n.id);
+  const sub = [n.osLabel, n.ips[0], n.owner, transportLabel(n)].filter(Boolean).map((x) => esc(x)).join(' · ');
+  const label = n.dita.state === 'offline' && n.lastSeen ? `Offline · ${timeAgo(n.lastSeen)}` : n.dita.label;
+  return `<li class="node ${open ? 'open' : ''} ${n.online ? '' : 'is-off'}" data-key="${esc(n.dnsName || n.id)}">
+    <div class="node-row">
+      <button class="node-hit" data-toggle aria-expanded="${open}">
+        ${nodeIcon(n)}
+        <span class="node-id"><span class="node-name"><b>${esc(n.name)}</b>${n.isServer ? '<span class="tag star">★ servidor do celular</span>' : ''}</span><small>${sub}</small></span>
+      </button>
+      <span class="pill ${pillClass[n.dita.state]}">${n.dita.running === false && installed(n) ? `${esc(label)} · parado` : esc(label)}</span>
+      <span class="node-quick">${primaryAction(n)}</span>
+      <button class="chev" data-toggle aria-label="Detalhes">›</button>
+    </div>
+    ${open ? `<div class="node-detail">${nodeDetail(n, v)}</div>` : ''}
+  </li>`;
+};
+
+screens.aparelhos = () => {
+  const v = fleetState.view;
+  const nodes = v?.nodes ?? [];
+  const online = nodes.filter((n) => n.online).length;
+  const withDita = nodes.filter((n) => installed(n) || n.isSelf).length;
+  const server = nodes.find((n) => n.isServer);
+  $('#main').innerHTML = `
+    <header class="page-head"><h1>Aparelhos</h1><p>Todos os aparelhos da sua tailnet. Instale o Dita Server nos outros computadores por SSH e escolha qual deles atende o celular.</p></header>
+    <section class="card fleet-sum">
+      <div class="sum-items">
+        <div><b>${nodes.length || '—'}</b><span>aparelhos</span></div>
+        <div><b>${v ? online : '—'}</b><span>online</span></div>
+        <div><b>${v ? withDita : '—'}</b><span>com Dita</span></div>
+        <div class="grow"><b class="srv">${server ? esc(server.name) : '—'}</b><span>servidor do celular${v?.tailnet ? ` · tailnet ${esc(v.tailnet)}` : ''}</span></div>
+      </div>
+      <button class="btn ghost sm" id="b-fleet-refresh" ${fleetState.loading ? 'disabled' : ''}>${fleetState.loading ? 'Procurando…' : 'Atualizar'}</button>
+    </section>
+    ${fleetState.error ? `<section class="card warn-card"><b>Não deu para ler a tailnet</b><p>${esc(fleetState.error)}</p><a href="#" data-go="tailscale">Abrir aba Tailscale</a></section>` : ''}
+    ${v ? `<ul class="fleet">${nodes.map((n) => nodeRow(n, v)).join('')}</ul>`
+      : !fleetState.error ? `<ul class="fleet">${[0, 1, 2, 3].map(() => '<li class="node skel"><div class="node-row"><span class="os-tile"></span><span class="sk"></span></div></li>').join('')}</ul>` : ''}
+    <section class="card">
+      <details class="adv flush"><summary>Avançado</summary>
+        <label class="field"><span>Página de download do app Android (aparece em QR para os celulares da tailnet)</span>
+          <input id="f-apk" value="${esc(v?.androidUrl ?? '')}" placeholder="https://…/dita.apk" spellcheck="false"></label>
+        <div class="row"><button class="btn ghost sm" id="b-apk">Salvar</button></div>
+        <h3 class="mt">Como funciona e o que o app nunca faz</h3>
+        <ul class="safety">
+          <li>A lista vem do <code>tailscale status --json</code>; o app testa <code>https://&lt;aparelho&gt;:8460/healthz</code> sem token, com tempo curto.</li>
+          <li>Instalar, atualizar e o resto rodam por <b>Tailscale SSH</b> quando o aparelho tem, ou pelo <b>ssh</b> com as suas chaves (sem senha). Antes de qualquer coisa aparece o plano com os comandos exatos.</li>
+          <li>O Dita Server fica nas pastas dele (<code>~/.local/share/dita-server</code>, <code>%LOCALAPPDATA%\\dita-server</code>), escuta só em <code>127.0.0.1</code> e roda como serviço do usuário. O token é gerado lá e nunca passa por aqui.</li>
+          <li>Nunca usa sudo nem instala pacotes sem mostrar o comando e pedir confirmação. Não mexe em outros serviços, contêineres ou arquivos; uma instalação antiga (<code>voice-relay</code>) é adotada e a configuração dela fica.</li>
+          <li>O <code>tailscale serve</code> de outro aparelho só muda quando você marca "Publicar na tailnet".</li>
+        </ul>
+      </details>
+    </section>`;
+  bindFleet();
+};
+
+const bindFleet = () => {
+  $('#b-fleet-refresh')?.addEventListener('click', () => void loadFleet());
+  $$('[data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); go(a.dataset.go!); }));
+  $('#b-apk')?.addEventListener('click', (e) => run(e.currentTarget as HTMLButtonElement, async () => {
+    await call('fleet_settings', { androidUrl: $<HTMLInputElement>('#f-apk').value });
+    await loadFleet();
+  }, 'Salvo'));
+  $$('.node').forEach((li) => {
+    const key = li.dataset.key!;
+    const n = fleetState.view?.nodes.find((x) => (x.dnsName || x.id) === key);
+    if (!n) return;
+    $$('[data-toggle]', li).forEach((b) => b.addEventListener('click', () => {
+      if (fleetState.open.has(key)) fleetState.open.delete(key); else fleetState.open.add(key);
+      screens.aparelhos!();
+    }));
+    $$('[data-act]', li).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); void nodeAction(n, b.dataset.act!, b as HTMLButtonElement, li); }));
+  });
+};
+
+const nodeAction = async (n: FleetNode, act: string, btn: HTMLButtonElement, li: HTMLElement) => {
+  if (act === 'app') return showAndroidQr();
+  if (act === 'local') return run(btn, async () => { await call('fleet_use_local'); state.pair = null; await loadFleet(); }, 'O celular volta a usar este computador');
+  if (act === 'prefs') {
+    const val = (k: string) => $<HTMLInputElement>(`[data-pref="${k}"]`, li).value;
+    return run(btn, async () => {
+      await call('fleet_prefs', { input: { dns: n.dnsName, user: val('user'), transport: val('transport'), httpsPort: Number(val('httpsPort')) || 0 } });
+      await loadFleet();
+    }, 'Salvo');
+  }
+  const action: FleetAction = act === 'install' ? { kind: 'install', serve: !n.url, linger: false } : { kind: act as Exclude<FleetAction['kind'], 'install'> };
+  await openPlan(n, action, btn);
+};
+
+const showAndroidQr = async () => {
+  const url = fleetState.view?.androidUrl ?? '';
+  if (!url) {
+    toast('Coloque o link do app Android em Aparelhos › Avançado.', 'err');
+    return;
+  }
+  try {
+    const svg = await call<string>('fleet_android_qr', { url });
+    const m = modal(`<div class="req"><h3>App Dita para Android</h3><p class="muted">Aponte a câmera do celular para baixar.</p>
+      <div class="qr small-qr">${svg}</div><div class="code-copy"><code>${esc(url)}</code><button class="btn ghost sm" data-a="copy">Copiar</button></div>
+      <div class="row center"><button class="btn primary" data-a="x">Fechar</button></div></div>`);
+    $('[data-a="copy"]', m.el).addEventListener('click', () => void copy(url));
+    $('[data-a="x"]', m.el).addEventListener('click', () => m.close());
+  } catch (e) { toast(errText(e), 'err'); }
+};
+
+const planBody = (p: Plan, n: FleetNode) => {
+  const a = p.action;
+  const opts = a.kind === 'install' ? `<div class="plan-opts">
+      ${toggle('o-serve', a.serve, 'Publicar na tailnet', `Roda <code>tailscale serve --bg --https=${n.httpsPort}</code> lá. Muda o tailscale serve desse computador.`)}
+      ${n.os === 'linux' ? toggle('o-linger', a.linger, 'Manter rodando sem login', 'loginctl enable-linger, sem sudo; se precisar de sudo, o app mostra o comando.') : ''}
+    </div>` : '';
+  return `<div class="plan-head">${nodeIcon(n)}<div class="grow"><h3>${esc(p.title)}</h3><p class="muted">${esc(p.intro)}</p></div></div>
+    <div class="plan-via"><span class="pill soft">via ${esc(p.transport)}</span><span class="mono small">${esc(p.host)}</span></div>
+    ${opts}
+    <ol class="plan-steps">${p.steps.map((s, i) => `<li data-i="${i}"><div class="ps-head"><span class="ps-n">${i + 1}</span><b>${esc(s.label)}</b><span class="ps-st"></span></div>
+      <pre class="cmd">${esc(s.command)}</pre>${s.detail ? `<details class="ps-detail"><summary>PowerShell que vai no -EncodedCommand</summary><pre class="cmd">${esc(s.detail)}</pre></details>` : ''}</li>`).join('')}</ol>
+    ${p.notes.length ? `<ul class="plan-notes">${p.notes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+    <div class="plan-log" hidden><div class="log-head"><b>Progresso</b><span class="muted small">segredos aparecem como ••••</span></div><pre></pre></div>
+    <div class="plan-result" hidden></div>
+    <div class="row end plan-btns"><button class="btn ghost" data-a="cancel">Cancelar</button><button class="btn ${p.danger ? 'danger' : 'primary'}" data-a="run">${esc(p.okLabel)}</button></div>`;
+};
+
+const openPlan = async (n: FleetNode, action: FleetAction, btn?: HTMLButtonElement) => {
+  if (btn) btn.disabled = true;
+  let plan: Plan;
+  try {
+    plan = await call<Plan>('fleet_plan', { dns: n.dnsName, action });
+  } catch (e) {
+    toast(errText(e), 'err');
+    return;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+  let running = false;
+  let finished = false;
+  const m = modal('', { cls: 'wide', sticky: true, onClose: () => { if (finished) void loadFleet(); } });
+  const box = $('.modal', m.el);
+  const render = () => {
+    box.innerHTML = planBody(plan, n);
+    $('[data-a="cancel"]', box).addEventListener('click', () => { if (!running) m.close(); });
+    $('[data-a="run"]', box).addEventListener('click', () => void start());
+    $$('pre.cmd', box).forEach((pre) => { pre.title = 'Clique para ver o comando inteiro'; pre.addEventListener('click', () => pre.classList.add('full')); });
+    for (const id of ['o-serve', 'o-linger']) {
+      document.getElementById(id)?.addEventListener('change', async () => {
+        const next: FleetAction = { kind: 'install', serve: !!$<HTMLInputElement>('#o-serve', box).checked, linger: !!document.querySelector<HTMLInputElement>('#o-linger')?.checked };
+        try { plan = await call<Plan>('fleet_plan', { dns: n.dnsName, action: next }); render(); } catch (e) { toast(errText(e), 'err'); }
+      });
+    }
+  };
+  const start = async () => {
+    if (plan.confirmTwice && !(await confirmDialog(`Desinstalar mesmo de ${plan.nodeName}?`, `<p>${plan.notes.map(esc).join('</p><p>')}</p>`, 'Sim, desinstalar', true))) return;
+    running = true;
+    box.classList.add('running');
+    $$('.plan-opts input', box).forEach((i) => ((i as HTMLInputElement).disabled = true));
+    const runBtn = $<HTMLButtonElement>('[data-a="run"]', box);
+    const cancel = $<HTMLButtonElement>('[data-a="cancel"]', box);
+    runBtn.disabled = true;
+    runBtn.textContent = 'Rodando…';
+    cancel.disabled = true;
+    const logBox = $('.plan-log', box);
+    logBox.hidden = false;
+    const pre = $('pre', logBox);
+    const li = (i: number) => box.querySelector<HTMLElement>(`.plan-steps li[data-i="${i}"]`);
+    const ch = new Channel<RunEvent>();
+    ch.onmessage = (e) => {
+      if (e.type === 'step') { li(e.index)?.classList.add('now'); li(e.index)?.scrollIntoView({ block: 'nearest' }); }
+      if (e.type === 'stepDone') { const el = li(e.index); el?.classList.remove('now'); el?.classList.add(e.ok ? 'ok' : 'fail'); }
+      if (e.type === 'line') { pre.textContent += (pre.textContent ? '\n' : '') + e.text; pre.scrollTop = pre.scrollHeight; }
+    };
+    let out: Outcome;
+    try {
+      out = await call<Outcome>('fleet_run', { planId: plan.id, onEvent: ch });
+    } catch (e) {
+      out = { ok: false, message: errText(e), log: [] };
+    }
+    running = false;
+    finished = true;
+    box.classList.remove('running');
+    const res = $('.plan-result', box);
+    res.hidden = false;
+    res.className = `plan-result ${out.ok ? 'ok' : 'fail'}`;
+    const nodeMissing = !out.ok && out.inspect && !out.inspect.nodeOk;
+    res.innerHTML = `${icon(out.ok, true)}<div class="grow"><b>${esc(out.message)}</b>
+      ${out.manual ? `<div class="code-copy"><code>${esc(out.manual)}</code><button class="btn ghost sm" data-a="copy">Copiar</button></div>` : ''}</div>`;
+    $('[data-a="copy"]', res)?.addEventListener('click', () => void copy(out.manual!));
+    res.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    cancel.hidden = true;
+    runBtn.disabled = false;
+    runBtn.className = 'btn primary';
+    runBtn.textContent = 'Fechar';
+    runBtn.replaceWith(runBtn.cloneNode(true));
+    $('[data-a="run"]', box).addEventListener('click', () => m.close());
+    if (nodeMissing) {
+      const b = document.createElement('button');
+      b.className = 'btn ghost';
+      b.textContent = 'Instalar Node.js…';
+      b.addEventListener('click', () => { m.close(); void openPlan(n, { kind: 'installNode' }); });
+      $('.plan-btns', box).prepend(b);
+    }
+  };
+  render();
+};
+
+const loadFleet = async () => {
+  fleetState.loading = true;
+  if (state.screen === 'aparelhos') screens.aparelhos!();
+  try {
+    fleetState.view = await call<FleetView>('fleet_list');
+    fleetState.error = '';
+  } catch (e) {
+    fleetState.error = errText(e);
+  } finally {
+    fleetState.loading = false;
+  }
+  if (state.screen === 'aparelhos') screens.aparelhos!();
 };
 
 // ---------- Teclado (perfil sincronizado) ----------
@@ -866,12 +1227,18 @@ const boot = async () => {
   setInterval(pollRequests, 1500);
   setInterval(loadProfile, 4000);
   setInterval(() => { if (state.screen === 'rede' || state.screen === 'tailscale') void loadNetwork(); }, 10000);
+  setInterval(() => { if (state.screen === 'aparelhos' && !fleetState.loading && !document.querySelector('.modal-wrap')) void loadFleet(); }, 30000);
 };
 
+const origFleet = screens.aparelhos;
+screens.aparelhos = () => {
+  origFleet!();
+  if (!fleetState.view && !fleetState.loading && !fleetState.error) void loadFleet();
+};
 const origGo = screens.parear;
 screens.parear = () => {
   origGo!();
-  if (!state.pair && state.overview?.relay.running && !state.pairError) void loadPair(false);
+  if (!state.pair && !state.pairError) void loadPair(false);
   if (!state.devices.length) void loadDevices();
 };
 

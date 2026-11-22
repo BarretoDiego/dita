@@ -9,13 +9,17 @@ import { RelayError } from './types.ts';
  *  2. o celular faz POST /v1/pair/claim {secret, device, nonce} e recebe {requestId, code};
  *     code = uint32_be(HMAC_SHA256(hex(secret), nonce)[0..4]) % 1_000_000 (6 dígitos), que o celular confere;
  *  3. a pessoa aprova no desktop vendo o mesmo código;
- *  4. o celular consulta GET /v1/pair/claim/<id>?secret=… e, aprovado, recebe uma única vez o token do aparelho.
+ *  4. o celular consulta GET /v1/pair/claim/<id> (segredo no header X-Pair-Secret ou, legado, em ?secret=) e, aprovado,
+ *     recebe o token do aparelho. O token pode ser reentregue ao mesmo pedido por TOKEN_REDELIVERY_MS depois da
+ *     primeira entrega (resposta perdida no caminho), até o celular confirmar com POST /v1/pair/claim/<id>/ack.
  * O relay só guarda o SHA-256 dos tokens dos aparelhos.
  */
 
 export const SECRET_TTL_MS = 10 * 60_000;
 export const REQUEST_TTL_MS = 2 * 60_000;
 export const MAX_CLAIMS_PER_SECRET = 5;
+/** Janela em que o token aprovado ainda pode ser reentregue ao mesmo pedido. */
+export const TOKEN_REDELIVERY_MS = 60_000;
 
 export type ClaimStatus = 'pending' | 'approved' | 'denied' | 'expired';
 
@@ -45,8 +49,9 @@ interface ClaimRequest {
   createdAt: number;
   expiresAt: number;
   status: ClaimStatus;
-  /** Token entregue uma única vez no polling após a aprovação. */
+  /** Token do aparelho, entregue no polling após a aprovação (reentregável por pouco tempo, até o ack). */
   token?: string;
+  deliveredAt?: number;
 }
 
 export interface PendingRequest {
@@ -124,8 +129,9 @@ export class Pairing {
     const r = this.#pendingOrThrow(id);
     const token = randomBytes(32).toString('hex');
     const device: StoredDevice = { id: randomBytes(8).toString('hex'), name: r.device, createdAt: new Date(this.#now()).toISOString(), tokenHash: sha256(token) };
+    // grava antes de aprovar: um token que some ao reiniciar o relay deixaria o celular sem acesso
+    this.#persist([...this.#devices, device]);
     this.#devices.push(device);
-    this.#save();
     r.status = 'approved';
     r.token = token;
     // segredo de uso único: os outros pedidos dele caem
@@ -143,11 +149,12 @@ export class Pairing {
     return this.#devices.map(({ tokenHash: _h, ...d }) => d);
   }
 
+  /** Revoga e só confirma depois de gravar no disco (falha de gravação vira erro e o aparelho continua valendo). */
   revoke(id: string): boolean {
-    const before = this.#devices.length;
-    this.#devices = this.#devices.filter((d) => d.id !== id);
-    if (this.#devices.length === before) return false;
-    this.#save();
+    const next = this.#devices.filter((d) => d.id !== id);
+    if (next.length === this.#devices.length) return false;
+    this.#persist(next);
+    this.#devices = next;
     return true;
   }
 
@@ -183,11 +190,22 @@ export class Pairing {
       throw new RelayError('unknown_request', 'Pedido de pareamento não encontrado', 404);
     }
     if (r.status === 'approved' && r.token) {
-      const token = r.token;
-      delete r.token; // entregue uma única vez
-      return { status: 'approved', token };
+      const now = this.#now();
+      r.deliveredAt ??= now;
+      if (now - r.deliveredAt <= TOKEN_REDELIVERY_MS) return { status: 'approved', token: r.token };
+      delete r.token; // janela de reentrega acabou
     }
     return { status: r.status };
+  }
+
+  /** O celular guardou o token: apaga a cópia de reentrega. */
+  ack(id: string, secret: string): void {
+    this.#sweep();
+    const r = this.#requests.get(id);
+    if (!r || !sameHash(r.secretHash, sha256((secret ?? '').toLowerCase()))) {
+      throw new RelayError('unknown_request', 'Pedido de pareamento não encontrado', 404);
+    }
+    delete r.token;
   }
 
   // ---------- autenticação ----------
@@ -233,16 +251,26 @@ export class Pairing {
     }
   }
 
-  #save() {
+  /** Grava a lista de forma atômica (tmp + rename). Lança RelayError se não conseguir. */
+  #persist(devices: StoredDevice[]) {
     if (!this.#file) return;
     try {
       mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
-      const tmp = `${this.#file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ devices: this.#devices }, null, 2), { mode: 0o600 });
+      const tmp = `${this.#file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ devices }, null, 2), { mode: 0o600 });
       renameSync(tmp, this.#file);
       chmodSync(this.#file, 0o600);
+    } catch (e) {
+      throw new RelayError('storage_failed', `Não consegui gravar os aparelhos pareados: ${(e as Error).message}`, 500);
+    }
+  }
+
+  /** Gravação de melhor esforço (só o "visto por último"). */
+  #save() {
+    try {
+      this.#persist(this.#devices);
     } catch {
-      // sem disco: os aparelhos continuam valendo em memória até reiniciar
+      // sem disco: o "visto por último" fica só em memória
     }
   }
 }

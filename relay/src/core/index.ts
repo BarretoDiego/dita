@@ -66,7 +66,8 @@ export const createVoiceCoreFrom = (
       const audio = await normalizeAudio(input.audio, { ffmpegBin: opts.ffmpegBin, signal: input.signal });
       const raw = await provider.transcribe(audio, { language, terms: dict.terms, signal: input.signal });
       let text = applyReplacements(raw, dict.replacements);
-      const wantPost = (input.postprocess ?? false) && opts.postprocessEnabled !== false && !!opts.postprocessor;
+      // Motor local existe para o texto não sair da rede: nunca vai para a correção na nuvem.
+      const wantPost = (input.postprocess ?? false) && opts.postprocessEnabled !== false && !!opts.postprocessor && provider.id !== 'local';
       if (wantPost && text) {
         text = applyReplacements(await opts.postprocessor!.correct(text, { language, terms: dict.terms, signal: input.signal }), dict.replacements);
       }

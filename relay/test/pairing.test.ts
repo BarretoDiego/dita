@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHttpHandler } from '../src/core/http.ts';
 import type { VoiceCore } from '../src/core/index.ts';
-import { Pairing, RateLimiter, pairCode, SECRET_TTL_MS, REQUEST_TTL_MS } from '../src/core/pairing.ts';
+import { Pairing, RateLimiter, pairCode, SECRET_TTL_MS, REQUEST_TTL_MS, TOKEN_REDELIVERY_MS } from '../src/core/pairing.ts';
+import { clientIp } from '../src/core/http.ts';
+import type { IncomingMessage } from 'node:http';
+import { chmod, mkdir } from 'node:fs/promises';
 import { startListeners } from '../src/listen.ts';
 
 const MASTER = 'm'.repeat(64);
@@ -47,7 +50,11 @@ test('Pairing: uso único, expiração, limite de claims, revogação, só hash 
   const first = p.poll(c1.requestId, secret);
   assert.equal(first.status, 'approved');
   assert.match(first.token!, /^[0-9a-f]{64}$/);
-  assert.deepEqual(p.poll(c1.requestId, secret), { status: 'approved' }, 'token só uma vez');
+  // resposta perdida: o mesmo pedido recebe o mesmo token de novo dentro da janela
+  assert.deepEqual(p.poll(c1.requestId, secret), first, 'reentrega na janela');
+  now += TOKEN_REDELIVERY_MS + 1;
+  assert.deepEqual(p.poll(c1.requestId, secret), { status: 'approved' }, 'depois da janela, sem token');
+  now -= TOKEN_REDELIVERY_MS + 1;
   assert.deepEqual(p.poll(c2.requestId, secret), { status: 'denied' }, 'outros pedidos do mesmo QR caem');
   assert.throws(() => p.claim({ secret, nonce: nonce() }), (e: { status: number; code: string }) => e.status === 410 && e.code === 'secret_used');
 
@@ -63,6 +70,8 @@ test('Pairing: uso único, expiração, limite de claims, revogação, só hash 
   assert.ok(p.revoke(dev.id));
   assert.ok(!p.matchesDevice(first.token!));
   assert.ok(!p.revoke(dev.id));
+  // reabrir o arquivo: a revogação foi gravada antes de confirmar
+  assert.ok(!new Pairing({ devicesFile: file }).matchesDevice(first.token!), 'revogado também depois de reabrir');
 
   // expiração do segredo e do pedido
   const s2 = p.createSecret().secret;
@@ -116,9 +125,13 @@ test('HTTP: fluxo completo de pareamento v2 e rotas de admin só locais', async 
   const { requestId, code } = (await claim.json()) as { requestId: string; code: string };
   assert.equal(code, pairCode(secret, n));
 
-  const poll = async (s = secret) => fetch(`${base}/v1/pair/claim/${requestId}?secret=${s}`);
+  // segredo no header (celular novo) ou na URL (celular antigo)
+  const poll = async (s = secret) => fetch(`${base}/v1/pair/claim/${requestId}`, { headers: { 'X-Pair-Secret': s } });
+  const pollLegacy = async (s = secret) => fetch(`${base}/v1/pair/claim/${requestId}?secret=${s}`);
   assert.deepEqual(await (await poll()).json(), { status: 'pending' });
+  assert.deepEqual(await (await pollLegacy()).json(), { status: 'pending' });
   assert.equal((await poll('0'.repeat(32))).status, 404);
+  assert.equal((await fetch(`${base}/v1/pair/claim/${requestId}`)).status, 404, 'sem segredo');
 
   // desktop vê o pedido com o mesmo código e aprova
   const pend = (await (await fetch(`${base}/v1/admin/pair/requests`, { headers: admin })).json()) as { requests: { requestId: string; code: string; device: string }[] };
@@ -128,7 +141,11 @@ test('HTTP: fluxo completo de pareamento v2 e rotas de admin só locais', async 
   const done = (await (await poll()).json()) as { status: string; token: string; name: string };
   assert.equal(done.status, 'approved');
   assert.equal(done.name, 'Mac do Diego');
-  assert.deepEqual(await (await poll()).json(), { status: 'approved' }, 'token entregue uma única vez');
+  const again = (await (await pollLegacy()).json()) as { token?: string };
+  assert.equal(again.token, done.token, 'reentregue ao mesmo pedido até o ack');
+  assert.equal((await fetch(`${base}/v1/pair/claim/${requestId}/ack`, { method: 'POST', headers: { 'X-Pair-Secret': '0'.repeat(32) } })).status, 404);
+  assert.equal((await fetch(`${base}/v1/pair/claim/${requestId}/ack`, { method: 'POST', headers: { 'X-Pair-Secret': secret } })).status, 200);
+  assert.deepEqual(await (await poll()).json(), { status: 'approved' }, 'depois do ack, sem token');
   assert.equal((await fetch(`${base}/v1/pair/claim`, json({ secret, device: 'x', nonce: n }))).status, 410);
 
   // token do aparelho vale nas rotas normais, mas não no admin
@@ -155,4 +172,39 @@ test('HTTP: fluxo completo de pareamento v2 e rotas de admin só locais', async 
   // limite por IP nas rotas sem Bearer (5 por minuto neste teste; já foram 5)
   const limited = await fetch(`${base}/v1/pair/claim`, json({ secret: s2, device: 'z', nonce: n }));
   assert.equal(limited.status, 429);
+});
+
+test('Pairing: ack apaga a reentrega; segredo errado no ack é 404', () => {
+  let now = 5_000_000;
+  const p = new Pairing({ now: () => now });
+  const { secret } = p.createSecret();
+  const c = p.claim({ secret, device: 'A', nonce: nonce() });
+  p.approve(c.requestId);
+  assert.ok(p.poll(c.requestId, secret).token);
+  assert.throws(() => p.ack(c.requestId, 'a'.repeat(32)), (e: { status: number }) => e.status === 404);
+  p.ack(c.requestId, secret);
+  assert.deepEqual(p.poll(c.requestId, secret), { status: 'approved' });
+});
+
+test('Pairing: falha ao gravar a revogação vira erro e o aparelho continua valendo', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'relay-pair-ro-'));
+  t.after(async () => { await chmod(join(dir, 'ro'), 0o700).catch(() => {}); await rm(dir, { recursive: true, force: true }); });
+  await mkdir(join(dir, 'ro'));
+  const file = join(dir, 'ro', 'devices.json');
+  const p = new Pairing({ devicesFile: file });
+  const { secret } = p.createSecret();
+  const c = p.claim({ secret, device: 'A', nonce: nonce() });
+  const dev = p.approve(c.requestId);
+  const token = p.poll(c.requestId, secret).token!;
+  await chmod(join(dir, 'ro'), 0o500); // sem escrita na pasta: o rename falha
+  assert.throws(() => p.revoke(dev.id), (e: { status: number; code: string }) => e.status === 500 && e.code === 'storage_failed');
+  assert.ok(p.matchesDevice(token), 'não confirmou, então continua valendo');
+  assert.ok(new Pairing({ devicesFile: file }).matchesDevice(token), 'o arquivo não mudou');
+});
+
+test('clientIp: último salto do X-Forwarded-For atrás do proxy local; senão o socket', () => {
+  const req = (remote: string, headers: Record<string, string>) => ({ socket: { remoteAddress: remote }, headers }) as unknown as IncomingMessage;
+  assert.equal(clientIp(req('127.0.0.1', { 'x-forwarded-for': '6.6.6.6, 100.64.0.7' })), '100.64.0.7', 'o primeiro o cliente pode forjar');
+  assert.equal(clientIp(req('127.0.0.1', { 'tailscale-user-login': 'a@b' })), 'ts:a@b');
+  assert.equal(clientIp(req('192.168.0.9', { 'x-forwarded-for': '1.2.3.4' })), '192.168.0.9', 'fora do loopback o cabeçalho não vale');
 });

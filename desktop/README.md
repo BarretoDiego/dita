@@ -12,6 +12,7 @@ App de desktop (Tauri v2, Rust + TypeScript/Vite) que roda o relay de transcriç
 - **Tailscale**: instalação (por sistema), login, conexão, certificados HTTPS da tailnet. "Instalar Tailscale" pede confirmação e abre `brew install --cask tailscale` (macOS com Homebrew), a página oficial (macOS sem Homebrew) ou `winget install --id tailscale.tailscale -e` (Windows). No Linux o app só mostra o comando oficial; ele nunca roda `sudo`.
 - **Parear celular**: QR grande (válido por 10 min, de uso único), os endereços que estão nele, a impressão digital do certificado, e a lista **Aparelhos pareados** (nome, data, visto por último, **Revogar**). Quando um celular lê o QR, a janela vem para a frente com "‘Galaxy S24’ quer conectar, código 482 913" e os botões **Aprovar** e **Recusar**.
 - **Teclado**: o tema e as preferências do teclado, sincronizados com o celular (`/v1/profile`). Temas prontos (de `shared/themes.json`, a mesma fonte do Android), temas próprios, modo, cor principal, cor alternativa, cor das teclas, acabamento (os 11 de `shared/themes.json`, com rótulos de lá) e iluminação (fixa ou seguindo o movimento, com ângulo; só nos acabamentos brilhantes), com prévia do teclado em HTML/CSS usando a mesma derivação de cores do Android. Mais idioma, motor padrão e motores visíveis, revisão com IA, dicionário, deslizar, vibração, aprender, botão à direita, altura e linha de números. O próprio app usa o tema escolhido.
+- **Aparelhos**: todos os aparelhos da tailnet, com o estado do Dita em cada um; instala, atualiza e gerencia o Dita Server nos outros computadores por SSH. Veja [Aparelhos da tailnet](#aparelhos-da-tailnet).
 - **Logs**: saída do relay, com tokens, chaves, `pair=`/`secret=` e cabeçalhos `Bearer` mascarados (••••).
 
 Fechar a janela só a esconde: o relay continua rodando e o ícone da bandeja tem Abrir, Iniciar/Parar relay e Sair.
@@ -26,6 +27,32 @@ Fechar a janela só a esconde: o relay continua rodando e o ícone da bandeja te
   - `devices.json`: aparelhos pareados, só com o SHA-256 dos tokens.
   - `profile.json`: perfil do teclado.
 - O token mestre nunca sai do computador (não vai no QR). Ele autentica o app na API local do relay e serve para uso manual (ex.: o homelab).
+
+## Aparelhos da tailnet
+
+A tela **Aparelhos** lista todos os nós do `tailscale status --json` (este computador e os peers): nome MagicDNS, sistema, online/offline e quando foi visto, IPs da Tailscale, dono e tags, e se o nó tem **Tailscale SSH** (a Tailscale publica `sshHostKeys` para ele; não existe outro campo por peer que diga isso). Em cada computador online o app testa `GET https://<nó>:<porta>/healthz` sem token e com 2,5 s de limite, nas portas 8460, na porta HTTPS configurada para o nó e na deste app. O `/healthz` só responde `{"ok":true}` e a rota com versão (`/v1/pair`) exige Bearer, então a versão vem da **verificação** por SSH, que fica guardada na config (`fleet.nodes`).
+
+Estados: **Este computador**, **Dita instalado (vX)**, **Desatualizado (vX)** (mais velho que o relay que vem com o app), **Sem Dita**, **Offline** (com "visto há…") e **Celular/tablet** (Android/iOS: sem instalação; "Baixar o app" mostra em QR o link configurado em Aparelhos › Avançado).
+
+Ações por computador: Verificar, Instalar, Atualizar, Reiniciar, Ver logs, Publicar na tailnet, Manter rodando sem login (Linux), Instalar Node.js, Desinstalar e **Usar como servidor do celular**. Em "Acesso por SSH" dá para trocar o usuário remoto (padrão: o seu usuário daqui), o transporte e a porta HTTPS.
+
+### Como roda
+
+- **Transporte**: `tailscale ssh <usuário>@<nó> <comando>` quando o nó tem Tailscale SSH; senão o `ssh` do sistema com as suas chaves/agente: `-T -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new`. Nunca pede senha: se a chave não for aceita, a mensagem diz para rodar `ssh-copy-id usuário@nó` uma vez.
+- **Scripts**: `relay/deploy/remote/linux.sh` ou `macos.sh` + `lib.sh` (bash, compatível com o 3.2 do macOS) e `windows.ps1`. Vão embutidos no app e seguem pelo stdin (`bash -s -- <comando>`; no Windows, `powershell -EncodedCommand` com um trecho que lê o script do stdin), então nada fica salvo lá além do Dita. Comandos: `inspect`, `install <porta> <nome>`, `update`, `restart`, `logs`, `uninstall`, `linger`, `serve <https>`, `pair-secret`, `pair-requests`, `pair-decide`. Saída: linhas `· …` e no fim `DITA_RESULT {json}` ou `DITA_ERROR <código> <mensagem>`.
+- **Pacote**: o app monta um `.tgz` com os mesmos arquivos que empacota (`src/`, `package.json`, `node_modules/ws/`) e envia pelo stdin do ssh para `~/.cache/dita-server/bundle.tgz` (em base64 no Windows). Não usa `scp` nem `tailscale file`.
+- **Instalação** (Dita Server, sem janela): Linux em `~/.local/share/dita-server` com o serviço systemd do usuário `dita-server.service`; macOS no mesmo caminho com o agente `~/Library/LaunchAgents/dev.barreto.dita.server.plist`; Windows em `%LOCALAPPDATA%\dita-server` com a tarefa agendada "Dita Server" ao entrar na conta. Config em `~/.config/dita-server/env` (0600; no Windows, ACL só do usuário). O token é gerado **lá**, com o próprio Node, e nunca é impresso nem passa pelo desktop. O relay escuta só em `127.0.0.1`; publicar na tailnet (`tailscale serve --bg --https=<porta> http://127.0.0.1:<porta>`) é uma opção separada, desmarcável.
+- **Instalação antiga** (`relay/deploy/install.sh`: `~/.local/share/voice-relay/app` + `voice-relay.service`): é detectada como "Dita instalado". **Atualizar** troca só `src/`, `package.json` e `node_modules/ws` e reinicia o `voice-relay.service`; o env, o token, os aparelhos, a unit e os outros `node_modules` ficam. **Instalar** por cima é recusado.
+- **Atualizar** guarda a versão anterior (`app.prev` / `src.prev`) e volta sozinho para ela se a nova não responder no `/healthz` em 15 s.
+- **Node.js**: precisa do 22.6+ lá (o script procura no PATH, nvm, mise, fnm, Volta, Homebrew). Se faltar, o app para e mostra a instrução oficial; "Instalar Node.js" é um plano à parte (nvm na pasta do usuário, ou `winget` no Windows), com o comando exato.
+- **Servidor do celular**: com outro computador escolhido, o QR da aba Parear passa a ter só o endereço dele, e o segredo do QR é criado lá (`pair-secret` por SSH, que fala com a API local de lá usando o token de lá). Os pedidos são lidos por SSH no máximo a cada 3 s, só enquanto o QR vale, e aprovar/recusar roda `pair-decide`. O token do celular é criado lá e vai direto para o celular. Sem isso, só reordenar as URLs não funcionaria: o celular fica com o token de quem aprovou.
+
+### Modelo de segurança
+
+- Toda operação remota abre um **Plano** com os comandos exatos (o argv completo; no Windows também o PowerShell decodificado do `-EncodedCommand`), o transporte e o que muda. Só roda depois da confirmação; **Desinstalar** pede duas vezes. O JS só recebe o texto do plano: o app guarda os comandos e executa pelo id, uma vez, e o plano expira em 10 min.
+- Progresso ao vivo, com toda linha passando pela máscara de segredos (Bearer, JWT, chaves, hex longo, `token=`/`pair=`/`secret=`). Erros em português (chave recusada, ACL da tailnet, host key mudou, tempo esgotado, Node ausente…).
+- Os scripts só mexem nos próprios caminhos e serviço (`safe_rm` recusa qualquer outro caminho); nunca usam `sudo` nem gerenciador de pacotes. Quando o linger precisa de administrador, o app mostra `sudo loginctl enable-linger <usuário>` para você rodar. Usuário e host são validados (sem espaços nem opções disfarçadas).
+- Testes: `cargo test` (parser com uma tailnet de exemplo em `src-tauri/tests/fixtures`, sondagem e execução com runner falso, sem rede) e `bash relay/deploy/remote/test.sh` (roda os scripts de Linux e macOS aqui, com HOME temporário e `systemctl`/`launchctl`/`curl` falsos).
 
 ## Contrato de pareamento (v2)
 
@@ -62,6 +89,16 @@ dita://pair?v=2&name=<nome>&pair=<segredo>&url=<https>&url=<...>&fp=<sha256>
 
 No desktop, o merge de conflito mantém os campos alterados aqui por cima do que veio do celular.
 
+## Modo demonstração
+
+Para ver as telas no navegador, sem o app nativo nem o relay:
+
+```bash
+npm run demo        # DITA_DEMO=1 vite --port 5199 --strictPort → http://127.0.0.1:5199
+```
+
+Um plugin do `vite.config.ts` injeta `dev/tauri-mock.ts` só no servidor de dev e só com `DITA_DEMO=1`; ele simula o backend Tauri (`invoke` e eventos) com dados fictícios (MacBook do Diego, Tailscale pronta, dois celulares pareados, QR de mentira) e, uns 4 s depois de abrir, um pedido de pareamento para mostrar a aprovação. A tela Aparelhos usa uma tailnet fictícia (`dev/fleet-mock.ts`: Mac, homelab Linux com voice-relay v0.2.0, PC Windows sem Dita, VPS offline, Android e iPhone) e finge a execução dos planos. Nada disso entra em `vite build` nem em `tauri build`. Parâmetros opcionais na URL: `?pending=0` (sem pedido de pareamento) ou `?pending=<ms>`, `?relay=off`, `?ts=nohttps|missing`, `?theme=<id>`, `?mode=LIGHT|DARK`, `?slow=<ms>` (ritmo do progresso dos planos) e `?fail=<ação>` (a ação falha no último passo).
+
 ## Desenvolvimento
 
 ```bash
@@ -71,6 +108,7 @@ npm run tauri dev                  # janela com recarga
 npm run tauri build                # macOS: .app e .dmg em src-tauri/target/release/bundle/
 npm test                           # testes Rust (cargo test)
 node --test src/theme.test.ts      # derivação de cores do tema
+bash ../relay/deploy/remote/test.sh  # scripts remotos (Linux/macOS), local e sem rede
 ```
 
 Smoke test sem janela (relay com HTTP + TLS **só em 127.0.0.1**, certificado temporário, QR em PNG; aprova sozinho o primeiro pedido):
@@ -89,4 +127,5 @@ Windows e Linux: `.github/workflows/desktop.yml` compila os três sistemas com `
 - O Node não vai junto: precisa estar instalado. O modelo local (`transcribe-cpp`) também não vai no pacote; para usá-lo, aponte "Pasta do relay" para um checkout com `npm install` completo.
 - No modo rede local, o firewall do sistema pode pedir permissão para o Node. Se o IP do computador mudar, gere um QR novo (o certificado continua o mesmo, só a URL muda).
 - No macOS, ler o login do Claude no Keychain faz o sistema pedir permissão para o Node na primeira vez.
+- Aparelhos: no Windows o Dita Server roda com a conta aberta (tarefa agendada "ao entrar", sem administrador); no Linux sem linger, para quando a última sessão fecha. A CLI da Tailscale do app da App Store pode não ter `tailscale ssh`: troque o acesso do aparelho para ssh comum.
 - O ícone da bandeja é o ícone colorido do app (não um ícone monocromático de modelo).

@@ -65,6 +65,7 @@ export const validateProfile = (p: unknown): string[] => {
   opt('kbSize', oneOf(['COMPACT', 'NORMAL', 'TALL']));
   opt('lightMotion', isBool);
   opt('lightAngle', (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 359);
+  opt('keyFont', isStr(64));
   return errs;
 };
 

@@ -53,12 +53,27 @@ export const isLocalRequest = (req: IncomingMessage): boolean =>
   !('encrypted' in req.socket && (req.socket as { encrypted?: boolean }).encrypted) &&
   !req.headers['x-forwarded-for'] && !req.headers['forwarded'] && !req.headers['tailscale-user-login'];
 
-/** IP do cliente para o limite de taxa (atrás do tailscale serve, o primeiro X-Forwarded-For). */
+/**
+ * Chave do cliente para o limite de taxa. Atrás de um proxy local (tailscale serve), vale o ÚLTIMO salto do
+ * X-Forwarded-For (o que o proxy viu; os anteriores o cliente pode inventar) ou, sem ele, o login do Tailscale.
+ * Fora disso, o endereço do socket.
+ */
 export const clientIp = (req: IncomingMessage): string => {
   const remote = req.socket.remoteAddress ?? '?';
+  if (!isLoopback(remote)) return remote;
   const xff = req.headers['x-forwarded-for'];
-  if (isLoopback(remote) && xff) return String(Array.isArray(xff) ? xff[0] : xff).split(',')[0]!.trim();
+  const hops = (Array.isArray(xff) ? xff.join(',') : xff ?? '').split(',').map((h) => h.trim()).filter(Boolean);
+  if (hops.length) return hops[hops.length - 1]!;
+  const login = req.headers['tailscale-user-login'];
+  if (login) return `ts:${Array.isArray(login) ? login[0] : login}`;
   return remote;
+};
+
+/** Segredo do pareamento: header X-Pair-Secret (preferido) ou ?secret= (celulares antigos). */
+const pairSecretOf = (req: IncomingMessage, url: URL): string => {
+  const h = req.headers['x-pair-secret'];
+  const v = Array.isArray(h) ? h[0] : h;
+  return v?.trim() || url.searchParams.get('secret') || '';
 };
 
 const readJson = async (req: IncomingMessage, limit = 4096): Promise<Record<string, unknown>> => {
@@ -126,7 +141,7 @@ export const decodeDictionaryHeader = (value: string | string[] | undefined): st
  *  GET  {base}/healthz
  *  GET  {base}/v1/providers
  *  GET  {base}/v1/pair      → { name, version, providers }
- *  POST {base}/v1/pair/claim, GET {base}/v1/pair/claim/<id>?secret=   (sem Bearer; pareamento v2)
+ *  POST {base}/v1/pair/claim, GET {base}/v1/pair/claim/<id> (X-Pair-Secret ou ?secret=), POST …/<id>/ack   (sem Bearer; pareamento v2)
  *  /v1/admin/...  (só local + token mestre: segredo do QR, aprovar/recusar, aparelhos)
  *  POST {base}/v1/transcribe?provider=chatgpt&language=pt-BR&postprocess=1   (corpo: áudio, ex. audio/wav)
  *  POST {base}/v1/sticker?start=0&duration=5   (corpo: imagem ou vídeo curto; resposta: image/webp 512x512)
@@ -162,11 +177,19 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
         send(res, 202, pairing.claim({ secret: body.secret, device: body.device, nonce: body.nonce }));
         return true;
       }
+      const ackMatch = /^\/v1\/pair\/claim\/([0-9a-f]{32})\/ack$/.exec(path);
+      if (pairing && ackMatch) {
+        if (req.method !== 'POST') { send(res, 405, { error: 'method_not_allowed' }); return true; }
+        if (!pollLimit.allow(clientIp(req))) throw new RelayError('rate_limited', 'Muitas consultas; espere um minuto', 429);
+        pairing.ack(ackMatch[1]!, pairSecretOf(req, url));
+        send(res, 200, { ok: true });
+        return true;
+      }
       const claimMatch = /^\/v1\/pair\/claim\/([0-9a-f]{32})$/.exec(path);
       if (pairing && claimMatch) {
         if (req.method !== 'GET') { send(res, 405, { error: 'method_not_allowed' }); return true; }
         if (!pollLimit.allow(clientIp(req))) throw new RelayError('rate_limited', 'Muitas consultas; espere um minuto', 429);
-        const r = pairing.poll(claimMatch[1]!, url.searchParams.get('secret') ?? '');
+        const r = pairing.poll(claimMatch[1]!, pairSecretOf(req, url));
         send(res, 200, r.status === 'approved' && r.token ? { status: r.status, token: r.token, name: pair.name } : { status: r.status });
         return true;
       }

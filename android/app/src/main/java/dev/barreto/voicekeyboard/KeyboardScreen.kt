@@ -23,6 +23,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -30,6 +31,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +54,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.graphics.graphicsLayer
@@ -66,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -165,7 +172,7 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 val gear: @Composable () -> Unit = { StripIcon(Icons.Outlined.Settings, "Configurações do Dita", onClick = ime::openSettings) }
                 val micOrSpacer: @Composable () -> Unit = { if (ime.field.voice) mic() else Spacer(Modifier.width(44.dp)) }
                 if (right) gear() else micOrSpacer()
-                Suggestions(ime, Modifier.weight(1f))
+                StripCenter(ime, Modifier.weight(1f))
                 androidx.compose.animation.AnimatedVisibility(
                     visible = ime.emojiSuggestion != null,
                     enter = scaleIn(Motion.settle, initialScale = 0.4f) + fadeIn(tween(120)),
@@ -197,6 +204,112 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 ),
             ) { emoji: Boolean ->
                 if (emoji) EmojiPanel(ime) else KeysPanel(ime)
+            }
+        }
+    }
+}
+
+/** Meio da barra: logins do gerenciador de senhas, o atalho do Bitwarden ou as palavras sugeridas. */
+@Composable
+private fun StripCenter(ime: VoiceImeService, modifier: Modifier) {
+    val chips = ime.inlineChips
+    when {
+        chips.isNotEmpty() -> InlineAutofillRow(chips, modifier)
+        ime.bitwardenFallback -> BitwardenShortcut(ime, modifier)
+        else -> Suggestions(ime, modifier)
+    }
+}
+
+/**
+ * Sugestões do preenchimento automático (Bitwarden). Cada chip é uma janela do sistema:
+ * o conteúdo e o toque ficam com o Android, o Dita só posiciona e anima.
+ */
+@Composable
+private fun InlineAutofillRow(chips: List<InlineChip>, modifier: Modifier) {
+    val kc = LocalKeyColors.current
+    val scrolling = chips.filter { !it.pinned }
+    val pinned = chips.filter { it.pinned }
+    val appear = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow)) }
+    Row(
+        modifier.fillMaxHeight().semantics { contentDescription = "Sugestões do gerenciador de senhas" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.Key, null, tint = kc.onBoardHint,
+            modifier = Modifier
+                .padding(start = 6.dp, end = 8.dp)
+                .size(18.dp)
+                .graphicsLayer {
+                    alpha = appear.value.coerceIn(0f, 1f)
+                    scaleX = 0.6f + 0.4f * appear.value
+                    scaleY = 0.6f + 0.4f * appear.value
+                    rotationZ = (1f - appear.value) * -35f
+                },
+        )
+        Row(
+            Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            scrolling.forEachIndexed { i, c -> key(c.id) { InlineChipView(c, i) } }
+        }
+        pinned.forEachIndexed { i, c ->
+            key(c.id) {
+                Spacer(Modifier.width(6.dp))
+                InlineChipView(c, scrolling.size + i)
+            }
+        }
+        Spacer(Modifier.width(4.dp))
+    }
+}
+
+@Composable
+private fun InlineChipView(chip: InlineChip, index: Int) {
+    val shift = with(androidx.compose.ui.platform.LocalDensity.current) { 18.dp.toPx() }
+    AndroidView(
+        factory = { _ ->
+            (chip.view.parent as? android.view.ViewGroup)?.removeView(chip.view)
+            chip.view.apply {
+                // Entra deslizando da direita, um chip depois do outro (respeita "remover animações").
+                alpha = 0f
+                translationX = shift
+                animate().alpha(1f).translationX(0f)
+                    .setStartDelay(index * 45L).setDuration(260)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+                    .start()
+            }
+        },
+    )
+}
+
+/** Campo de senha ou login sem sugestão em linha: atalho para abrir o Bitwarden. */
+@Composable
+private fun BitwardenShortcut(ime: VoiceImeService, modifier: Modifier) {
+    val kc = LocalKeyColors.current
+    val chipH = LocalKbDims.current.strip - 12.dp
+    // Espera um instante: se o Bitwarden mandar sugestões, elas entram no lugar sem piscar.
+    var shown by remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(450); shown = true }
+    Box(modifier.fillMaxHeight().padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = shown,
+            enter = fadeIn(tween(180)) + slideInHorizontally(tween(260)) { it / 5 },
+        ) {
+            Row(
+                Modifier
+                    .height(chipH)
+                    .clip(RoundedCornerShape(Radii.key))
+                    .background(kc.key)
+                    .pressable("Abrir o Bitwarden", 0.94f, onClick = ime::openBitwarden)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Key, null, tint = kc.label, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Bitwarden", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = kc.label, maxLines = 1)
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = kc.hint, modifier = Modifier.size(14.dp))
             }
         }
     }
@@ -302,6 +415,8 @@ private fun ProviderChip(p: ProviderId, selected: Boolean, onClick: () -> Unit) 
     }
 }
 
+// O texto sai da fase atual; o alvo do AnimatedContent só dispara a troca animada.
+@Suppress("UnusedContentLambdaTargetStateParameter")
 @Composable
 private fun Hint(ime: VoiceImeService, height: androidx.compose.ui.unit.Dp, modifier: Modifier) {
     val phase = ime.phase

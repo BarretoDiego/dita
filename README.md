@@ -150,6 +150,14 @@ Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
   - *Link de pacote*: cole um `signal.art/addstickers/#pack_id=…&pack_key=…`.
 - **Adicionar ao WhatsApp**: botão em cada pacote com 3 ou mais figurinhas. Usa o contrato oficial dos apps de figurinhas do WhatsApp (ContentProvider `dev.barreto.voicekeyboard.stickercontentprovider`). Estáticas e animadas ficam em pacotes separados, como o WhatsApp exige.
 
+### Senhas (Bitwarden)
+O Dita mostra os logins do Bitwarden na barra do teclado, como o Gboard. O teclado **nunca lê nem guarda senhas**: usa a API de sugestões em linha do Android 11+ (`onCreateInlineSuggestionsRequest`), e cada chip é uma janela desenhada pelo sistema com as cores das teclas do tema. Tocar num chip preenche o campo direto pelo Android.
+- **Configurações > Senhas** mostra o estado ao vivo (Bitwarden instalado? é o serviço de preenchimento?) e os passos com botões: instalar, entrar na conta, usar como preenchimento automático e mostrar no teclado.
+- **Preenchimento automático**: no Bitwarden, Configurações > Preenchimento automático > ligar *Serviços de preenchimento automático* (abre o diálogo do sistema; nenhum app pode escolher outro como padrão). Ou pelo Android (One UI): Configurações > Gerenciamento geral > Senhas, chaves de acesso e preenchimento automático > Serviço preferido > Bitwarden.
+- **Na barra do teclado**: no Bitwarden, Configurações > Preenchimento automático > ligar *Usar preenchimento automático em linha*. No Dita, "Sugestões no teclado" (ligado por padrão, sincroniza com o Desktop como `inlineAutofill`).
+- **Atalho**: em campo de senha, e-mail ou usuário sem sugestão, a barra mostra um chip **Bitwarden** que abre o app.
+- No Android 14+ o app nem sempre consegue ler qual é o serviço de preenchimento; nesse caso a tela diz que não dá para confirmar daqui, em vez de chutar.
+
 ### Build (Mac)
 ```bash
 cd android

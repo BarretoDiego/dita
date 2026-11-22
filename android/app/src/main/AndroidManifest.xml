@@ -9,6 +9,9 @@
     <queries>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
+        <!-- Bitwarden: conferir se está instalado e abrir o app (Configurações > Senhas). -->
+        <package android:name="com.x8bit.bitwarden" />
+        <package android:name="com.x8bit.bitwarden.beta" />
     </queries>
 
     <application

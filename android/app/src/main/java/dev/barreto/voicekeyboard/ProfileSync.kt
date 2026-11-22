@@ -45,6 +45,7 @@ object ProfileSync {
             .put("glide", s.glide)
             .put("haptics", s.haptics)
             .put("learn", s.learn)
+            .put("inlineAutofill", s.inlineAutofill)
             .put("toggleRight", s.toggleRight)
             .put("kbSize", s.kbSize.name)
             .put("numberRow", s.numberRow)
@@ -91,6 +92,7 @@ object ProfileSync {
         if (p.has("glide")) out = out.copy(glide = p.getBoolean("glide"))
         if (p.has("haptics")) out = out.copy(haptics = p.getBoolean("haptics"))
         if (p.has("learn")) out = out.copy(learn = p.getBoolean("learn"))
+        if (p.has("inlineAutofill")) out = out.copy(inlineAutofill = p.getBoolean("inlineAutofill"))
         if (p.has("toggleRight")) out = out.copy(toggleRight = p.getBoolean("toggleRight"))
         runCatching { KbSize.valueOf(p.getString("kbSize")) }.getOrNull()?.let { out = out.copy(kbSize = it) }
         if (p.has("numberRow")) out = out.copy(numberRow = p.getBoolean("numberRow"))

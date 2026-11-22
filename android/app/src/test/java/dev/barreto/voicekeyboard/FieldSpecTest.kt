@@ -141,3 +141,16 @@ class ProfileSyncTest {
         assertFalse(json.toString().contains("token"))
     }
 }
+
+class SymbolPageHintsTest {
+    /** Na página de símbolos, a dica da linha de números não repete o que já está na linha de baixo. */
+    @Test fun numberRowOffersNewSymbolsOnSymbolPages() {
+        for (page in listOf(Page.SYMBOLS, Page.SYMBOLS2)) for (nr in listOf(true, false)) {
+            val keys = KeyLayout.keys(page, nr)
+            val visible = keys.filter { it.row > 0 && it.kind == KeyKind.CHAR }.map { it.label }.toSet()
+            keys.filter { it.row == 0 && it.variants.isNotEmpty() }.forEach { k ->
+                assertFalse("$page ${k.label}: ${k.variants.first()} já está visível", k.variants.first() in visible)
+            }
+        }
+    }
+}

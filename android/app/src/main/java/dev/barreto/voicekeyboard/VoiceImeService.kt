@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -41,6 +42,9 @@ sealed interface Phase {
     data class Message(val text: String, val isError: Boolean, val openSettings: Boolean = false) : Phase
     data class Done(val text: String, val provider: ProviderId, val elapsedMs: Long) : Phase
 }
+
+/** Sugestão do preenchimento automático já desenhada pelo sistema (o Dita nunca vê o conteúdo). */
+class InlineChip(val id: Long, val view: android.widget.inline.InlineContentView, val pinned: Boolean)
 
 enum class Shift { OFF, ONCE, LOCK }
 enum class EnterAction { RETURN, SEARCH, SEND, GO, NEXT, PREVIOUS, DONE }
@@ -82,6 +86,15 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Tipo do campo atual: layout e o que fica ligado. */
     var field by mutableStateOf(FieldSpec.DEFAULT)
         private set
+
+    // ---- Senhas (Bitwarden) ----
+    /** Chips do preenchimento automático (sugestões em linha) para o campo atual. */
+    var inlineChips by mutableStateOf<List<InlineChip>>(emptyList())
+        private set
+    /** Campo de login/senha sem sugestão em linha: mostra o atalho "Bitwarden" se ele estiver instalado. */
+    var bitwardenFallback by mutableStateOf(false)
+        private set
+    private var inlineGen = 0L
 
     /** Altura da barra de navegação (px): a janela do teclado desenha por baixo dela. */
     var navInsetPx by androidx.compose.runtime.mutableIntStateOf(0)
@@ -298,6 +311,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val opts = info?.imeOptions ?: 0
         field = FieldSpec.from(type, opts)
         plainField = !field.suggestions
+        bitwardenFallback = Bitwarden.wantsFallback(field.kind, info?.hintText?.toString()) && Bitwarden.installedPackage(this) != null
         page = field.page
         // Senha nunca vai para a nuvem: sai do ditado.
         if (!field.voice && mode == KbMode.VOICE) mode = KbMode.KEYS
@@ -325,6 +339,144 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
         if (shift != Shift.LOCK) autoShift()
         refreshSuggestions()
+    }
+
+    // ---- Preenchimento automático em linha (Android 11+) ----
+
+    /**
+     * O sistema pergunta como desenhar as sugestões do serviço de preenchimento (Bitwarden).
+     * Os chips usam a cor das teclas do tema atual e cabem na barra de sugestões.
+     */
+    override fun onCreateInlineSuggestionsRequest(uiExtras: android.os.Bundle): android.view.inputmethod.InlineSuggestionsRequest? {
+        val s = prefs.load()
+        if (!s.inlineAutofill) return null
+        if (!androidx.autofill.inline.UiVersions.getVersions(uiExtras).contains(androidx.autofill.inline.UiVersions.INLINE_UI_VERSION_1)) return null
+        return runCatching { buildInlineRequest(s) }.getOrNull()
+    }
+
+    // Os builders do androidx.autofill herdam setBackground/setPadding de BaseBuilder (restrito à
+    // biblioteca); o lint acusa a chamada pela subclasse, que é a API pública documentada.
+    @android.annotation.SuppressLint("RestrictedApi")
+    private fun buildInlineRequest(s: AppSettings): android.view.inputmethod.InlineSuggestionsRequest {
+        val conf = resources.configuration
+        val dark = when (s.themeMode) {
+            ThemeMode.SYSTEM -> conf.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+        }
+        val kc = s.appearance.keyColors(dark)
+        val density = resources.displayMetrics.density
+        fun px(dp: Float) = (dp * density + 0.5f).toInt()
+        val landscape = conf.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val dims = KbDims.compute(s.kbSize, s.numberRow, landscape, conf.screenHeightDp)
+        // Mesma altura das palavras sugeridas: a barra menos 6 dp em cima e embaixo.
+        val chipH = px(dims.strip.value - 12f).coerceAtLeast(px(24f))
+        val screenW = resources.displayMetrics.widthPixels
+        val minSize = android.util.Size(px(40f), chipH)
+        val maxSize = android.util.Size((screenW - px(44f * 2 + 48f)).coerceAtLeast(px(120f)), chipH)
+
+        val label = kc.label.toArgb()
+        val hint = kc.hint.toArgb()
+        val bg = android.graphics.drawable.Icon.createWithResource(this, R.drawable.inline_chip_bg).setTint(kc.key.toArgb())
+        val chip = androidx.autofill.inline.common.ViewStyle.Builder()
+            .setBackground(bg)
+            .setPadding(px(12f), 0, px(12f), 0)
+            .build()
+        val title = androidx.autofill.inline.common.TextViewStyle.Builder()
+            .setTextColor(label)
+            .setTextSize(14f)
+            .setTypeface("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            .build()
+        val subtitle = androidx.autofill.inline.common.TextViewStyle.Builder()
+            .setTextColor(hint)
+            .setTextSize(12f)
+            .setLayoutMargin(px(6f), 0, 0, 0)
+            .build()
+        val startIcon = androidx.autofill.inline.common.ImageViewStyle.Builder()
+            .setMaxWidth(px(20f)).setMaxHeight(px(20f))
+            .setLayoutMargin(0, 0, px(8f), 0)
+            .build()
+        val endIcon = androidx.autofill.inline.common.ImageViewStyle.Builder()
+            .setMaxWidth(px(20f)).setMaxHeight(px(20f))
+            .setLayoutMargin(px(8f), 0, 0, 0)
+            .build()
+        val singleChip = androidx.autofill.inline.common.ViewStyle.Builder()
+            .setBackground(android.graphics.drawable.Icon.createWithResource(this, R.drawable.inline_chip_bg).setTint(kc.key.toArgb()))
+            .setPadding(px(10f), 0, px(10f), 0)
+            .build()
+        val singleIcon = androidx.autofill.inline.common.ImageViewStyle.Builder()
+            .setMaxWidth(px(22f)).setMaxHeight(px(22f))
+            .build()
+        val style = androidx.autofill.inline.v1.InlineSuggestionUi.newStyleBuilder()
+            .setChipStyle(chip)
+            .setTitleStyle(title)
+            .setSubtitleStyle(subtitle)
+            .setStartIconStyle(startIcon)
+            .setEndIconStyle(endIcon)
+            .setSingleIconChipStyle(singleChip)
+            .setSingleIconChipIconStyle(singleIcon)
+            .build()
+        val styles = androidx.autofill.inline.UiVersions.newStylesBuilder().addStyle(style).build()
+        // A última especificação vale para as sugestões além da lista.
+        val spec = android.widget.inline.InlinePresentationSpec.Builder(minSize, maxSize).setStyle(styles).build()
+        return android.view.inputmethod.InlineSuggestionsRequest.Builder(listOf(spec))
+            .setMaxSuggestionCount(MAX_INLINE)
+            .build()
+    }
+
+    /** Desenha cada sugestão (o conteúdo fica com o sistema) e troca a barra de palavras pelos chips. */
+    override fun onInlineSuggestionsResponse(response: android.view.inputmethod.InlineSuggestionsResponse): Boolean {
+        val list = response.inlineSuggestions.take(MAX_INLINE)
+        val gen = ++inlineGen
+        if (list.isEmpty()) {
+            inlineChips = emptyList()
+            return false
+        }
+        val views = arrayOfNulls<android.widget.inline.InlineContentView>(list.size)
+        var pending = list.size
+        val wrap = android.util.Size(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        list.forEachIndexed { i, sug ->
+            val ok = runCatching {
+                sug.inflate(this, wrap, mainExecutor) { v ->
+                    if (gen != inlineGen) return@inflate
+                    views[i] = v
+                    if (--pending == 0) publishInline(gen, list, views)
+                }
+            }.isSuccess
+            if (!ok && --pending == 0) publishInline(gen, list, views)
+        }
+        return true
+    }
+
+    private fun publishInline(
+        gen: Long,
+        list: List<android.view.inputmethod.InlineSuggestion>,
+        views: Array<android.widget.inline.InlineContentView?>,
+    ) {
+        if (gen != inlineGen) return
+        val chips = list.indices.mapNotNull { i -> views[i]?.let { InlineChip(gen * 100 + i, it, list[i].info.isPinned) } }
+        // Fixos (ex.: "abrir o cofre") vão para o fim, fora da rolagem.
+        inlineChips = chips.filter { !it.pinned } + chips.filter { it.pinned }
+    }
+
+    private fun clearInline() {
+        inlineGen++
+        inlineChips = emptyList()
+    }
+
+    /** Atalho da barra em campos de login sem sugestão: abre o Bitwarden. */
+    fun openBitwarden() {
+        haptic()
+        if (!Bitwarden.open(this)) {
+            feel(Haptic.REJECT)
+            android.widget.Toast.makeText(this, "Não deu para abrir o Bitwarden", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onFinishInput() {
+        super.onFinishInput()
+        clearInline()
+        bitwardenFallback = false
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -827,5 +979,6 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     companion object {
         const val HOLD_THRESHOLD_MS = 350L
         const val MIN_AUDIO_MS = 300L
+        const val MAX_INLINE = 6
     }
 }

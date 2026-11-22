@@ -41,6 +41,25 @@ object KeyLayout {
 
     private fun numberRow() = numberSymbols.mapIndexed { i, (d, sym) -> Key(KeyKind.CHAR, d, 0, i.toFloat(), 1f, listOf(sym)) }
 
+    /**
+     * Nas páginas de símbolos, ! @ # $ já estão na linha de baixo: aqui o "segurar" oferece
+     * expoentes e frações (a dica do canto mostra o primeiro).
+     */
+    val numberAlternates: List<Pair<String, List<String>>> = listOf(
+        "1" to listOf("¹", "½", "⅓", "¼", "⅛"),
+        "2" to listOf("²", "⅔"),
+        "3" to listOf("³", "¾", "⅜"),
+        "4" to listOf("⁴"),
+        "5" to listOf("⁵", "⅝"),
+        "6" to listOf("⁶"),
+        "7" to listOf("⁷", "⅞"),
+        "8" to listOf("⁸", "∞"),
+        "9" to listOf("⁹"),
+        "0" to listOf("⁰", "∅", "ⁿ"),
+    )
+
+    private fun numberRowAlt() = numberAlternates.mapIndexed { i, (d, v) -> Key(KeyKind.CHAR, d, 0, i.toFloat(), 1f, v) }
+
     private fun bottomRow(toggle: Key) = listOf(
         toggle,
         Key(KeyKind.EMOJI, "", 4, 1.5f, 1f),
@@ -61,7 +80,7 @@ object KeyLayout {
     }
 
     val symbols: List<Key> = buildList {
-        addAll(numberRow())
+        addAll(numberRowAlt())
         addAll(charRow(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"), 1, 0f))
         addAll(charRow(listOf("%", "=", "*", "\"", "'", ":", ";", "!", "?", "~"), 2, 0f))
         add(Key(KeyKind.TO_SYMBOLS2, "=\\<", 3, 0f, 1.5f))
@@ -71,7 +90,7 @@ object KeyLayout {
     }
 
     val symbols2: List<Key> = buildList {
-        addAll(numberRow())
+        addAll(numberRowAlt())
         addAll(charRow(listOf("`", "^", "€", "£", "¥", "°", "•", "§", "¶", "\\"), 1, 0f))
         addAll(charRow(listOf("©", "®", "™", "«", "»", "…", "—", "¿", "¡", "·"), 2, 0f))
         add(Key(KeyKind.TO_SYMBOLS, "?123", 3, 0f, 1.5f))
@@ -89,7 +108,7 @@ object KeyLayout {
     }
 
     private val symbolsNoNumbers: List<Key> = buildList {
-        addAll(numberRow())
+        addAll(numberRowAlt())
         addAll(charRow(listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"), 1, 0f))
         add(Key(KeyKind.TO_SYMBOLS2, "=\\<", 2, 0f, 1.5f))
         addAll(charRow(listOf("*", "\"", "'", ":", ";", "!", "?"), 2, 1.5f))

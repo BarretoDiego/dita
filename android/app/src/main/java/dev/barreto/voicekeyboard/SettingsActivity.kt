@@ -319,7 +319,7 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
                 Spacer(Modifier.width(16.dp))
                 Column {
                     Text("Dita", style = MaterialTheme.typography.displaySmall, color = c.onBackground)
-                    Text("Você fala. O Dita escreve.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                    Text("O teclado que te entende.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -446,6 +446,8 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
                     }
                 }
             }
+
+            Section("Senhas") { PasswordsSection(s) { s = it } }
 
             Section("Figurinhas") {
                 val count = remember { StickerStore(ctx).packs().size }

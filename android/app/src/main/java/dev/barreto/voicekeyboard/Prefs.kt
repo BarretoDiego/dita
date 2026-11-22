@@ -35,6 +35,8 @@ data class AppSettings(
     val glide: Boolean = true,
     val haptics: Boolean = true,
     val learn: Boolean = true,
+    /** Logins do serviço de preenchimento (Bitwarden) na barra do teclado. */
+    val inlineAutofill: Boolean = true,
     /** Botão de troca (microfone/teclado) à direita; configurações à esquerda. Bom para destros. */
     val toggleRight: Boolean = true,
     val kbSize: KbSize = KbSize.NORMAL,
@@ -144,6 +146,7 @@ class Prefs(context: Context) {
             glide = sp.getBoolean("glide", d.glide),
             haptics = sp.getBoolean("haptics", d.haptics),
             learn = sp.getBoolean("learn", d.learn),
+            inlineAutofill = sp.getBoolean("inlineAutofill", d.inlineAutofill),
             toggleRight = sp.getBoolean("toggleRight", d.toggleRight),
             kbSize = runCatching { KbSize.valueOf(sp.getString("kbSize", null)!!) }.getOrDefault(d.kbSize),
             numberRow = sp.getBoolean("numberRow", d.numberRow),
@@ -197,6 +200,7 @@ class Prefs(context: Context) {
             putBoolean("glide", s.glide)
             putBoolean("haptics", s.haptics)
             putBoolean("learn", s.learn)
+            putBoolean("inlineAutofill", s.inlineAutofill)
             putBoolean("toggleRight", s.toggleRight)
             putString("kbSize", s.kbSize.name)
             putBoolean("numberRow", s.numberRow)

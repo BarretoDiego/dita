@@ -85,6 +85,8 @@ dependencies {
     implementation("androidx.savedstate:savedstate-ktx:1.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("androidx.core:core-ktx:1.16.0")
+    // Sugestões em linha do preenchimento automático (Bitwarden) na barra do teclado.
+    implementation("androidx.autofill:autofill:1.3.0")
     // Recorte de fundo das figurinhas (no aparelho, via Google Play services).
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
     // Leitor de QR do pareamento (Google code scanner: sem permissão de câmera no app).

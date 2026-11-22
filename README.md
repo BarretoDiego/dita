@@ -12,7 +12,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 - `desktop/`: Dita Desktop (Tauri), roda o relay no seu computador e pareia o celular por QR.
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/dita-0.10.0.apk` é o instalador que permite parear pelo QR do Dita Desktop. O instalador pessoal `dist/dita-0.10.0-pessoal.apk` já inclui a URL e o token do relay do dono.
+- `dist/dita-0.10.1.apk` é o instalador que permite parear pelo QR do Dita Desktop. O instalador pessoal `dist/dita-0.10.1-pessoal.apk` já inclui a URL e o token do relay do dono.
 - `docs/brand/`: ícone (SVG e PNG 512) e imagem de divulgação.
 
 ## Providers: o que cada um usa
@@ -219,7 +219,7 @@ Dados embutidos em `app/src/main/assets/`:
 - `emoji.tsv`: Unicode 16 (`emoji-test.txt`) + nomes e palavras-chave em português do CLDR 46.
 
 ### Instalar no S24
-Com o S24 conectado e a depuração USB autorizada, execute `adb install -r dist/dita-0.10.0.apk` a partir da raiz do projeto. A assinatura e o identificador `dev.barreto.voicekeyboard` permitem atualizar a instalação e preservar as preferências. Para instalar a edição pessoal no seu próprio aparelho, use `dist/dita-0.10.0-pessoal.apk`. Esse arquivo contém a credencial do seu relay.
+Com o S24 conectado e a depuração USB autorizada, execute `adb install -r dist/dita-0.10.1.apk` a partir da raiz do projeto. A assinatura e o identificador `dev.barreto.voicekeyboard` permitem atualizar a instalação e preservar as preferências. Para instalar a edição pessoal no seu próprio aparelho, use `dist/dita-0.10.1-pessoal.apk`. Esse arquivo contém a credencial do seu relay.
 
 ### Zero configuração
 O build pessoal (`-Pdita.personal=true`) embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:

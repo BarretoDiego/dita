@@ -290,7 +290,7 @@ internal fun ServerPane(
                     Button(onClick = onScan, enabled = pairing == null) {
                         Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (s.isConfigured) "Parear de novo" else "Ler QR")
+                        Text(if (s.pairedName.isNotBlank()) "Parear de novo" else "Ler QR")
                     }
                     if (server is Server.Offline && s.isConfigured) {
                         FilledTonalButton(onClick = onRetry) { Text("Tentar de novo") }

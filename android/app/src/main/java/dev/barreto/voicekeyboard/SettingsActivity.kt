@@ -75,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -111,6 +112,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+
+/** O leitor do Google abre outra Activity. O QR aguarda em memória até os ajustes serem desbloqueados. */
+class PairScanResult : androidx.lifecycle.ViewModel() {
+    private val code = MutableStateFlow<String?>(null)
+    val pending = code.asStateFlow()
+    fun receive(raw: String) { code.value = raw }
+    fun take(): String? = code.getAndUpdate { null }
+}
 
 class SettingsActivity : ComponentActivity() {
     private val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -135,12 +147,13 @@ class SettingsActivity : ComponentActivity() {
         } else null
         pageKey = savedInstanceState?.getInt("settingsPageKey") ?: 0
         val prefs = Prefs(this)
+        val scanResult = androidx.lifecycle.ViewModelProvider(this)[PairScanResult::class.java]
         setContent {
             val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
             if (unlocked) {
                 pages.SaveableStateProvider(pageKey) {
                     var look by remember { mutableStateOf(prefs.load().appearance) }
-                    VoiceTheme(look.mode, look, forApp = true) { SettingsScreen(prefs, openAppearance) { look = it } }
+                    VoiceTheme(look.mode, look, forApp = true) { SettingsScreen(prefs, openAppearance, scanResult) { look = it } }
                 }
             } else {
                 MaterialTheme {
@@ -279,7 +292,7 @@ private fun Context.hasMic(): Boolean =
 
 
 @Composable
-private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppearance: (Appearance) -> Unit = {}) {
+private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean, scanResult: PairScanResult, onAppearance: (Appearance) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var s by remember { mutableStateOf(prefs.load()) }
@@ -378,12 +391,17 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppe
         }
     }
 
+    val pendingScan by scanResult.pending.collectAsState()
+    LaunchedEffect(pendingScan) {
+        scanResult.take()?.let(::pairWith)
+    }
+
     fun scanQr() {
         val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
             .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
             .build()
         com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(ctx, options).startScan()
-            .addOnSuccessListener { b -> b.rawValue?.let(::pairWith) }
+            .addOnSuccessListener { b -> b.rawValue?.let(scanResult::receive) }
             .addOnFailureListener { e -> android.widget.Toast.makeText(ctx, "Leitor de QR indisponível: ${e.message}. Use \"Colar código\".", android.widget.Toast.LENGTH_LONG).show() }
     }
 

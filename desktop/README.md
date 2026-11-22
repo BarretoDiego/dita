@@ -38,6 +38,8 @@ Fechar a janela só a esconde: o relay continua rodando e o ícone da bandeja te
 
 ## Aparelhos da tailnet
 
+Um Android aparece como **Dita instalado** depois de acessar o relay pela Tailscale com sua credencial de pareamento. O relay associa esse acesso ao ID estável que a Tailscale devolve para o aparelho. O nome do modelo e o nome na rede podem ser diferentes. O painel consulta os pareamentos do relay local e do servidor selecionado.
+
 A tela **Aparelhos** lista todos os nós do `tailscale status --json` (este computador e os peers): nome MagicDNS, sistema, online/offline e quando foi visto, IPs da Tailscale, dono e tags, e se o nó tem **Tailscale SSH** (a Tailscale publica `sshHostKeys` para ele; não existe outro campo por peer que diga isso). Em cada computador online o app testa `GET https://<nó>:<porta>/healthz` sem token e com 2,5 s de limite, nas portas 8460, na porta HTTPS configurada para o nó e na deste app. O `/healthz` só responde `{"ok":true}` e a rota com versão (`/v1/pair`) exige Bearer, então a versão vem da **verificação** por SSH, que fica guardada na config (`fleet.nodes`).
 
 Estados: **Este computador**, **Dita instalado (vX)**, **Desatualizado (vX)** (mais velho que o relay que vem com o app), **Sem Dita**, **Offline** (com "visto há…") e **Celular/tablet** (Android/iOS: sem instalação; "Baixar o app" mostra em QR o link configurado em Aparelhos › Avançado).

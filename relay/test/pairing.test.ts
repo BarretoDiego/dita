@@ -103,7 +103,7 @@ test('RateLimiter por janela', () => {
 });
 
 test('HTTP: fluxo completo de pareamento v2 e rotas de admin só locais', async (t) => {
-  const pairing = new Pairing();
+  const pairing = new Pairing({ resolveAndroid: async ip => ip === '100.64.0.9' ? 'nTestPhone' : undefined });
   const handler = createHttpHandler(core, { token: MASTER, pairing, pair: { name: 'Mac do Diego', version: '0.2.0' }, claimRateLimit: { max: 5, windowMs: 60_000 } });
   const l = await startListeners(handler, { host: '127.0.0.1', port: 0 });
   t.after(l.close);
@@ -164,7 +164,13 @@ test('HTTP: fluxo completo de pareamento v2 e rotas de admin só locais', async 
   // o mestre continua valendo (homelab)
   assert.equal((await fetch(`${base}/v1/providers`, { headers: admin })).status, 200);
 
-  const devices = (await (await fetch(`${base}/v1/admin/devices`, { headers: admin })).json()) as { devices: { id: string; name: string; tokenHash?: string }[] };
+  const phone = { ...dev, 'X-Forwarded-For': '100.64.0.9', 'User-Agent': 'Dalvik/2.1.0 (Linux; U; Android 17; SM-S926B)' };
+  assert.equal(pairing.devices()[0]?.tailnetNodeId, undefined);
+  await fetch(`${base}/v1/pair`, { headers: { ...phone, Authorization: 'Bearer invalido' } });
+  assert.equal(pairing.devices()[0]?.tailnetNodeId, undefined);
+  await fetch(`${base}/v1/pair`, { headers: phone });
+  const devices = (await (await fetch(`${base}/v1/admin/devices`, { headers: admin })).json()) as { devices: { id: string; name: string; tokenHash?: string; tailnetNodeId?: string }[] };
+  assert.equal(devices.devices[0]?.tailnetNodeId, 'nTestPhone');
   assert.equal(devices.devices.length, 1);
   assert.equal(devices.devices[0]!.tokenHash, undefined, 'hash não sai pela API');
   assert.equal((await fetch(`${base}/v1/admin/devices/${devices.devices[0]!.id}`, { method: 'DELETE', headers: admin })).status, 200);

@@ -28,6 +28,7 @@ export interface PairedDevice {
   name: string;
   createdAt: string;
   lastSeenAt?: string;
+  tailnetNodeId?: string;
 }
 
 interface StoredDevice extends PairedDevice {
@@ -85,6 +86,7 @@ export interface PairingOptions {
   /** Arquivo JSON (0600) com os aparelhos pareados. Sem ele, fica só em memória. */
   devicesFile?: string;
   now?: () => number;
+  resolveAndroid?: (ip: string) => Promise<string | undefined>;
 }
 
 export class Pairing {
@@ -93,9 +95,12 @@ export class Pairing {
   #secret: Secret | null = null;
   readonly #requests = new Map<string, ClaimRequest>();
   #devices: StoredDevice[] = [];
+  readonly #resolveAndroid?: PairingOptions['resolveAndroid'];
+  readonly #lookups = new WeakMap<StoredDevice, { ip: string; until: number }>();
 
   constructor(opts: PairingOptions = {}) {
     this.#file = opts.devicesFile;
+    this.#resolveAndroid = opts.resolveAndroid;
     this.#now = opts.now ?? Date.now;
     if (this.#file) {
       try {
@@ -211,11 +216,26 @@ export class Pairing {
   // ---------- autenticação ----------
 
   /** O token é de um aparelho pareado? Atualiza o "visto por último". */
-  matchesDevice(token: string): boolean {
+  matchesDevice(token: string, androidIp?: string): boolean {
     if (!token || this.#devices.length === 0) return false;
     const h = sha256(token);
     const d = this.#devices.find((x) => sameHash(x.tokenHash, h));
     if (!d) return false;
+    if (androidIp && this.#resolveAndroid) {
+      const previous = this.#lookups.get(d);
+      if (previous?.ip !== androidIp || previous.until <= this.#now()) {
+        const check = { ip: androidIp, until: this.#now() + 60_000 };
+        this.#lookups.set(d, check);
+        void this.#resolveAndroid(androidIp).then(id => {
+          if (!id || this.#lookups.get(d) !== check || !this.#devices.includes(d)) return;
+          check.until = this.#now() + 60 * 60_000;
+          if (d.tailnetNodeId !== id) {
+            d.tailnetNodeId = id;
+            this.#save();
+          }
+        }).catch(() => { /* A identificação é opcional quando o Tailscale está indisponível. */ });
+      }
+    }
     const now = new Date(this.#now()).toISOString();
     if (!d.lastSeenAt || Date.parse(now) - Date.parse(d.lastSeenAt) > 5 * 60_000) {
       d.lastSeenAt = now;

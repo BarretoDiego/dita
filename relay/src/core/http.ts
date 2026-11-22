@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { parseRewrite } from './rewrite.ts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -173,7 +174,15 @@ export const createHttpHandler = (core: VoiceCore, opts: HttpHandlerOptions) => 
   const authorized = (req: IncomingMessage) => {
     if (isMaster(req)) return true;
     const t = bearerOf(req.headers.authorization);
-    return !!t && !!pairing?.matchesDevice(t);
+    if (!t || !pairing) return false;
+    const ua = req.headers['user-agent'] ?? '';
+    let androidIp: string | undefined;
+    if (/^Dalvik\/.*\bAndroid\b/.test(ua) || ua.startsWith('Dita-Android/')) {
+      const ip = clientIp(req).toLowerCase().replace(/^::ffff:/, '');
+      if ((isIP(ip) === 4 && ip.startsWith('100.') && +ip.split('.')[1]! >= 64 && +ip.split('.')[1]! < 128)
+        || (isIP(ip) === 6 && ip.startsWith('fd7a:115c:a1e0:'))) androidIp = ip;
+    }
+    return pairing.matchesDevice(t, androidIp);
   };
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? '/', 'http://relay.local');

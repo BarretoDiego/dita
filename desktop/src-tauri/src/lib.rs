@@ -132,6 +132,9 @@ pub fn build_env(cfg: &Config, cfg_dir: &Path, cert: Option<&tls::CertInfo>, lan
         ("DITA_WRITING_FILE".into(), cfg_dir.join("writing.json").display().to_string()),
         ("DITA_REWRITE_ENABLED".into(), if cfg.writing.enabled { "on" } else { "off" }.into()),
     ];
+    if let Some(cli) = detect::find_tailscale(path_env) {
+        env.push(("DITA_TAILSCALE_BIN".into(), cli.display().to_string()));
+    }
     for (key, value) in [("DITA_OLLAMA_URL", &cfg.writing.ollama_url), ("DITA_OLLAMA_MODEL", &cfg.writing.ollama_model),
         ("DITA_REWRITE_API_BASE", &cfg.writing.api_base), ("DITA_REWRITE_API_MODEL", &cfg.writing.api_model),
         ("DITA_REWRITE_API_KEY_BASE", &cfg.writing_api_key_base), ("DITA_REWRITE_API_KEY", &cfg.writing_api_key)] {
@@ -1108,6 +1111,14 @@ async fn fleet_list(handle: AppHandle) -> Res<FleetView> {
         let probes = fleet::probe_all(&f.nodes, &ports, &prober);
         let server = cfg.fleet.server_node.clone();
         let p = app.path();
+        let mut paired = app.api().devices().unwrap_or_default();
+        if let Some(peer) = f.nodes.iter().find(|n| !n.is_self && n.online && n.dns_name == server && !server.is_empty()) {
+            if let Ok(target) = target_for(&app, &cfg, peer) {
+                if let Ok(remote_devices) = remote::devices(&target, &remote::ProcRunner { path_env: p.clone() }) {
+                    paired.extend(remote_devices);
+                }
+            }
+        }
         let ts_cli = detect::find_tailscale(&p).is_some();
         let nodes = f
             .nodes
@@ -1115,7 +1126,7 @@ async fn fleet_list(handle: AppHandle) -> Res<FleetView> {
             .map(|n| {
                 let prefs = prefs_of(&cfg, &n.dns_name);
                 let probe = probes.get(&n.id);
-                let dita = fleet::classify(&n, probe, prefs.inspect.as_ref(), latest.as_deref());
+                let dita = fleet::classify(&n, probe, prefs.inspect.as_ref(), latest.as_deref(), &paired);
                 let platform = remote::platform_for(&n.os);
                 let effective = platform.filter(|_| !n.is_self).map(|_| match prefs.transport.as_str() {
                     "ssh" => remote::Transport::Ssh,

@@ -260,12 +260,15 @@ pub struct Classified {
     pub running: Option<bool>,
 }
 
-pub fn classify(node: &Node, probe: Option<&ProbeResult>, inspect: Option<&Inspect>, latest: Option<&str>) -> Classified {
+pub fn classify(node: &Node, probe: Option<&ProbeResult>, inspect: Option<&Inspect>, latest: Option<&str>, paired: &[crate::relay_api::Device]) -> Classified {
     let mk = |state, label: &str| Classified { state, label: label.into(), version: None, running: None };
     if node.is_self {
         return mk(DitaState::ThisComputer, "Este computador");
     }
     match node.kind {
+        NodeKind::Mobile if node.os == "android" && paired.iter().any(|d| d.tailnet_node_id.as_deref() == Some(node.id.as_str())) => {
+            return mk(DitaState::Installed, "Dita instalado");
+        }
         NodeKind::Mobile => return mk(DitaState::Mobile, "Celular/tablet"),
         NodeKind::Other => return mk(DitaState::Other, node.os_label.as_str()),
         NodeKind::Computer => {}
@@ -371,17 +374,33 @@ mod tests {
         let f = parse_fleet(FIXTURE).unwrap();
         let by = |n: &str| f.nodes.iter().find(|x| x.name == n).unwrap().clone();
         let ok = ProbeResult { url: Some("https://x".into()), port: Some(8460), other_service: false };
-        assert_eq!(classify(&by("macbook"), None, None, Some("0.3.0")).state, DitaState::ThisComputer);
-        assert_eq!(classify(&by("iphone"), None, None, None).label, "Celular/tablet");
-        assert_eq!(classify(&by("vps-antiga"), None, Some(&inspect("dita-server", "0.2.0", true)), None).state, DitaState::Offline);
-        assert_eq!(classify(&by("pc-sala"), None, None, None).label, "Sem Dita");
-        assert_eq!(classify(&by("pc-sala"), None, Some(&inspect("none", "", false)), None).state, DitaState::NotInstalled);
-        let c = classify(&by("homelab"), Some(&ok), None, Some("0.3.0"));
+        assert_eq!(classify(&by("macbook"), None, None, Some("0.3.0"), &[]).state, DitaState::ThisComputer);
+        assert_eq!(classify(&by("iphone"), None, None, None, &[]).label, "Celular/tablet");
+        assert_eq!(classify(&by("vps-antiga"), None, Some(&inspect("dita-server", "0.2.0", true)), None, &[]).state, DitaState::Offline);
+        assert_eq!(classify(&by("pc-sala"), None, None, None, &[]).label, "Sem Dita");
+        assert_eq!(classify(&by("pc-sala"), None, Some(&inspect("none", "", false)), None, &[]).state, DitaState::NotInstalled);
+        let c = classify(&by("homelab"), Some(&ok), None, Some("0.3.0"), &[]);
         assert_eq!((c.state, c.label.as_str(), c.running), (DitaState::Installed, "Dita instalado", Some(true)));
-        let c = classify(&by("homelab"), Some(&ok), Some(&inspect("voice-relay", "0.2.0", true)), Some("0.3.0"));
+        let c = classify(&by("homelab"), Some(&ok), Some(&inspect("voice-relay", "0.2.0", true)), Some("0.3.0"), &[]);
         assert_eq!((c.state, c.label.as_str()), (DitaState::Outdated, "Desatualizado (v0.2.0)"));
-        let c = classify(&by("homelab"), None, Some(&inspect("dita-server", "0.3.0", false)), Some("0.3.0"));
+        let c = classify(&by("homelab"), None, Some(&inspect("dita-server", "0.3.0", false)), Some("0.3.0"), &[]);
         assert_eq!((c.state, c.label.as_str(), c.running), (DitaState::Installed, "Dita instalado (v0.3.0)", Some(false)));
+    }
+
+    #[test]
+    fn reconhece_android_pelo_no_pareado_mesmo_offline() {
+        let fleet = parse_fleet(FIXTURE).unwrap();
+        let mut phone = fleet.nodes.into_iter().find(|n| n.os == "android").unwrap();
+        let mut pairing: crate::relay_api::Device = serde_json::from_value(serde_json::json!({
+            "id": "pair-a", "name": phone.name, "createdAt": "2026-01-01"
+        })).unwrap();
+        assert_eq!(classify(&phone, None, None, None, &[pairing.clone()]).state, DitaState::Mobile);
+        pairing.name = "Nome diferente no Android".into();
+        pairing.tailnet_node_id = Some(phone.id.clone());
+        phone.online = false;
+        assert_eq!(classify(&phone, None, None, None, &[pairing.clone()]).state, DitaState::Installed);
+        phone.id = "outro-no".into();
+        assert_eq!(classify(&phone, None, None, None, &[pairing]).state, DitaState::Mobile);
     }
 
     #[test]

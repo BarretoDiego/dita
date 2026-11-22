@@ -1,3 +1,4 @@
+import { resolveAndroid } from './tailnet-device.ts';
 import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { createVoiceCore, isProviderId } from './core/index.ts';
@@ -79,7 +80,7 @@ const handler = createHttpHandler(core, {
   clips,
   // busca (YouTube por yt-dlp, Spotify pela Web API): resultados só em memória por 10 min, o texto nunca vai ao log
   search: env.VOICE_RELAY_SEARCH === 'off' ? undefined : new Search({ env, logger }),
-  pairing: env.VOICE_RELAY_PAIRING === 'off' ? undefined : new Pairing({ devicesFile: env.VOICE_RELAY_DEVICES_FILE || undefined }),
+  pairing: env.VOICE_RELAY_PAIRING === 'off' ? undefined : new Pairing({ resolveAndroid, devicesFile: env.VOICE_RELAY_DEVICES_FILE || undefined }),
 });
 
 const host = env.VOICE_RELAY_HOST ?? '127.0.0.1';

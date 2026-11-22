@@ -1159,6 +1159,7 @@ const nodeDetail = (n: FleetNode, v: FleetView) => {
   if (n.kind === 'mobile') {
     // iPhone/iPad: o teclado Dita só existe para Android; sem baixar nem parear.
     if (n.os === 'ios') return `${ts}<p class="muted small">Disponível para Android. Ainda não há Dita para iPhone e iPad.</p>`;
+    if (installed(n)) return `${ts}<p class="muted small">Este Android já acessou o Dita com um pareamento ativo.</p>`;
     return `${ts}<p class="muted small">No celular, instale o teclado e pareie pela aba Parear celular.</p>
       <div class="row"><button class="btn ghost sm" data-act="app">Mostrar QR do app Android</button><button class="btn ghost sm" data-go="parear">Parear celular</button></div>`;
   }
@@ -1248,7 +1249,7 @@ screens.aparelhos = () => {
         <div class="row"><button class="btn ghost sm" id="b-apk">Salvar</button></div>
         <h3 class="mt">Como funciona e o que o app nunca faz</h3>
         <ul class="safety">
-          <li>A lista vem da Tailscale deste computador. Para saber se um aparelho tem Dita, o app só pergunta “você está aí?” para ele, sem chave nenhuma.</li>
+          <li>A lista vem da Tailscale deste computador. Nos computadores, o Dita verifica se o servidor responde. No Android, identifica o aparelho pelo acesso pareado via Tailscale.</li>
           <li>Instalar, atualizar e o resto entram no outro computador pela <b>Tailscale</b> (quando ele permite) ou pelo <b>ssh</b> com as suas chaves, nunca com senha. Antes de qualquer coisa aparece o plano, com os comandos exatos em “Ver comandos”.</li>
           <li>O Dita fica numa pasta só dele, atende só o próprio computador até você deixar o celular alcançá-lo, e a chave de acesso é criada lá.</li>
           <li>Nunca usa senha de administrador nem instala outros programas sem mostrar o comando e pedir confirmação. Não mexe em outros serviços ou arquivos.</li>

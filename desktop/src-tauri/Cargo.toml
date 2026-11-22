@@ -1,6 +1,6 @@
 [package]
 name = "dita-desktop"
-version = "0.3.0"
+version = "0.3.1"
 description = "Dita Desktop: roda o relay de transcrição no seu computador e pareia o celular por QR code"
 authors = ["Dita"]
 license = "MIT"

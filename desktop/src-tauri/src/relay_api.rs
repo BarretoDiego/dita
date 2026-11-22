@@ -154,6 +154,8 @@ pub struct Device {
     pub created_at: String,
     #[serde(default)]
     pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub tailnet_node_id: Option<String>,
 }
 
 #[derive(Deserialize)]

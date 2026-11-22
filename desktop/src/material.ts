@@ -122,7 +122,7 @@ export const shadeAt = (x: number, y: number, s: Shade): { c: V3; a: number } =>
     c = leather(1);
     const vo = voronoi(wx * 0.55, wy * 0.55);
     const dome = 1 - smoothstep(0, 0.7, vo[0]);
-    c = add3(c, spot(5) * (0.10 + 0.22 * dome) * (0.6 + 0.4 * isKey));
+    c = add3(c, spot(5) * (0.07 + 0.17 * dome) * (0.6 + 0.4 * isKey));
     c = add3(c, rim(1.4) * 0.25 * isKey);
   } else if (isMode(2)) {
     const ux = wx / 0.9, uy = wy / 0.9;
@@ -135,9 +135,9 @@ export const shadeAt = (x: number, y: number, s: Shade): { c: V3; a: number } =>
     c = mul3(c, 0.95 + 0.08 * fbm(wx * 0.25, wy * 0.25));
   } else if (isMode(3)) {
     if (isKey) {
-      const tint = mix3(base, [1, 1, 1], 0.12 + 0.22 * (1 - v));
-      const band = (1 - smoothstep(0, 0.07, Math.abs((u * 0.55 + v) - 0.5 + L[0] * 0.25))) * 0.10;
-      c = add3(tint, band + rim(1.3) * 0.42 + spot(7) * 0.08);
+      const tint = mix3(base, [1, 1, 1], 0.12 + 0.16 * (1 - v));
+      const band = (1 - smoothstep(0, 0.07, Math.abs((u * 0.55 + v) - 0.5 + L[0] * 0.25))) * 0.06;
+      c = add3(tint, band + rim(1.3) * 0.42 + spot(7) * 0.04);
       c = add3(c, -(1 - smoothstep(0, 2.2, edgeIn)) * v * 0.14);
       a = 0.80;
     } else {
@@ -167,7 +167,7 @@ export const shadeAt = (x: number, y: number, s: Shade): { c: V3; a: number } =>
     const streak = noise(wx * 0.08, wy * 9) * 0.6 + noise(wx * 0.35, wy * 34) * 0.4;
     c = mul3(mb, 0.80 + 0.30 * streak);
     const q = (u - (0.5 + L[0] * 0.42)) * 3.2;
-    c = add3(c, Math.exp(-q * q) * (0.08 + 0.04 * streak) * (0.5 + 0.5 * isKey));
+    c = add3(c, Math.exp(-q * q) * (0.08 + 0.04 * streak) * (0.25 + 0.75 * isKey));
     if (isKey) {
       const nx = x - w / 2 + 0.001, ny = y - h / 2 + 0.001;
       const nl = Math.hypot(nx, ny) || 1;
@@ -175,15 +175,15 @@ export const shadeAt = (x: number, y: number, s: Shade): { c: V3; a: number } =>
     }
   } else if (isMode(8)) {
     const t = v + ((u - 0.5) * L[0] + (v - 0.5) * L[1]) * 0.45;
-    const sky = mix(0.64, 0.50, smoothstep(0, 0.45, t));
-    const ground = mix(0.30, 0.44, smoothstep(0.55, 1, t));
+    const sky = mix(0.44, 0.36, smoothstep(0, 0.45, t));
+    const ground = mix(0.24, 0.33, smoothstep(0.55, 1, t));
     const env = mix(sky, ground, smoothstep(0.38, 0.62, t));
     const tint = mix3([1, 1, 1], add3(mul3(base, 1.8), 0.1), 0.38);
     c = mul3(tint, env * (0.75 + 0.25 * isKey));
-    if (isKey) c = add3(c, rim(1.0) * 0.5 + spot(9) * 0.18);
+    if (isKey) c = add3(c, rim(1.0) * 0.5 + spot(9) * 0.06);
     c = add3(c, (hash(x, y) - 0.5) * 0.008);
   } else if (isMode(9)) {
-    c = add3(mul3(base, 0.90 + 0.14 * (1 - v)), (hash(x, y) - 0.5) * 0.035 + spot(2.2) * 0.10);
+    c = add3(mul3(base, 0.90 + 0.14 * (1 - v)), (hash(x, y) - 0.5) * 0.035 + spot(2.2) * 0.045);
     if (isKey) c = add3(c, rim(1.0) * 0.16);
   }
   return { c: [clamp01(c[0]), clamp01(c[1]), clamp01(c[2])], a };

@@ -79,6 +79,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,7 +114,9 @@ class SettingsActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.data?.scheme == "dita") {
-            applyThemeLink(intent, Prefs(this))
+            consumeThemeLink(intent, Prefs(this))
+            // Depois de recriar, a tela abre na Aparência para mostrar o tema novo.
+            this.intent.putExtra(EXTRA_OPEN_APPEARANCE, true)
             recreate()
         }
     }
@@ -125,20 +129,36 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val prefs = Prefs(this)
-        applyThemeLink(intent, prefs)
+        // Só na primeira criação: depois de recreate() (ou de girar a tela) o link já foi aplicado.
+        // Aberto pelos recentes, o Android repete o intent original: também não reaplica.
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        val linked = savedInstanceState == null && !fromHistory && intent.data?.scheme == "dita"
+        if (savedInstanceState == null && !fromHistory) consumeThemeLink(intent, prefs)
+        // Link de tema (agora ou antes do recreate): abre direto na Aparência, uma vez só.
+        val openAppearance = linked || intent.getBooleanExtra(EXTRA_OPEN_APPEARANCE, false)
+        intent.removeExtra(EXTRA_OPEN_APPEARANCE)
         prefetchCutout(this)
         setContent {
             // O app inteiro acompanha o tema escolhido, ao vivo.
             var look by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.load().appearance) }
-            VoiceTheme(look.mode, look, forApp = true) { SettingsScreen(prefs) { look = it } }
+            VoiceTheme(look.mode, look, forApp = true) { SettingsScreen(prefs, openAppearance) { look = it } }
         }
     }
 }
 
-/** Aplica um tema vindo de link (dita://tema?c=código ou ?preset=id). */
-private fun android.app.Activity.applyThemeLink(intent: Intent?, prefs: Prefs) {
+private const val EXTRA_OPEN_APPEARANCE = "dev.barreto.voicekeyboard.OPEN_APPEARANCE"
+
+/** Aplica o link de tema uma única vez: o intent fica sem o endereço para não voltar a aplicar. */
+private fun android.app.Activity.consumeThemeLink(intent: Intent?, prefs: Prefs) {
     val data = intent?.data ?: return
-    if (data.scheme != "dita" || data.host != "tema") return
+    if (data.scheme != "dita") return
+    setIntent(Intent(intent).setData(null))
+    applyThemeLink(data, prefs)
+}
+
+/** Aplica um tema vindo de link (dita://tema?c=código ou ?preset=id). */
+private fun android.app.Activity.applyThemeLink(data: android.net.Uri, prefs: Prefs) {
+    if (data.host != "tema") return
     val current = prefs.load()
     val preset = data.getQueryParameter("preset")?.let { id -> Presets.all.firstOrNull { it.id == id } }
     val code = data.getQueryParameter("c")?.let { Appearance.fromCode(Appearance.CODE_PREFIX + it.removePrefix(Appearance.CODE_PREFIX)) }
@@ -168,24 +188,9 @@ private fun Context.isImeSelected(): Boolean {
 private fun Context.hasMic(): Boolean =
     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-private val LANGUAGES = listOf(
-    "pt-BR" to "Português (Brasil)",
-    "pt-PT" to "Português (Portugal)",
-    "en-US" to "Inglês",
-    "es-ES" to "Espanhol",
-    "fr-FR" to "Francês",
-    "de-DE" to "Alemão",
-    "it-IT" to "Italiano",
-)
-
-private sealed interface Server {
-    data object Checking : Server
-    data class Online(val providers: List<ProviderState>) : Server
-    data class Offline(val reason: String) : Server
-}
 
 @Composable
-private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}) {
+private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean = false, onAppearance: (Appearance) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var s by remember { mutableStateOf(prefs.load()) }
@@ -231,7 +236,7 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
             }
             if (url == null || claim == null) {
                 pairing = null
-                android.widget.Toast.makeText(ctx, "Nenhum endereço respondeu (${lastError ?: "sem conexão"}). Confira o Tailscale ou a mesma rede Wi-Fi.", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(ctx, "${info.name} não respondeu (${lastError ?: "sem conexão"}). ${Pairing.unreachableHint(info.urls)}", android.widget.Toast.LENGTH_LONG).show()
                 return@launch
             }
             if (claim.code != expected) {
@@ -307,6 +312,8 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
         kotlinx.coroutines.delay(1200)
         ProfileSync.push(ctx, s)?.let { if (it != s) s = it }
     }
+    // Fonte do catálogo escolhida em outro aparelho: o app baixa (o teclado nunca baixa; usa a do sistema até chegar).
+    LaunchedEffect(s.keyFont) { KeyFonts.ensureDownloaded(ctx, s.keyFont) }
     // Ao voltar para a tela: relê permissões, teclado e contadores (palavras aprendidas, figurinhas).
     var resumeTick by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
@@ -335,180 +342,44 @@ private fun SettingsScreen(prefs: Prefs, onAppearance: (Appearance) -> Unit = {}
         }
     }
 
-    val c = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxSize(), color = c.background) {
-        Column(
-            Modifier
-                .safeDrawingPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-        ) {
-            Spacer(Modifier.height(28.dp))
-            // Um único momento de entrada: marca e painel de estado sobem juntos ao abrir.
-            val enter = remember { androidx.compose.animation.core.Animatable(0f) }
-            LaunchedEffect(Unit) { enter.animateTo(1f, androidx.compose.animation.core.tween(420, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
-            Column(Modifier.graphicsLayer { alpha = enter.value; translationY = (1f - enter.value) * 24.dp.toPx() }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BrandMark(Modifier.size(56.dp), s.appearance)
-                Spacer(Modifier.width(16.dp))
-                Column {
-                    Text("Dita", style = MaterialTheme.typography.displaySmall, color = c.onBackground)
-                    Text("O teclado que te entende.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-
-            StatusPanel(
-                mic = mic, enabled = enabled, selected = selected, server = server,
-                onMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                onEnable = { ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-                onSelect = { ctx.getSystemService(InputMethodManager::class.java).showInputMethodPicker() },
-                onRetry = { checkTick++ },
-            )
-            }
-
-            Spacer(Modifier.height(16.dp))
-            var trial by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = trial,
-                onValueChange = { trial = it },
-                placeholder = { Text("Experimente aqui: toque no microfone e fale") },
-                minLines = 2,
-                shape = RoundedCornerShape(Radii.field),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Section("Transcrição") {
-                val states = (server as? Server.Online)?.providers.orEmpty().associateBy { it.id }
-                Text(
-                    "O botão de microfone usa o motor marcado. Os ligados aparecem no topo do ditado para trocar na hora.",
-                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
-                )
-                ProviderId.entries.forEach { p ->
-                    ProviderRow(
-                        p = p,
-                        state = states[p.wire],
-                        checking = server is Server.Checking,
-                        isDefault = s.defaultProvider == p,
-                        shown = p in s.enabledProviders || p == s.defaultProvider,
-                        onDefault = { s = s.copy(defaultProvider = p, enabledProviders = s.enabledProviders + p) },
-                        onShown = { on -> s = s.copy(enabledProviders = if (on) s.enabledProviders + p else s.enabledProviders - p) },
+    // Navegação por seções dentro da própria tela: a lista inicial e uma subtela por vez.
+    // Abrir pelo link de tema leva direto para a Aparência (onde o tema novo aparece).
+    var pane by rememberSaveable { mutableStateOf(if (openAppearance) Pane.APPEARANCE else Pane.HOME) }
+    LaunchedEffect(Unit) { if (openAppearance) pane = Pane.APPEARANCE }
+    val homeScroll = rememberScrollState()
+    val stickerCount = remember(resumeTick) { StickerStore(ctx).packs().size }
+    val back = { pane = Pane.HOME }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.safeDrawingPadding().imePadding()) {
+            SettingsNavHost(pane, onBack = back) { target ->
+                when (target) {
+                    Pane.HOME -> SettingsHome(
+                        s = s,
+                        ready = Readiness(mic, enabled, selected, server),
+                        scroll = homeScroll,
+                        stickerCount = stickerCount,
+                        onMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onEnable = { ctx.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                        onSelect = { ctx.getSystemService(InputMethodManager::class.java).showInputMethodPicker() },
+                        onRetry = { checkTick++ },
+                        onOpen = { p ->
+                            // Figurinhas já é uma tela própria: abre direto.
+                            if (p == Pane.STICKERS) ctx.startActivity(Intent(ctx, StickersActivity::class.java)) else pane = p
+                        },
                     )
+                    Pane.APPEARANCE -> AppearancePane(s, { s = it }, back)
+                    Pane.KEYBOARD -> KeyboardPane(s, { s = it }, resumeTick, onResetLearned = { prefs.resetLearned(ctx.filesDir) }, onBack = back)
+                    Pane.DICTATION -> DictationPane(s, { s = it }, server, onLanguage = { sheet = "language" }, onDictionary = { sheet = "dictionary" }, onBack = back)
+                    Pane.PASSWORDS -> PasswordsPane(s, { s = it }, back)
+                    Pane.SERVER -> ServerPane(
+                        s, server, pairing,
+                        onScan = ::scanQr, onPaste = { pasting = true }, onManual = { sheet = "server" },
+                        onRetry = { checkTick++ }, onBack = back,
+                    )
+                    Pane.ABOUT -> AboutPane(back)
+                    Pane.STICKERS -> SideEffect { pane = Pane.HOME }
                 }
             }
-
-            Section("Escrita") {
-                NavRow(Icons.Outlined.Language, "Idioma", LANGUAGES.firstOrNull { it.first == s.language }?.second ?: s.language) { sheet = "language" }
-                Divider()
-                SwitchRow(
-                    Icons.Outlined.AutoFixHigh, "Revisar termos com IA",
-                    "Corrige nomes técnicos depois do ditado. Leva 1 a 2 segundos a mais.",
-                    s.postprocess,
-                ) { s = s.copy(postprocess = it) }
-                Divider()
-                NavRow(Icons.Outlined.MenuBook, "Dicionário", "${s.dictionaryCount} termos que o Dita deve escrever certo") { sheet = "dictionary" }
-            }
-
-            Section("Aparência") {
-                AppearanceSection(s) { s = it }
-            }
-
-            Section("Teclado") {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Text("Abrir em", style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
-                    Spacer(Modifier.height(10.dp))
-                    val opts = listOf(OpenIn.KEYS to "Teclas", OpenIn.VOICE to "Ditado", OpenIn.LAST to "Último usado")
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        opts.forEachIndexed { i, (v, label) ->
-                            SegmentedButton(
-                                selected = s.openIn == v,
-                                onClick = { s = s.copy(openIn = v) },
-                                shape = SegmentedButtonDefaults.itemShape(i, opts.size),
-                            ) { Text(label) }
-                        }
-                    }
-                }
-                Divider()
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Text("Altura do teclado", style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
-                    Text("Teste no campo lá em cima. Deitado, o teclado fica mais baixo sozinho.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-                    Spacer(Modifier.height(10.dp))
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        KbSize.entries.forEachIndexed { i, size ->
-                            SegmentedButton(
-                                selected = s.kbSize == size,
-                                onClick = { s = s.copy(kbSize = size) },
-                                shape = SegmentedButtonDefaults.itemShape(i, KbSize.entries.size),
-                            ) { Text(size.label) }
-                        }
-                    }
-                }
-                Divider()
-                SwitchRow(
-                    Icons.Outlined.Pin, "Linha de números",
-                    "Desligada, o teclado fica uma linha mais baixo e os números vão para o segurar da linha qwerty.",
-                    s.numberRow,
-                ) { s = s.copy(numberRow = it) }
-                Divider()
-                SwitchRow(
-                    Icons.Outlined.SwapHoriz, "Microfone à direita",
-                    "O botão que alterna entre teclas e ditado fica do lado direito da barra. Desligue se for canhoto.",
-                    s.toggleRight,
-                ) { s = s.copy(toggleRight = it) }
-                Divider()
-                SwitchRow(Icons.Outlined.Gesture, "Deslizar para digitar", "Passe o dedo pelas letras sem soltar", s.glide) { s = s.copy(glide = it) }
-                Divider()
-                SwitchRow(Icons.Outlined.Vibration, "Vibrar ao tocar", null, s.haptics) { s = s.copy(haptics = it) }
-                Divider()
-                var learnedWords by remember { mutableIntStateOf(learnedWordCount(ctx.filesDir)) }
-                LaunchedEffect(resumeTick) { learnedWords = learnedWordCount(ctx.filesDir) }
-                SwitchRow(
-                    Icons.Outlined.Psychology, "Aprender com o uso",
-                    "Palavras que você digita, desliza ou dita passam a vir primeiro. Fica só neste celular.",
-                    s.learn,
-                ) { s = s.copy(learn = it) }
-                if (learnedWords > 0) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 60.dp, end = 20.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("$learnedWords palavras aprendidas", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            prefs.resetLearned(ctx.filesDir)
-                            learnedWords = 0
-                        }) { Text("Apagar") }
-                    }
-                }
-            }
-
-            Section("Senhas") { PasswordsSection(s) { s = it } }
-
-            Section("Figurinhas") {
-                val count = remember(resumeTick) { StickerStore(ctx).packs().size }
-                NavRow(
-                    Icons.Outlined.EmojiEmotions, "Figurinhas do WhatsApp",
-                    if (count == 0) "Crie de fotos e GIFs ou baixe pacotes prontos" else "${if (count == 1) "1 pacote" else "$count pacotes"} · criar, baixar e enviar ao WhatsApp",
-                ) { ctx.startActivity(Intent(ctx, StickersActivity::class.java)) }
-            }
-
-            Section("Servidor") {
-                val host = s.pairedName.ifBlank { runCatching { java.net.URI(s.relayUrl).host }.getOrNull() ?: s.relayUrl }
-                val detail = when (server) {
-                    is Server.Online -> "$host · conectado"
-                    is Server.Offline -> "$host · sem conexão"
-                    Server.Checking -> "$host · verificando"
-                }
-                NavRow(Icons.Outlined.Dns, "Relay de transcrição", detail) { sheet = "server" }
-            }
-
-            Spacer(Modifier.height(28.dp))
-            Text(
-                "Dita ${BuildConfig.VERSION_NAME}. O áudio vai para o seu relay e é apagado depois de transcrito.",
-                style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-            )
         }
     }
 
@@ -566,7 +437,8 @@ fun BrandMark(modifier: Modifier = Modifier, look: Appearance? = null) {
     val base = look?.baseColor
     val top = base?.let { androidx.compose.ui.graphics.lerp(it, Color.White, 0.10f) } ?: Color(0xFF22356A)
     val bottom = base?.let { androidx.compose.ui.graphics.lerp(it, Color.Black, 0.25f) } ?: Color(0xFF101A36)
-    val cursor = look?.accentColor ?: Brand.Signal
+    // Cursor na cor principal, com 3:1 sobre o fundo do símbolo (senão puxa para a cor das ondas).
+    val cursor = look?.accentColor?.let { a -> base?.let { ensureContrast(a, it, 3f, bestOn(it, Color(0xFF14213D), Color.White)) } ?: a } ?: Brand.Signal
     // Ondas na cor das teclas só quando contrastam com o fundo (≥3:1); senão tinta ou branco.
     val wave = look?.keyColor?.takeIf { base != null && contrastRatio(it, base) >= 3f }
         ?: if (base != null) bestOn(base, Color(0xFF14213D), Color.White) else Color.White
@@ -595,197 +467,6 @@ fun BrandMark(modifier: Modifier = Modifier, look: Appearance? = null) {
     }
 }
 
-// ---------------- Estado ----------------
-
-@Composable
-private fun StatusPanel(
-    mic: Boolean, enabled: Boolean, selected: Boolean, server: Server,
-    onMic: () -> Unit, onEnable: () -> Unit, onSelect: () -> Unit, onRetry: () -> Unit,
-) {
-    val c = MaterialTheme.colorScheme
-    val ready = mic && enabled && selected && server is Server.Online
-    val dark = LocalDark.current
-    val bg = if (!ready) c.surfaceContainerLowest else if (dark) c.secondaryContainer else c.secondary
-    val fg = if (!ready) c.onSurface else if (dark) c.onSecondaryContainer else c.onSecondary
-    Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(Radii.panel), modifier = Modifier.fillMaxWidth().animateContentSize()) {
-        Column(Modifier.padding(20.dp)) {
-            if (ready) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(c.primary))
-                    Spacer(Modifier.width(10.dp))
-                    Text("Pronto para ditar", style = MaterialTheme.typography.titleLarge)
-                }
-                Spacer(Modifier.height(6.dp))
-                val ok = (server as Server.Online).providers.filter { it.ok }.joinToString(", ") { it.label.substringBefore(" (") }
-                Text("Motores disponíveis: $ok", style = MaterialTheme.typography.bodyMedium, color = fg.copy(alpha = 0.8f))
-            } else {
-                val missing = listOf(!enabled, !selected, !mic).count { it }
-                Text(
-                    if (missing == 0) "Quase pronto" else if (missing == 1) "Falta 1 passo" else "Faltam $missing passos",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.height(8.dp))
-                StepRow("Ligar o Dita na lista de teclados", enabled, "Abrir", onEnable)
-                StepRow("Escolher o Dita como teclado", selected, "Escolher", onSelect, enabledAction = enabled)
-                StepRow("Permitir o microfone", mic, "Permitir", onMic)
-                when (server) {
-                    Server.Checking -> StepRow("Conectando ao relay…", false, null, {})
-                    is Server.Offline -> StepRow("Relay fora do ar: ${server.reason}. Confira se o computador ou servidor está ligado e na mesma rede.", false, "Tentar", onRetry)
-                    is Server.Online -> StepRow("Relay conectado", true, null, {})
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StepRow(label: String, done: Boolean, action: String?, onClick: () -> Unit, enabledAction: Boolean = true) {
-    val c = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        val circle by androidx.compose.animation.animateColorAsState(if (done) c.tertiary else c.surfaceContainerHigh, label = "step")
-        Box(
-            Modifier.size(22.dp).clip(CircleShape).background(circle),
-            contentAlignment = Alignment.Center,
-        ) {
-            androidx.compose.animation.AnimatedVisibility(visible = done, enter = androidx.compose.animation.scaleIn(Motion.settle, initialScale = 0.3f) + androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
-                Icon(Icons.Filled.Check, null, tint = c.onTertiary, modifier = Modifier.size(14.dp))
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            label, Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (done) c.onSurfaceVariant else c.onSurface,
-        )
-        if (!done && action != null) {
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = onClick, enabled = enabledAction,
-                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
-            ) { Text(action) }
-        }
-    }
-}
-
-// ---------------- Linhas ----------------
-
-@Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Spacer(Modifier.height(28.dp))
-    Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest, shape = RoundedCornerShape(Radii.card), modifier = Modifier.fillMaxWidth()) {
-        Column(content = content)
-    }
-}
-
-@Composable
-private fun Divider() = HorizontalDivider(Modifier.padding(start = 60.dp), color = MaterialTheme.colorScheme.outlineVariant)
-
-@Composable
-private fun RowIcon(icon: ImageVector) {
-    Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
-}
-
-@Composable
-private fun NavRow(icon: ImageVector, title: String, detail: String, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RowIcon(icon)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-        }
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun SwitchRow(icon: ImageVector, title: String, detail: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val c = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .selectable(selected = checked, role = Role.Switch) { onChange(!checked) }
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RowIcon(icon)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
-            if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}
-
-private fun providerSource(p: ProviderId) = when (p) {
-    ProviderId.CHATGPT -> "Seu login do Codex"
-    ProviderId.CLAUDE -> "Ditado do Claude Code"
-    ProviderId.GEMINI -> "Precisa de chave do AI Studio"
-    ProviderId.LOCAL -> "Qwen3-ASR no seu servidor, sem sair da rede"
-}
-
-@Composable
-private fun ProviderRow(
-    p: ProviderId, state: ProviderState?, checking: Boolean,
-    isDefault: Boolean, shown: Boolean,
-    onDefault: () -> Unit, onShown: (Boolean) -> Unit,
-) {
-    val c = MaterialTheme.colorScheme
-    val dotTarget = when {
-        checking -> c.outline
-        state?.ok == true -> c.tertiary
-        else -> c.error
-    }
-    val dot by androidx.compose.animation.animateColorAsState(dotTarget, label = "dot")
-    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "check")
-    val pulseAlpha by pulse.animateFloat(
-        0.35f, 1f,
-        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(700), androidx.compose.animation.core.RepeatMode.Reverse),
-        label = "pulse",
-    )
-    Row(
-        Modifier.fillMaxWidth().selectable(selected = isDefault, role = Role.RadioButton, onClick = onDefault).padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = isDefault, onClick = null, modifier = Modifier.padding(horizontal = 12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(p.title, style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(8.dp).graphicsLayer { alpha = if (checking) pulseAlpha else 1f }.clip(CircleShape).background(dot))
-            }
-            Text(
-                if (state != null && !state.ok && p != ProviderId.GEMINI) "Fora do ar agora" else providerSource(p),
-                style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, maxLines = 2,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        androidx.compose.animation.AnimatedContent(
-            isDefault,
-            transitionSpec = { (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.scaleIn(Motion.settle, initialScale = 0.8f)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)) },
-            label = "default",
-        ) { def ->
-            if (def) {
-                Text(
-                    "Padrão",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = c.onPrimaryContainer,
-                    modifier = Modifier.clip(CircleShape).background(c.primaryContainer).padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            } else {
-                Switch(checked = shown, onCheckedChange = onShown)
-            }
-        }
-    }
-}
-
 // ---------------- Folhas ----------------
 
 @Composable
@@ -801,7 +482,7 @@ private fun SheetTitle(text: String, detail: String? = null) {
 private fun LanguageSheet(current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         SheetTitle("Idioma do ditado", "Termos em inglês continuam saindo certos em qualquer opção.")
-        LANGUAGES.forEach { (code, name) ->
+        DICTATION_LANGUAGES.forEach { (code, name) ->
             Row(
                 Modifier.fillMaxWidth().selectable(selected = current == code, role = Role.RadioButton) { onPick(code) }.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -847,7 +528,7 @@ private fun ServerSheet(
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        SheetTitle("Relay de transcrição", "Use o Dita Desktop no seu computador e leia o QR dele, ou ajuste à mão.")
+        SheetTitle("Conectar ao computador", "Onde a sua voz vira texto. Leia o QR do Dita Desktop no computador ou ajuste à mão.")
         Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = onScan, enabled = pairing == null) {
                 Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
@@ -874,6 +555,8 @@ private fun ServerSheet(
             )
             OutlinedTextField(
                 value = token, onValueChange = { token = it }, label = { Text("Token") }, singleLine = true,
+                // Senha nos dois estados: mostrar só muda o desenho, o teclado continua tratando como segredo (sem aprender nem sugerir).
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = { TextButton(onClick = { show = !show }) { Text(if (show) "Ocultar" else "Mostrar") } },
                 shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth(),

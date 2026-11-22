@@ -113,6 +113,8 @@ data class KeyColors(
     val special: Color,
     val label: Color,
     val hint: Color,
+    /** Nome do idioma no espaço: a cor da letra translúcida, com 4,5:1 garantido. */
+    val spaceLabel: Color = hint,
     val trail: Color,
     /** Borda de baixo das teclas (dá profundidade; some quando a tecla afunda). */
     val edge: Color,
@@ -140,6 +142,25 @@ fun contrastRatio(a: Color, b: Color): Float {
 /** A cor de texto com mais contraste sobre [bg]. */
 fun bestOn(bg: Color, dark: Color = InkText, light: Color = PaperText): Color =
     if (contrastRatio(dark, bg) >= contrastRatio(light, bg)) dark else light
+
+/** O pior contraste de [fg] sobre os pontos de uma superfície com textura. */
+fun minContrast(fg: Color, bgs: List<Color>): Float = bgs.minOf { contrastRatio(fg, it) }
+
+/** A cor de texto que fica melhor no pior ponto de [bgs]. */
+fun bestOnAll(bgs: List<Color>, dark: Color = InkText, light: Color = PaperText): Color =
+    if (minContrast(dark, bgs) >= minContrast(light, bgs)) dark else light
+
+/** Como [ensureContrast], mas valendo para todos os pontos de [bgs] (o mais escuro e o mais claro do material). */
+fun ensureContrastAll(fg: Color, bgs: List<Color>, min: Float, toward: Color = bestOnAll(bgs)): Color {
+    if (minContrast(fg, bgs) >= min) return fg
+    var t = 0.04f
+    while (t < 1f) {
+        val c = lerp(fg, toward, t)
+        if (minContrast(c, bgs) >= min) return c
+        t += 0.04f
+    }
+    return toward
+}
 
 /** Puxa [fg] na direção de [toward] só o necessário para chegar a [min]:1 sobre [bg]. */
 fun ensureContrast(fg: Color, bg: Color, min: Float, toward: Color = bestOn(bg)): Color {
@@ -207,7 +228,8 @@ private fun appScheme(base: androidx.compose.material3.ColorScheme, a: Appearanc
         primary = a.accentColor,
         onPrimary = a.onAccent,
         primaryContainer = lerp(card, a.accentColor, if (dark) 0.30f else 0.24f),
-        onPrimaryContainer = lerp(on(card), a.accentColor, 0.30f),
+        // Tom da cor principal no texto, mas nunca abaixo de 4,5:1 sobre o próprio container.
+        onPrimaryContainer = lerp(card, a.accentColor, if (dark) 0.30f else 0.24f).let { pc -> ensureContrast(lerp(on(card), a.accentColor, 0.30f), pc, 4.5f, on(pc)) },
         secondary = ready,
         onSecondary = on(ready),
         secondaryContainer = lerp(card, text, 0.10f),
@@ -248,7 +270,9 @@ fun VoiceTheme(mode: ThemeMode = ThemeMode.SYSTEM, appearance: Appearance? = nul
         primary = appearance.accentColor,
         onPrimary = appearance.onAccent,
         primaryContainer = androidx.compose.ui.graphics.lerp(keys.key, appearance.accentColor, if (dark) 0.28f else 0.22f),
-        onPrimaryContainer = androidx.compose.ui.graphics.lerp(keys.label, appearance.accentColor, 0.35f),
+        onPrimaryContainer = androidx.compose.ui.graphics.lerp(keys.key, appearance.accentColor, if (dark) 0.28f else 0.22f).let { pc ->
+            ensureContrast(androidx.compose.ui.graphics.lerp(keys.label, appearance.accentColor, 0.35f), pc, 4.5f, bestOn(pc))
+        },
         // Chip escolhido: "negativo" da tecla.
         secondary = keys.onBoard,
         onSecondary = keys.board,

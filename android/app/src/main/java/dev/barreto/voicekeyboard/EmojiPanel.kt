@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -108,8 +109,8 @@ fun EmojiTabs(ime: VoiceImeService, modifier: Modifier = Modifier) {
             Box(
                 Modifier
                     .height(44.dp)
-                    .pressable(t, Motion.PILL) { ime.emojiTab = i }
-                    .semantics { role = Role.Tab; selected = sel },
+                    .pressable(t, Motion.PILL, role = Role.Tab) { ime.emojiTab = i }
+                    .semantics { selected = sel },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -243,11 +244,11 @@ private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
                     val catBg by androidx.compose.animation.animateColorAsState(if (sel) c.primary.copy(alpha = 0.16f) else Color.Transparent, androidx.compose.animation.core.tween(200), label = "cat")
                     val catFg by androidx.compose.animation.animateColorAsState(if (sel) ensureContrast(c.primary, kc.board, 3f, kc.onBoard) else kc.onBoardHint, androidx.compose.animation.core.tween(200), label = "catFg")
                     val name = if (hasRecents && i == 0) "Recentes" else EmojiData.GROUPS[i - if (hasRecents) 1 else 0]
-                    // Alvo de 40×44; o círculo visível tem 32.
+                    // Alvo de 44×44 (também deitado); o círculo visível tem 32.
                     Box(
-                        Modifier.width(40.dp).fillMaxHeight()
-                            .pressable(name, Motion.ICON) { headerIndex.getOrNull(i)?.let { scope.launch { state.scrollToItem(it) } } }
-                            .semantics { contentDescription = name; role = Role.Tab; selected = sel },
+                        Modifier.width(44.dp).fillMaxHeight()
+                            .pressable(name, Motion.ICON, role = Role.Tab) { headerIndex.getOrNull(i)?.let { scope.launch { state.scrollToItem(it) } } }
+                            .semantics { contentDescription = name; selected = sel },
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(Modifier.size(32.dp).clip(CircleShape).background(catBg), contentAlignment = Alignment.Center) {
@@ -262,7 +263,7 @@ private fun EmojiGrid(ime: VoiceImeService, modifier: Modifier) {
 }
 
 @Composable
-private fun footerHeight() = if (LocalKbDims.current.body < 190.dp) 40.dp else 44.dp
+private fun footerHeight() = 44.dp
 
 @Composable
 private fun FooterDivider() {
@@ -319,7 +320,8 @@ private fun StickerGrid(ime: VoiceImeService, modifier: Modifier) {
                         val img = rememberStickerThumb(ime.stickers.file(p.id, s.file))
                         Box(
                             Modifier.aspectRatio(1f).padding(4.dp).clip(RoundedCornerShape(Radii.control))
-                                .pressable("Enviar figurinha ${s.emojis.firstOrNull().orEmpty()}", Motion.ICON) { ime.sendSticker(p, s) },
+                                // Campo que não aceita imagem: desligada também para o TalkBack (o aviso acima explica).
+                                .pressable("Enviar figurinha ${s.emojis.firstOrNull().orEmpty()}", Motion.ICON, enabled = accepts) { ime.sendSticker(p, s) },
                             contentAlignment = Alignment.Center,
                         ) { if (img != null) Image(img, s.emojis.firstOrNull(), Modifier.fillMaxSize().alpha(if (accepts) 1f else 0.45f)) }
                     }
@@ -349,7 +351,7 @@ private fun StickerGrid(ime: VoiceImeService, modifier: Modifier) {
 private fun PackTab(selected: Boolean, label: String, onClick: () -> Unit, content: @Composable () -> Unit) {
     val bg by androidx.compose.animation.animateColorAsState(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent, androidx.compose.animation.core.tween(200), label = "pack")
     Box(
-        Modifier.size(44.dp).pressable(label, Motion.ICON, onClick = onClick).semantics { contentDescription = label; role = Role.Tab; this.selected = selected },
+        Modifier.size(44.dp).pressable(label, Motion.ICON, role = Role.Tab, onClick = onClick).semantics { contentDescription = label; this.selected = selected },
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(Radii.control)).background(bg), contentAlignment = Alignment.Center) { content() }
@@ -420,8 +422,12 @@ fun EmojiSearchStrip(ime: VoiceImeService, modifier: Modifier = Modifier) {
             Modifier.size(44.dp).clip(CircleShape).pressable("Fechar busca", Motion.ICON, onClick = ime::closeEmojiSearch),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = kc.onBoardHint) }
+        // A pílula visível tem 38 dp; os resultados e o limpar ocupam a altura inteira da faixa (alvo de 44).
         Row(
-            Modifier.weight(1f).height(38.dp).clip(CircleShape).background(kc.key).padding(start = 12.dp),
+            Modifier.weight(1f).fillMaxHeight().drawBehind {
+                val h = 38.dp.toPx().coerceAtMost(size.height)
+                drawRoundRect(kc.key, androidx.compose.ui.geometry.Offset(0f, (size.height - h) / 2), androidx.compose.ui.geometry.Size(size.width, h), androidx.compose.ui.geometry.CornerRadius(h / 2))
+            }.padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -438,7 +444,7 @@ fun EmojiSearchStrip(ime: VoiceImeService, modifier: Modifier = Modifier) {
                     LazyRow(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                         items(results, key = { it.char }) { e ->
                             Box(
-                                Modifier.size(38.dp).clip(CircleShape).pressable(e.name, Motion.ICON) { ime.typeEmoji(e.char) },
+                                Modifier.width(44.dp).fillMaxHeight().clip(CircleShape).pressable(e.name, Motion.ICON) { ime.typeEmoji(e.char) },
                                 contentAlignment = Alignment.Center,
                             ) { Text(e.char, fontSize = 24.sp) }
                         }
@@ -452,7 +458,7 @@ fun EmojiSearchStrip(ime: VoiceImeService, modifier: Modifier = Modifier) {
             ) {
                 // Limpa tudo de uma vez (cada apagar da busca tira um caractere).
                 Box(
-                    Modifier.size(38.dp).clip(CircleShape).pressable("Limpar busca", Motion.ICON) { repeat(q.length) { ime.backspace() } },
+                    Modifier.width(44.dp).fillMaxHeight().clip(CircleShape).pressable("Limpar busca", Motion.ICON) { repeat(q.length) { ime.backspace() } },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Filled.Close, null, tint = kc.hint, modifier = Modifier.size(18.dp)) }
             }

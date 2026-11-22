@@ -13,7 +13,11 @@ import java.net.URL
  * Sincroniza tema e configurações com o perfil guardado no relay (GET/PUT /v1/profile),
  * que o Dita Desktop também edita. Token, endereços e pino nunca entram no perfil.
  * Merge por campo: cada lado envia só o que editou desde a última versão que viu (snapshot); em conflito
- * os campos editados aqui vão por cima do perfil atual do servidor e o resto vem de lá.
+ * os campos editados aqui vão por cima do perfil atual do servidor e o resto vem de lá. O tema conta
+ * propriedade por propriedade (mode, accent, base, key, finish): trocar a cor aqui e o acabamento no
+ * desktop dá as duas mudanças.
+ * Fonte instalada de arquivo ("user-*") fica só neste aparelho: não é enviada e o servidor guarda a
+ * última do catálogo.
  */
 object ProfileSync {
     private const val PREFS = "profile_sync"
@@ -52,11 +56,14 @@ object ProfileSync {
             .put("numberRow", s.numberRow)
             .put("lightMotion", s.lightMotion)
             .put("lightAngle", s.lightAngle)
-            .put("keyFont", s.keyFont)
+            .apply { if (!KeyFonts.isLocalOnly(s.keyFont)) put("keyFont", s.keyFont) }
     }
 
-    /** Aplica o perfil remoto sobre as configurações locais (campos ausentes ficam como estão). */
-    fun apply(s: AppSettings, p: JSONObject): AppSettings {
+    /**
+     * Aplica o perfil remoto sobre as configurações locais (campos ausentes ficam como estão).
+     * [fontExists] diz se uma fonte instalada ("user-*") existe aqui; a de outro aparelho é ignorada.
+     */
+    fun apply(s: AppSettings, p: JSONObject, fontExists: (String) -> Boolean = { false }): AppSettings {
         var out = s
         p.optJSONObject("theme")?.let { t ->
             val look = Appearance(
@@ -100,7 +107,8 @@ object ProfileSync {
         if (p.has("numberRow")) out = out.copy(numberRow = p.getBoolean("numberRow"))
         if (p.has("lightMotion")) out = out.copy(lightMotion = p.getBoolean("lightMotion"))
         if (p.has("lightAngle")) out = out.copy(lightAngle = p.getInt("lightAngle").mod(360))
-        p.optString("keyFont").takeIf { it.isNotBlank() }?.let { out = out.copy(keyFont = it) }
+        p.optString("keyFont").takeIf { it.isNotBlank() && (!KeyFonts.isLocalOnly(it) || fontExists(it)) }
+            ?.let { out = out.copy(keyFont = it) }
         return out
     }
 
@@ -117,15 +125,58 @@ object ProfileSync {
         else -> v.toString()
     }
 
-    /** Campos do perfil local diferentes do último estado conhecido do servidor ([base] null = tudo). */
-    internal fun dirtyKeys(local: JSONObject, base: JSONObject?): Set<String> =
-        local.keys().asSequence().filter { base == null || canon(local.opt(it)) != canon(base.opt(it)) }.toSet()
+    /** Propriedades do tema que contam separadas no merge ("theme.accent"…); presetId é derivado delas. */
+    internal val THEME_PROPS = listOf("mode", "accent", "base", "key", "finish")
+    private const val THEME = "theme"
+
+    /** Chaves de merge de um perfil: os campos de cima, com o tema aberto nas propriedades. */
+    private fun mergeKeys(o: JSONObject): Set<String> =
+        o.keys().asSequence().flatMap { k -> if (k == THEME) THEME_PROPS.map { "$THEME.$it" }.asSequence() else sequenceOf(k) }.toSet()
+
+    private fun valueOf(o: JSONObject?, key: String): Any? {
+        if (o == null) return null
+        if (!key.startsWith("$THEME.")) return o.opt(key)
+        return o.optJSONObject(THEME)?.opt(key.removePrefix("$THEME."))
+    }
+
+    /** Perfil padrão de um aparelho novo: sem estado conhecido do servidor, só conta como editado o que saiu dele. */
+    internal val defaults: JSONObject by lazy { toJson(AppSettings()) }
+
+    /**
+     * Campos do perfil local diferentes do último estado conhecido do servidor. Sem referência ([base] null
+     * ou perfil vazio), editado é só o que difere do padrão: assim um aparelho recém-pareado não leva tudo
+     * por cima do que o desktop já tinha.
+     */
+    internal fun dirtyKeys(local: JSONObject, base: JSONObject?, fresh: JSONObject = defaults): Set<String> {
+        val ref = if (base == null || base.length() == 0) fresh else base
+        return mergeKeys(local).filter { canon(valueOf(local, it)) != canon(valueOf(ref, it)) }.toSet()
+    }
 
     /** [remote] com os campos [keys] trocados pelos de [local]. Campos que o app não conhece ficam como estão. */
     internal fun overlay(remote: JSONObject, local: JSONObject, keys: Set<String>): JSONObject {
         val out = JSONObject(remote.toString())
-        keys.forEach { k -> if (local.has(k)) out.put(k, local.get(k)) }
+        keys.filter { !it.startsWith("$THEME.") }.forEach { k -> if (local.has(k)) out.put(k, local.get(k)) else out.remove(k) }
+        val props = keys.filter { it.startsWith("$THEME.") }.map { it.removePrefix("$THEME.") }
+        if (props.isNotEmpty()) {
+            val mine = local.optJSONObject(THEME) ?: JSONObject()
+            val theme = out.optJSONObject(THEME)?.let { JSONObject(it.toString()) } ?: JSONObject()
+            props.forEach { k -> if (mine.has(k)) theme.put(k, mine.get(k)) else theme.remove(k) }
+            // presetId é derivado: só vale se o tema mesclado ficou igual ao daqui.
+            theme.remove("presetId")
+            if (THEME_PROPS.all { canon(theme.opt(it)) == canon(mine.opt(it)) }) mine.optString("presetId").takeIf { it.isNotBlank() }?.let { theme.put("presetId", it) }
+            out.put(THEME, theme)
+        }
         return out
+    }
+
+    /**
+     * Com uma fonte instalada aqui em uso, a fonte do perfil (a última do catálogo) só entra se mudou no
+     * outro lado desde a última versão vista ([seen]); sem referência, fica a daqui.
+     */
+    internal fun keepLocalFont(merged: JSONObject, s: AppSettings, remote: JSONObject, seen: JSONObject?): JSONObject {
+        if (!KeyFonts.isLocalOnly(s.keyFont)) return merged
+        if (seen != null && canon(remote.opt("keyFont")) != canon(seen.opt("keyFont"))) return merged
+        return JSONObject(merged.toString()).apply { remove("keyFont") }
     }
 
     private fun state(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -176,6 +227,8 @@ object ProfileSync {
             anyUrl(s) { base ->
                 val c = conn(s, base, "GET")
                 try {
+                    // 5xx: o computador está com problema por este endereço; tenta o próximo.
+                    if (c.responseCode >= 500) throw java.io.IOException("HTTP ${c.responseCode}")
                     if (c.responseCode != 200) return@anyUrl null
                     val o = JSONObject(c.body())
                     val version = o.optInt("version")
@@ -185,16 +238,16 @@ object ProfileSync {
                     val snap = snapshot(sp)
                     if (snap != null && version == known) return@anyUrl null
                     val local = toJson(s)
-                    // Sem estado salvo (primeira vez / app atualizado): vale o mais recente.
+                    // Sem estado salvo (primeira vez / app atualizado): vale o mais recente, e só o que saiu do padrão.
                     val dirty = when {
                         snap != null -> dirtyKeys(local, snap)
-                        sp.getLong("updatedAt", 0L) > updated -> local.keys().asSequence().toSet()
+                        sp.getLong("updatedAt", 0L) > updated -> dirtyKeys(local, null)
                         else -> emptySet()
                     }
                     sp.edit { putInt("version", version); putString("snapshot", remote.toString()) }
                     if (version == 0 || remote.length() == 0) return@anyUrl null
                     sp.edit { putLong("updatedAt", maxOf(updated, sp.getLong("updatedAt", 0L))) }
-                    apply(s, overlay(remote, local, dirty))
+                    apply(s, keepLocalFont(overlay(remote, local, dirty), s, remote, snap)) { KeyFonts.isReady(ctx, it) }
                 } finally {
                     c.disconnect()
                 }
@@ -211,7 +264,8 @@ object ProfileSync {
         if (!s.isConfigured) return@withContext null
         val sp = state(ctx)
         val local = toJson(s)
-        var base = snapshot(sp)
+        val seen = snapshot(sp)
+        var base = seen
         val dirty = dirtyKeys(local, base)
         if (dirty.isEmpty()) return@withContext s
         var conflicted = false
@@ -231,7 +285,7 @@ object ProfileSync {
                             200 -> {
                                 val o = JSONObject(c.body())
                                 sp.edit { putInt("version", o.optInt("version")); putLong("updatedAt", now); putString("snapshot", merged.toString()) }
-                                return@anyUrl if (conflicted) apply(s, merged) else s
+                                return@anyUrl if (conflicted) apply(s, keepLocalFont(merged, s, merged, seen)) { KeyFonts.isReady(ctx, it) } else s
                             }
                             409 -> {
                                 // Outro aparelho mudou antes: os campos dele ficam; só os editados aqui vão por cima.
@@ -240,6 +294,7 @@ object ProfileSync {
                                 base = o.optJSONObject("profile") ?: JSONObject()
                                 conflicted = true
                             }
+                            in 500..599 -> throw java.io.IOException("HTTP ${c.responseCode}")
                             else -> return@anyUrl null
                         }
                     } finally {

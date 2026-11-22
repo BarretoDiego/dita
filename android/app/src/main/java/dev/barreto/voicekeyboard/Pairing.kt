@@ -29,10 +29,12 @@ object Pairing {
         fun one(k: String) = params.firstOrNull { it.first == k }?.second
         if (one("v") != "2") return null
         val secret = one("pair")?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{32,128}")) } ?: return null
+        val fp = one("fp")?.lowercase()?.replace(":", "")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        // Rede local é certificado autoassinado: sem a impressão digital do QR, o endereço não é usado.
         val urls = params.filter { it.first == "url" }.map { it.second.trim().trimEnd('/') }
             .filter { runCatching { URI(it).scheme == "https" }.getOrDefault(false) }
+            .filter { fp != null || route(it) != Route.LAN }
         if (urls.isEmpty()) return null
-        val fp = one("fp")?.lowercase()?.replace(":", "")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
         return PairInfo(one("name").orEmpty().ifBlank { "Computador" }.take(60), secret, urls, fp)
     }
 
@@ -45,6 +47,31 @@ object Pairing {
         }
         val n = ((mac[0].toLong() and 0xff) shl 24) or ((mac[1].toLong() and 0xff) shl 16) or ((mac[2].toLong() and 0xff) shl 8) or (mac[3].toLong() and 0xff)
         return "%06d".format(n % 1_000_000)
+    }
+
+    /**
+     * Cabeçalho que o relay novo põe em todas as respostas de pareamento. Um 404 com ele (ou com o corpo
+     * JSON de erro do relay) é "pedido não encontrado" de verdade, não "relay antigo sem o X-Pair-Secret".
+     */
+    const val CONTRACT_HEADER = "X-Pair-V"
+
+    /** Só repete com ?secret= na URL quando o relay é comprovadamente antigo: 404 sem o cabeçalho e sem corpo JSON. */
+    fun isLegacyRelay(status: Int, contractHeader: String?, body: String): Boolean {
+        if (status != 404 || !contractHeader.isNullOrBlank()) return false
+        val json = runCatching { org.json.JSONObject(body) }.getOrNull()
+        return json?.has("error") != true
+    }
+
+    /** Dica quando nenhum endereço do QR responde, conforme as rotas que ele trouxe. */
+    fun unreachableHint(urls: List<String>): String {
+        val local = urls.any { route(it) == Route.LAN }
+        val tailnet = urls.any { runCatching { URI(it).host.orEmpty() }.getOrDefault("").endsWith(".ts.net") }
+        return when {
+            local && tailnet -> "Confira se o computador está ligado e se o celular está na mesma rede que ele ou com o Tailscale ligado."
+            tailnet -> "Confira se o computador está ligado e se o Tailscale está ligado no celular."
+            local -> "Confira se o computador está ligado e se o celular está na mesma rede que ele."
+            else -> "Confira se o computador está ligado e com o Dita aberto."
+        }
     }
 
     fun newNonce(): String = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }

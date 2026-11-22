@@ -136,7 +136,7 @@ vec4 material(vec2 fc) {
     c = leather(w, uv, edgeIn, fc, 1.0);
     vec2 v = voronoi(w * 0.55);
     float dome = 1.0 - smoothstep(0.0, 0.7, v.x);
-    c += spot(uv, L, 5.0) * (0.10 + 0.22 * dome) * (0.6 + 0.4 * isKey);
+    c += spot(uv, L, 5.0) * (0.07 + 0.17 * dome) * (0.6 + 0.4 * isKey);
     c += rimLight(fc, edgeIn, L, 1.4) * 0.25 * isKey;
   } else if (isMode(2.0)) {
     vec2 u = w / 0.9;
@@ -149,9 +149,10 @@ vec4 material(vec2 fc) {
     c *= 0.95 + 0.08 * fbm(w * 0.25);
   } else if (isMode(3.0)) {
     if (isKey > 0.5) {
-      vec3 tint = mix(base, vec3(1.0), 0.12 + 0.22 * (1.0 - uv.y));
-      float band = (1.0 - smoothstep(0.0, 0.07, abs((uv.x * 0.55 + uv.y) - 0.5 + L.x * 0.25))) * 0.10;
-      c = tint + band + rimLight(fc, edgeIn, L, 1.3) * 0.42 + spot(uv, L, 7.0) * 0.08;
+      // Reflexo e faixa contidos: o pior pixel atrás da letra ainda dá 4,5:1 (surfaceRange no Kotlin).
+      vec3 tint = mix(base, vec3(1.0), 0.12 + 0.16 * (1.0 - uv.y));
+      float band = (1.0 - smoothstep(0.0, 0.07, abs((uv.x * 0.55 + uv.y) - 0.5 + L.x * 0.25))) * 0.06;
+      c = tint + band + rimLight(fc, edgeIn, L, 1.3) * 0.42 + spot(uv, L, 7.0) * 0.04;
       c -= (1.0 - smoothstep(0.0, 2.2, edgeIn)) * uv.y * 0.14;
       a = 0.80;
     } else {
@@ -190,27 +191,28 @@ vec4 material(vec2 fc) {
     c = mb * (0.80 + 0.30 * streak);
     float q = (uv.x - (0.5 + L.x * 0.42)) * 3.2;
     float band = exp(-q * q);
-    c += band * (0.08 + 0.04 * streak) * (0.5 + 0.5 * isKey);
+    c += band * (0.08 + 0.04 * streak) * (0.25 + 0.75 * isKey);
     if (isKey > 0.5) {
       c += rimLight(fc, edgeIn, L, 1.1) * 0.35;
       c -= (1.0 - smoothstep(0.0, 1.6, edgeIn)) * (1.0 - clamp(dot(normalize(fc - size * 0.5 + 0.001), L), 0.0, 1.0)) * 0.12;
     }
   } else if (isMode(8.0)) {
     float t = uv.y + dot(uv - 0.5, L) * 0.45;
-    vec3 sky = mix(vec3(0.64), vec3(0.50), smoothstep(0.0, 0.45, t));
-    vec3 ground = mix(vec3(0.30), vec3(0.44), smoothstep(0.55, 1.0, t));
+    // Cromo esfumaçado: o horizonte continua, numa faixa em que o texto claro fica com 4,5:1 (CHROME_* no Kotlin).
+    vec3 sky = mix(vec3(0.44), vec3(0.36), smoothstep(0.0, 0.45, t));
+    vec3 ground = mix(vec3(0.24), vec3(0.33), smoothstep(0.55, 1.0, t));
     vec3 env = mix(sky, ground, smoothstep(0.38, 0.62, t));
     vec3 tint = mix(vec3(1.0), base * 1.8 + 0.1, 0.38);
     c = env * tint * (0.75 + 0.25 * isKey);
     if (isKey > 0.5) {
       c += rimLight(fc, edgeIn, L, 1.0) * 0.5;
-      c += spot(uv, L, 9.0) * 0.18;
+      c += spot(uv, L, 9.0) * 0.06;
     }
     c += (hash(fc + origin) - 0.5) * 0.008;
   } else if (isMode(9.0)) {
     c = base * (0.90 + 0.14 * (1.0 - uv.y));
     c += (hash(fc + origin) - 0.5) * 0.035;
-    c += spot(uv, L, 2.2) * 0.10;
+    c += spot(uv, L, 2.2) * 0.045;
     if (isKey > 0.5) c += rimLight(fc, edgeIn, L, 1.0) * 0.16;
   }
   c = clamp(c, 0.0, 1.0);

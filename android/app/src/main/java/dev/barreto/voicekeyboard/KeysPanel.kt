@@ -3,6 +3,7 @@ package dev.barreto.voicekeyboard
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -379,7 +380,9 @@ internal fun KeyGrid(
  * Cada tecla vira um botão para o TalkBack: tocar duas vezes digita; "segurar" (acentos, símbolos,
  * trocar de teclado) vira ação nomeada no menu de ações.
  */
-private fun Modifier.keyA11y(ime: VoiceImeService, key: Key, shift: Shift): Modifier = clearAndSetSemantics {
+private fun Modifier.keyA11y(ime: VoiceImeService, key: Key, shift: Shift): Modifier =
+    // Focável: o Acesso com interruptor e o teclado físico percorrem as teclas como botões.
+    (if (key.kind == KeyKind.NONE) this else this.focusable()).clearAndSetSemantics {
     if (key.kind == KeyKind.NONE) return@clearAndSetSemantics
     contentDescription = keyDescription(key, shift, ime.enterAction)
     role = Role.Button
@@ -419,6 +422,28 @@ private fun keyDescription(key: Key, shift: Shift, enter: EnterAction): String =
     KeyKind.TO_LETTERS -> "Letras"
     KeyKind.EMOJI -> "Emojis e figurinhas"
     KeyKind.NONE -> ""
+}
+
+/**
+ * Onde fica a dica do canto (o que sai segurando a tecla), em dp/sp. Lógica pura, testada:
+ *  - teclado numérico ([big]): 12 sp a 5 dp do topo e 6 da direita, como sempre;
+ *  - couro ([stitched]): 8 sp, por dentro da costura, que corre a 1,8 dp da borda (a letra desce 3 dp);
+ *  - linha de números: 8 sp com o topo alinhado ao topo do algarismo. O topo do algarismo fica em
+ *    meio da face − 0,37 × corpo + descida; o glifo de 8 sp começa ~0,65 dp abaixo da caixa.
+ */
+internal data class HintMetrics(val size: Float, val top: Float, val end: Float, val minW: Float, val minH: Float) {
+    companion object {
+        fun of(big: Boolean, digitRow: Boolean, stitched: Boolean, faceH: Float, digitSize: Float, digitDy: Float): HintMetrics = when {
+            big -> HintMetrics(12f, 5f, 6f, 16f, 16f)
+            digitRow -> HintMetrics(
+                8f,
+                (faceH / 2 - digitSize * 0.37f + digitDy - 0.65f).coerceAtLeast(if (stitched) 4.5f else 2f),
+                if (stitched) 4.5f else 2.5f, 10f, 8f,
+            )
+            stitched -> HintMetrics(8f, 4.5f, 5f, 10f, 10f)
+            else -> HintMetrics(9f, 2f, 2.5f, 10f, 10f)
+        }
+    }
 }
 
 /** Pontuação que senta na linha de base: não desce como as letras (a vírgula já fica embaixo). */
@@ -514,30 +539,33 @@ internal fun KeyView(
                     val holdDot = first != null && hint == null
                     // Mesma descida em todas as letras: a linha de base fica alinhada, com ou sem dica.
                     // 1,5 dp: o centro da altura-x fica um pouco abaixo do meio (espaço para a dica) e a perna do q, p, g ainda respira.
+                    val stitched = finish == Finish.LEATHER || finish == Finish.LEATHER_GLOSS
                     val drop = when {
                         big -> if (hint != null) 3.dp else 0.dp
                         label in lowPunct -> 0.dp
+                        // No couro a dica fica por dentro da costura, mais baixa: todas as letras descem junto (a linha de base continua alinhada).
+                        stitched -> 3.dp
                         else -> 1.5.dp
                     }
+                    val digitRow = !big && key.row == 0 && label.firstOrNull()?.isDigit() == true
+                    // Linha de números: tecla mais baixa e símbolos largos (@ % &) no canto.
+                    // O número vai um pouco para baixo e para a esquerda, igual em todas, para a dica nunca encostar;
+                    // tecla baixa (deitado) encolhe o número e o deslocamento na mesma proporção.
+                    val digitDy = ((faceH - 22.dp) / 2).coerceIn(0.dp, 4.dp)
+                    val digitSize = minOf(if (compact) 16f else 18f, faceH.value * 0.62f)
                     if (big) {
                         Column(Modifier.offset(y = drop), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(label, fontSize = if (label.length > 2) 18.sp else 26.sp, fontFamily = keyFont, color = kc.label, style = shadowed(kc.label))
                             key.sub?.let { Text(it, fontSize = 10.sp, fontFamily = keyFont, color = kc.hint, letterSpacing = 1.sp) }
                         }
                     } else {
-                        val digitRow = key.row == 0 && label.firstOrNull()?.isDigit() == true
-                        // Linha de números: tecla mais baixa e símbolos largos (@ % &) no canto.
-                        // O número vai um pouco para baixo e para a esquerda, igual em todas, para a dica nunca encostar;
-                        // tecla baixa (deitado) encolhe o número e o deslocamento na mesma proporção.
-                        val digitDy = ((faceH - 22.dp) / 2).coerceIn(0.dp, 4.dp)
-                        val fit = (faceH.value * 0.62f).sp
                         Text(
                             label,
                             style = shadowed(kc.label),
                             fontFamily = keyFont,
                             fontSize = when {
                                 label.length > 2 -> 12.sp
-                                digitRow -> minOf(if (compact) 16f else 18f, fit.value).sp
+                                digitRow -> digitSize.sp
                                 compact -> minOf(19f, (faceH.value * 0.72f)).sp
                                 key.isLetter -> 22.sp
                                 else -> 21.sp
@@ -545,24 +573,27 @@ internal fun KeyView(
                             color = kc.label,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = if (digitRow) Modifier.offset(x = (-2).dp, y = digitDy) else Modifier.offset(y = drop),
+                            // Algarismo à esquerda do meio e a dica colada na direita: os dois nunca se tocam (no couro, ainda mais à esquerda).
+                            modifier = if (digitRow) Modifier.offset(x = if (hint != null) (if (stitched) (-4).dp else (-3).dp) else 0.dp, y = digitDy) else Modifier.offset(y = drop),
                         )
                     }
-                    val stitched = finish == Finish.LEATHER || finish == Finish.LEATHER_GLOSS
                     if (hint != null && key.sub == null) {
                         // Caixa no canto com o glifo centralizado: "!" e "@" ficam com o mesmo respiro da borda.
-                        // Tamanho mínimo fixo (não corta glifos largos) e afastada da costura no couro.
+                        // Tamanho mínimo fixo (não corta glifos largos) e, no couro, por dentro da costura (a 1,8 dp da borda).
+                        // Linha de números: dica de 8 sp com o topo alinhado ao topo do algarismo
+                        // (topo do algarismo = meio da face − 0,37 do corpo + a descida; o "8 sp" começa ~0,65 dp abaixo da caixa).
+                        val hm = HintMetrics.of(big, digitRow, stitched, faceH.value, digitSize, digitDy.value)
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = if (big) 5.dp else if (stitched) 3.dp else 2.dp, end = if (big) 6.dp else if (stitched) 3.5.dp else 2.5.dp)
-                                .defaultMinSize(if (big) 16.dp else 10.dp, if (big) 16.dp else 10.dp),
-                            contentAlignment = Alignment.Center,
+                                .padding(top = hm.top.dp, end = hm.end.dp)
+                                .defaultMinSize(hm.minW.dp, hm.minH.dp),
+                            contentAlignment = if (digitRow) Alignment.TopEnd else Alignment.Center,
                         ) {
                             Text(
                                 hint,
-                                fontSize = if (big) 12.sp else 9.sp,
-                                lineHeight = if (big) 12.sp else 9.sp,
+                                fontSize = hm.size.sp,
+                                lineHeight = hm.size.sp,
                                 fontWeight = FontWeight.Medium,
                                 fontFamily = keyFont,
                                 color = kc.hint,
@@ -575,7 +606,7 @@ internal fun KeyView(
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = if (stitched) 5.dp else 4.5.dp, end = if (stitched) 5.dp else 4.5.dp)
+                                .padding(top = if (stitched) 6.5.dp else 4.5.dp, end = if (stitched) 6.5.dp else 4.5.dp)
                                 .size(3.5.dp)
                                 .clip(CircleShape)
                                 .background(kc.hint),
@@ -583,7 +614,7 @@ internal fun KeyView(
                     }
                 }
                 KeyKind.SPACE -> if (big) Icon(Icons.Filled.SpaceBar, null, tint = kc.label, modifier = Modifier.size(24.dp))
-                    else Text(key.label, fontSize = 13.sp, fontFamily = keyFont, color = kc.hint, style = shadowed(kc.hint), maxLines = 1)
+                    else Text(key.label, fontSize = 13.sp, fontFamily = keyFont, color = kc.spaceLabel, style = shadowed(kc.spaceLabel), maxLines = 1)
                 KeyKind.SHIFT -> androidx.compose.animation.Crossfade(shift, animationSpec = tween(120), label = "shift") { ShiftGlyph(it, ink) }
                 KeyKind.BACKSPACE -> Icon(Icons.AutoMirrored.Outlined.Backspace, null, tint = ink, modifier = Modifier.size(22.dp))
                 KeyKind.ENTER -> Icon(enterIcon(enter), null, tint = c.onPrimary, modifier = Modifier.size(24.dp))

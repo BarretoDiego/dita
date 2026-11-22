@@ -21,8 +21,8 @@ object RelayClient {
     /** Trocou de servidor (pareamento novo ou endereço manual): esquece o último endereço que respondeu. */
     fun forgetRoutes() { lastGood = null }
 
-    /** Relay antigo só lê o segredo na URL; depois de um 404 com o cabeçalho, este processo usa a URL. */
-    @Volatile private var secretInQuery = false
+    /** Endereços de relay antigo (só leem o segredo na URL), decididos um a um por [Pairing.isLegacyRelay]. */
+    private val secretInQuery = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Tenta o endereço principal e os reservas do pareamento até um responder. */
     private fun <T> anyRelay(settings: AppSettings, block: (AppSettings) -> T): T {
@@ -38,7 +38,7 @@ object RelayClient {
                 last = e
             }
         }
-        throw last ?: IOException("Nenhum endereço de relay configurado")
+        throw last ?: IOException("Nenhum computador configurado")
     }
 
     data class Claim(val requestId: String, val code: String)
@@ -69,29 +69,41 @@ object RelayClient {
     }
 
     /**
-     * Estado do pedido. O segredo vai no cabeçalho X-Pair-Secret (fora da URL e dos logs de proxy);
-     * relay antigo responde 404 sem ele, e aí tenta uma vez com ?secret= (compatível com o contrato v2 original).
+     * Estado do pedido. O segredo vai no cabeçalho X-Pair-Secret (fora da URL e dos logs de proxy).
+     * Só um relay comprovadamente antigo (404 sem X-Pair-V e sem corpo JSON) recebe o segredo em ?secret=,
+     * e a decisão vale só para aquele endereço: um 404 do relay novo (pedido expirado) nunca expõe o segredo na URL.
      */
     suspend fun claimStatus(url: String, requestId: String, secret: String, fp: String?): ClaimStatus = withContext(Dispatchers.IO) {
         val path = "/v1/pair/claim/" + URLEncoder.encode(requestId, "UTF-8")
+        val key = url.trimEnd('/')
         fun once(inQuery: Boolean): ClaimStatus {
             val conn = pairConn(url, if (inQuery) "$path?secret=$secret" else path, fp)
             try {
                 if (!inQuery) conn.setRequestProperty("X-Pair-Secret", secret)
+                val code = conn.responseCode
+                if (!inQuery && code == 404) {
+                    val body = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (Pairing.isLegacyRelay(code, conn.getHeaderField(Pairing.CONTRACT_HEADER), body)) throw LegacyPairing()
+                    val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
+                    throw RelayException(msg ?: "Pedido de pareamento não encontrado", code)
+                }
                 val json = conn.readJson()
                 return ClaimStatus(json.optString("status"), json.optString("token").ifBlank { null }, json.optString("name").ifBlank { null })
             } finally {
                 conn.disconnect()
             }
         }
-        if (secretInQuery) return@withContext once(true)
+        if (key in secretInQuery) return@withContext once(true)
         try {
             once(false)
-        } catch (e: RelayException) {
-            if (e.status != 404) throw e
-            once(true).also { secretInQuery = true }
+        } catch (_: LegacyPairing) {
+            secretInQuery.add(key)
+            once(true)
         }
     }
+
+    /** O endereço respondeu como relay antigo (sem o contrato X-Pair-V). */
+    private class LegacyPairing : IOException("relay antigo")
 
     /** Token guardado: o relay pode apagar a cópia de reentrega. Relay antigo não tem a rota; falha é ignorada. */
     suspend fun claimAck(url: String, requestId: String, secret: String, fp: String?) = withContext(Dispatchers.IO) {
@@ -135,7 +147,7 @@ object RelayClient {
                 }
             throw RelayException(msg, code)
         }
-        return json ?: throw RelayException("Resposta inválida do relay", code)
+        return json ?: throw RelayException("Resposta inválida do computador", code)
     }
 
     suspend fun transcribe(settings0: AppSettings, provider: ProviderId, wav: ByteArray): Transcription =
@@ -178,7 +190,7 @@ object RelayClient {
             if (code !in 200..299) {
                 val body = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                 val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }
-                throw RelayException(msg ?: if (code == 404) "O relay ainda não converte figurinhas animadas" else "HTTP $code")
+                throw RelayException(msg ?: if (code == 404) "O Dita do computador ainda não converte figurinhas animadas; atualize-o" else "HTTP $code")
             }
             conn.inputStream.use { it.readBytes() }
         } finally {

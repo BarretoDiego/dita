@@ -95,7 +95,7 @@ data class Appearance(
     val keyColor: Color? = null,
 ) {
     /** Cores das teclas a partir da cor alternativa, no claro ou no escuro. */
-    fun keyColors(dark: Boolean): KeyColors {
+    fun keyColors(dark: Boolean, shaders: Boolean = shadersSupported): KeyColors {
         val b = baseColor
         val board: Color
         var key: Color
@@ -113,51 +113,32 @@ data class Appearance(
             key = it
             special = lerp(board, it, 0.55f)
         }
-        // Texto escolhido por contraste contra a superfície que o material realmente desenha
-        // (cromo e vidro ficam bem mais claros que a cor de base).
-        val keySurface = surfaceOf(key, board, isKey = true)
-        val specialSurface = surfaceOf(special, board, isKey = true)
-        val boardSurface = surfaceOf(board, board, isKey = false)
-        val label = bestOn(keySurface)
-        val specialLabel = bestOn(specialSurface)
-        val onBoard = bestOn(boardSurface)
+        // Texto escolhido contra o pior pixel que o material desenha onde há texto (o mais escuro e o mais
+        // claro do grão, do reflexo e do brilho que anda com a luz), não contra a cor lisa.
+        val keyRange = surfaceRange(finish, key, board, isKey = true, dark = dark, shaders = shaders)
+        val specialRange = surfaceRange(finish, special, board, isKey = true, dark = dark, shaders = shaders)
+        val boardRange = surfaceRange(finish, board, board, isKey = false, dark = dark, shaders = shaders)
+        val label = textOn(keyRange)
+        val specialLabel = textOn(specialRange)
+        val onBoard = textOn(boardRange)
         return KeyColors(
             board = board,
             key = key,
             keyPressed = lerp(key, label, 0.12f),
             special = special,
             label = label,
-            // Dicas e "Português": mais suaves que a letra, mas sempre com 3:1 sobre a tecla.
-            hint = ensureContrast(lerp(label, keySurface, 0.45f), keySurface, 3f, label),
+            // Dicas: mais suaves que a letra, mas sempre com 3:1 sobre qualquer ponto da tecla.
+            hint = ensureContrastAll(lerp(label, middle(keyRange), 0.45f), keyRange, 3f, label),
+            // "Português" no espaço: a cor da letra a 72 %, mais opaca só se precisar para 4,5:1.
+            spaceLabel = label.copy(alpha = alphaFor(label, keyRange, 4.5f, from = 0.72f)),
             trail = accentColor,
             edge = lerp(board, Color.Black, if (dark) 0.55f else 0.18f),
             specialEdge = lerp(board, Color.Black, if (dark) 0.6f else 0.24f),
             sheen = if (dark && finish == Finish.FLAT) 0.045f else 0f,
             onBoard = onBoard,
-            onBoardHint = ensureContrast(lerp(onBoard, boardSurface, 0.4f), boardSurface, 3f, onBoard),
+            onBoardHint = ensureContrastAll(lerp(onBoard, middle(boardRange), 0.4f), boardRange, 3f, onBoard),
             specialLabel = specialLabel,
         )
-    }
-
-    /** Cor média que o shader pinta sobre [c] (aproximação para escolher o texto). */
-    private fun surfaceOf(c: Color, board: Color, isKey: Boolean): Color {
-        if (!shadersSupported) return c
-        return when (finish) {
-            Finish.GLASS -> if (isKey) lerp(lerp(c, Color.White, 0.23f), board, 0.2f) else c
-            Finish.GLASS_FROSTED -> if (isKey) lerp(lerp(c, Color.White, 0.24f), board, 0.12f) else c
-            Finish.METAL_POLISHED -> {
-                // env ≈ 0,5 (céu 0,64→0,50, chão 0,30→0,44) × tinta da cor.
-                fun ch(v: Float) = (1f + ((v * 1.8f + 0.1f) - 1f) * 0.38f)
-                val k = if (isKey) 0.5f else 0.375f
-                Color((ch(c.red) * k).coerceIn(0f, 1f), (ch(c.green) * k).coerceIn(0f, 1f), (ch(c.blue) * k).coerceIn(0f, 1f))
-            }
-            Finish.METAL_BRUSHED -> {
-                val g = c.red * 0.299f + c.green * 0.587f + c.blue * 0.114f
-                val m = lerp(c, Color(g, g, g), 0.35f)
-                Color((m.red + 0.05f).coerceIn(0f, 1f), (m.green + 0.05f).coerceIn(0f, 1f), (m.blue + 0.05f).coerceIn(0f, 1f))
-            }
-            else -> c
-        }
     }
 
     val onAccent: Color get() = bestOn(accentColor, Color(0xFF1A1300), Color.White)
@@ -173,6 +154,86 @@ data class Appearance(
 
     companion object {
         val DEFAULT = Appearance(ThemeMode.SYSTEM, Palette.accents[0].color, Palette.bases[0].color, Finish.FLAT)
+
+        /**
+         * O pixel mais escuro e o mais claro que o shader desenha sobre [c] na área do texto (a mais de
+         * ~4 dp da borda: sem aro de luz, sem costura), com a luz em qualquer direção. Os números são os
+         * do [MATERIAL_AGSL]: mudou lá, muda aqui (o teste de contraste confere todos os temas).
+         */
+        internal fun surfaceRange(finish: Finish, c: Color, board: Color, isKey: Boolean, dark: Boolean, shaders: Boolean = true): List<Color> {
+            if (!shaders || finish == Finish.FLAT) {
+                // Liso: no escuro a tecla tem um brilho de 4,5 % no topo.
+                val top = if (isKey && dark && finish == Finish.FLAT) lerp(c, Color.White, 0.045f) else c
+                return listOf(c, top)
+            }
+            fun ch(f: (Float, Float) -> Float) = Color(f(c.red, board.red).coerceIn(0f, 1f), f(c.green, board.green).coerceIn(0f, 1f), f(c.blue, board.blue).coerceIn(0f, 1f))
+            fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
+            val k = if (isKey) 1f else 0f
+            return when (finish) {
+                // grão (0,80–1,0) × relevo (0,90–1,06) × poros (0,95–1,03); perto da costura escurece até 0,94
+                Finish.LEATHER -> listOf(ch { v, _ -> v * 0.641f }, ch { v, _ -> v * 1.087f + 0.035f * k })
+                // envernizado: sem poros, brilho molhado de até 0,24 seguindo a luz (0,14 no fundo)
+                Finish.LEATHER_GLOSS -> listOf(ch { v, _ -> v * 0.641f }, ch { v, _ -> v * 1.007f + 0.24f * (0.6f + 0.4f * k) })
+                Finish.FABRIC -> listOf(ch { v, _ -> v * 0.675f }, ch { v, _ -> v * 1.111f })
+                // vidro: 80 % da tecla clareada sobre o fundo (manchas 0,70–1,22)
+                Finish.GLASS -> if (isKey) listOf(
+                    ch { v, b -> 0.8f * mix(v, 1f, 0.12f) + 0.2f * b * 0.70f },
+                    ch { v, b -> 0.8f * minOf(1f, mix(v, 1f, 0.28f) + 0.10f) + 0.2f * minOf(1f, b * 1.22f + 0.056f) },
+                ) else listOf(ch { v, _ -> v * 0.70f - 0.006f }, ch { v, _ -> v * 1.217f + 0.056f })
+                Finish.GLASS_FROSTED -> if (isKey) listOf(
+                    ch { v, b -> 0.88f * (mix(v, 1f, 0.18f) - 0.06f) + 0.12f * (b * 0.9f - 0.036f) },
+                    ch { v, b -> 0.88f * minOf(1f, mix(v, 1f, 0.30f) + 0.118f) + 0.12f * (b * 1.032f + 0.035f) },
+                ) else listOf(ch { v, _ -> v * 0.90f - 0.036f }, ch { v, _ -> v * 1.032f + 0.035f })
+                Finish.ACRYLIC -> listOf(ch { v, _ -> v * 0.84f - 0.003f }, ch { v, _ -> v * 1.14f + (if (isKey) 0.163f else 0.063f) })
+                Finish.MATTE -> listOf(ch { v, _ -> (v * 0.92f - 0.025f) * 0.97f }, ch { v, _ -> (v * 1.03f + 0.025f) * 1.017f })
+                Finish.METAL_BRUSHED -> {
+                    val g = c.red * 0.299f + c.green * 0.587f + c.blue * 0.114f
+                    fun mb(v: Float) = mix(v, g, 0.35f) * 1.05f
+                    listOf(ch { v, _ -> mb(v) * 0.80f }, ch { v, _ -> mb(v) * 1.10f + 0.12f * (0.25f + 0.75f * k) })
+                }
+                Finish.METAL_POLISHED -> {
+                    // reflexo do ambiente (horizonte CHROME_ENV) × tinta da cor + mancha de brilho
+                    fun tint(v: Float) = mix(1f, v * 1.8f + 0.1f, 0.38f)
+                    val face = 0.75f + 0.25f * k
+                    listOf(
+                        ch { v, _ -> CHROME_ENV_MIN * tint(v) * face - 0.004f },
+                        ch { v, _ -> CHROME_ENV_MAX * tint(v) * face + CHROME_SPOT * k + 0.004f },
+                    )
+                }
+                Finish.METAL_MATTE -> listOf(ch { v, _ -> v * 0.90f - 0.0175f }, ch { v, _ -> v * 1.04f + 0.0625f })
+                Finish.FLAT -> listOf(c, c)
+            }
+        }
+
+        /** Faixa do reflexo do cromo (céu e chão do ambiente) e da mancha de brilho, iguais ao shader. */
+        internal const val CHROME_ENV_MIN = 0.24f
+        internal const val CHROME_ENV_MAX = 0.44f
+        internal const val CHROME_SPOT = 0.06f
+
+        /**
+         * Tinta ou papel (as cores de texto do Dita) se uma delas der 4,5:1 no pior pixel; senão preto ou
+         * branco puros, que ganham o pouco que falta em materiais de meio-tom (metal, couro claro).
+         */
+        internal fun textOn(range: List<Color>): Color {
+            val brand = bestOnAll(range)
+            if (minContrast(brand, range) >= 4.5f) return brand
+            val pure = bestOnAll(range, Color.Black, Color.White)
+            return if (minContrast(pure, range) > minContrast(brand, range)) pure else brand
+        }
+
+        private fun middle(range: List<Color>): Color = lerp(range.first(), range.last(), 0.5f)
+
+        /** Menor opacidade (a partir de [from]) de [fg] que dá [min]:1 sobre todos os pontos de [range]. */
+        internal fun alphaFor(fg: Color, range: List<Color>, min: Float, from: Float): Float {
+            // A cor guarda a opacidade em 8 bits: testa já o valor que vai ser desenhado.
+            var step = kotlin.math.ceil(from * 255f).toInt()
+            while (step < 255) {
+                val a = fg.copy(alpha = step / 255f).alpha
+                if (range.all { bg -> contrastRatio(lerp(bg, fg, a), bg) >= min }) return a
+                step += 3
+            }
+            return 1f
+        }
         const val CODE_PREFIX = "dita-tema:"
 
         fun hex(c: Color) = String.format("#%06X", c.toArgb() and 0xFFFFFF)
@@ -224,7 +285,7 @@ object Presets {
         ThemePreset("obsidiana", "Obsidiana", "Acrílico preto polido com laranja vivo", Appearance(ThemeMode.DARK, c(0xFFFF5A1F), c(0xFF111114), Finish.ACRYLIC)),
         ThemePreset("caramelo", "Caramelo", "Couro caramelo com costura clara", Appearance(ThemeMode.DARK, c(0xFFFFB224), c(0xFF7A4A24), Finish.LEATHER)),
         ThemePreset("linho", "Linho", "Tecido cru e verde-musgo, claro e calmo", Appearance(ThemeMode.LIGHT, c(0xFF2F6B4F), c(0xFFCDBFA3), Finish.FABRIC)),
-        ThemePreset("titanio", "Titânio", "Metal escovado cinza com laranja de sinalização", Appearance(ThemeMode.DARK, c(0xFFFF7A1A), c(0xFF6E737B), Finish.METAL_BRUSHED)),
+        ThemePreset("titanio", "Titânio", "Metal escovado cinza com laranja de sinalização", Appearance(ThemeMode.DARK, c(0xFFFF7A1A), c(0xFF9298A0), Finish.METAL_BRUSHED)),
         ThemePreset("cromo", "Cromo", "Metal polido de espelho e ciano elétrico", Appearance(ThemeMode.DARK, c(0xFF38D6FF), c(0xFF2B3038), Finish.METAL_POLISHED)),
         ThemePreset("anodizado", "Anodizado", "Alumínio azul fosco com amarelo", Appearance(ThemeMode.DARK, c(0xFFFFD166), c(0xFF1F4E8C), Finish.METAL_MATTE)),
         ThemePreset("verniz", "Verniz", "Couro preto envernizado com vermelho", Appearance(ThemeMode.DARK, c(0xFFD7263D), c(0xFF161616), Finish.LEATHER_GLOSS)),
@@ -386,7 +447,7 @@ half4 main(float2 fc) {
         c = leather(w, uv, edgeIn, fc, 1.0);
         float2 v = voronoi(w * 0.55);
         float dome = 1.0 - smoothstep(0.0, 0.7, v.x);
-        c += spot(uv, L, 5.0) * (0.10 + 0.22 * dome) * (0.6 + 0.4 * isKey);
+        c += spot(uv, L, 5.0) * (0.07 + 0.17 * dome) * (0.6 + 0.4 * isKey);
         c += rimLight(fc, edgeIn, L, 1.4) * 0.25 * isKey;
     } else if (isMode(2.0)) {
         float2 u = w / 0.9;
@@ -399,9 +460,10 @@ half4 main(float2 fc) {
         c *= 0.95 + 0.08 * fbm(w * 0.25);
     } else if (isMode(3.0)) {
         if (isKey > 0.5) {
-            float3 tint = mix(base, float3(1.0), 0.12 + 0.22 * (1.0 - uv.y));
-            float band = (1.0 - smoothstep(0.0, 0.07, abs((uv.x * 0.55 + uv.y) - 0.5 + L.x * 0.25))) * 0.10;
-            c = tint + band + rimLight(fc, edgeIn, L, 1.3) * 0.42 + spot(uv, L, 7.0) * 0.08;
+            // Reflexo e faixa contidos: o pior pixel atrás da letra ainda dá 4,5:1 (surfaceRange no Kotlin).
+            float3 tint = mix(base, float3(1.0), 0.12 + 0.16 * (1.0 - uv.y));
+            float band = (1.0 - smoothstep(0.0, 0.07, abs((uv.x * 0.55 + uv.y) - 0.5 + L.x * 0.25))) * 0.06;
+            c = tint + band + rimLight(fc, edgeIn, L, 1.3) * 0.42 + spot(uv, L, 7.0) * 0.04;
             c -= (1.0 - smoothstep(0.0, 2.2, edgeIn)) * uv.y * 0.14;
             a = 0.80;
         } else {
@@ -443,7 +505,7 @@ half4 main(float2 fc) {
         float streak = noise(float2(w.x * 0.08, w.y * 9.0)) * 0.6 + noise(float2(w.x * 0.35, w.y * 34.0)) * 0.4;
         c = mb * (0.80 + 0.30 * streak);
         float band = exp(-pow((uv.x - (0.5 + L.x * 0.42)) * 3.2, 2.0));
-        c += band * (0.08 + 0.04 * streak) * (0.5 + 0.5 * isKey);
+        c += band * (0.08 + 0.04 * streak) * (0.25 + 0.75 * isKey);
         if (isKey > 0.5) {
             c += rimLight(fc, edgeIn, L, 1.1) * 0.35;
             c -= (1.0 - smoothstep(0.0, 1.6, edgeIn)) * (1.0 - clamp(dot(normalize(fc - size * 0.5 + 0.001), L), 0.0, 1.0)) * 0.12;
@@ -452,21 +514,22 @@ half4 main(float2 fc) {
         // Metal polido (cromo): reflexo de ambiente com horizonte, tingido pela cor.
         float t = uv.y + dot(uv - 0.5, L) * 0.45;
         // Contraste contido: as letras precisam continuar legíveis sobre o reflexo.
-        float3 sky = mix(float3(0.64), float3(0.50), smoothstep(0.0, 0.45, t));
-        float3 ground = mix(float3(0.30), float3(0.44), smoothstep(0.55, 1.0, t));
+        // Cromo esfumaçado: o horizonte continua, numa faixa em que o texto claro fica com 4,5:1 (CHROME_* no Kotlin).
+        float3 sky = mix(float3(0.44), float3(0.36), smoothstep(0.0, 0.45, t));
+        float3 ground = mix(float3(0.24), float3(0.33), smoothstep(0.55, 1.0, t));
         float3 env = mix(sky, ground, smoothstep(0.38, 0.62, t));
         float3 tint = mix(float3(1.0), base * 1.8 + 0.1, 0.38);
         c = env * tint * (0.75 + 0.25 * isKey);
         if (isKey > 0.5) {
             c += rimLight(fc, edgeIn, L, 1.0) * 0.5;
-            c += spot(uv, L, 9.0) * 0.18;
+            c += spot(uv, L, 9.0) * 0.06;
         }
         c += (hash(fc + origin) - 0.5) * 0.008;
     } else if (isMode(9.0)) {
         // Metal fosco (anodizado): grão bem fino e brilho largo e suave.
         c = base * (0.90 + 0.14 * (1.0 - uv.y));
         c += (hash(fc + origin) - 0.5) * 0.035;
-        c += spot(uv, L, 2.2) * 0.10;
+        c += spot(uv, L, 2.2) * 0.045;
         if (isKey > 0.5) c += rimLight(fc, edgeIn, L, 1.0) * 0.16;
     }
     c = clamp(c, 0.0, 1.0);

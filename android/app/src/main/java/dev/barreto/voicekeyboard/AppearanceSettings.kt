@@ -63,7 +63,8 @@ import kotlinx.coroutines.launch
 fun KeyboardPreview(settings: AppSettings, modifier: Modifier = Modifier) {
     VoiceTheme(settings.themeMode, settings.appearance) {
       val light = androidx.compose.runtime.remember(settings.lightAngle) { androidx.compose.runtime.mutableStateOf(lightVector(settings.lightAngle)) }
-      val font = rememberKeyFontFamily(settings.keyFont)
+      // A prévia fica no app: aqui pode baixar a fonte que veio de outro aparelho (o teclado não baixa).
+      val font = rememberKeyFontFamily(settings.keyFont, download = true)
       val d = LocalDensity.current
       androidx.compose.runtime.CompositionLocalProvider(
           LocalLight provides light,
@@ -119,23 +120,19 @@ fun AppearanceSection(s: AppSettings, onChange: (AppSettings) -> Unit) {
     var fonts by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val look = s.appearance
     val presets = Presets.all + s.customPresets
-    // Carrosséis de ponta a ponta do cartão: o recuo de 16 dp fica dentro da rolagem, nada corta na borda.
-    val inset = Modifier.padding(horizontal = 16.dp)
-    Column(Modifier.padding(vertical = 10.dp)) {
-        // Prévia colada no cartão: raio da prévia = raio do cartão (24) − margem (10).
-        KeyboardPreview(s, Modifier.padding(horizontal = 10.dp))
-        Spacer(Modifier.height(18.dp))
-
-        Label("Temas", inset)
-        Carousel(spacing = 10.dp) {
-            presets.forEach { p ->
-                PresetCard(p, selected = p.look == look, onDelete = if (p.custom) ({ onChange(removeCustom(s, p.id)) }) else null) {
-                    onChange(s.withAppearance(p.look))
-                }
+    val gutter = Modifier.padding(horizontal = Gap.gutter)
+    Column(Modifier.fillMaxWidth().padding(top = Gap.inCard)) {
+        SectionTitle("Temas", gutter)
+        Carousel(
+            items = presets, key = { it.id }, selected = presets.indexOfFirst { it.look == look },
+            ring = Ring.inset, gap = Gap.gutter,
+        ) { p ->
+            PresetCard(p, selected = p.look == look, onDelete = if (p.custom) ({ onChange(removeCustom(s, p.id)) }) else null) {
+                onChange(s.withAppearance(p.look))
             }
         }
         // Ações em pílulas iguais, que nunca quebram a palavra.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(gutter.fillMaxWidth().padding(top = Gap.inCard), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionPill("Salvar", Modifier.weight(1f)) { saving = true }
             ActionPill("Compartilhar", Modifier.weight(1f)) {
                 // Compartilha com o nome de verdade do tema (o pronto ou o salvo), não um genérico.
@@ -152,72 +149,63 @@ fun AppearanceSection(s: AppSettings, onChange: (AppSettings) -> Unit) {
             ActionPill("Importar", Modifier.weight(1f)) { importing = true }
         }
 
-        Column(inset) {
-            Spacer(Modifier.height(8.dp))
-            Label("Tema")
+        Column(gutter.padding(top = Gap.section)) {
+            SectionTitle("Claro ou escuro")
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 ThemeMode.entries.forEachIndexed { i, m ->
                     SegmentedButton(
                         selected = s.themeMode == m,
                         onClick = { onChange(s.copy(themeMode = m)) },
                         shape = SegmentedButtonDefaults.itemShape(i, ThemeMode.entries.size),
+                        colors = segmentColors(),
                     ) { Text(m.label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                 }
             }
-            Spacer(Modifier.height(18.dp))
-            Label("Fonte das teclas")
+            Spacer(Modifier.height(Gap.section))
+            SectionTitle("Fonte das teclas")
             FontRow(s.keyFont) { fonts = true }
-            Spacer(Modifier.height(18.dp))
-            Label("Acabamento")
+            Spacer(Modifier.height(Gap.section))
+            SectionTitle("Acabamento")
             if (!shadersSupported) {
-                Text("Texturas pedem Android 13 ou mais novo.", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                Text("Texturas pedem Android 13 ou mais novo.", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, modifier = Modifier.padding(bottom = Gap.label))
             }
         }
-        Carousel(spacing = 10.dp) {
-            Finish.entries.forEach { f ->
-                FinishTile(f, s, selected = s.finish == f) { onChange(s.copy(finish = f)) }
-            }
-        }
+        Carousel(
+            items = Finish.entries, key = { it.name }, selected = Finish.entries.indexOf(s.finish),
+            ring = FinishInset, gap = Gap.gutter,
+        ) { f -> FinishTile(f, s, selected = s.finish == f) { onChange(s.copy(finish = f)) } }
 
-        Column(inset) {
-            androidx.compose.animation.AnimatedVisibility(s.finish.glossy && shadersSupported) {
-                Column {
-                    Spacer(Modifier.height(18.dp))
-                    Label("Iluminação")
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf(false to "Fixa", true to "Segue o movimento").forEachIndexed { i, (motion, label) ->
-                            SegmentedButton(
-                                selected = s.lightMotion == motion,
-                                onClick = { onChange(s.copy(lightMotion = motion)) },
-                                shape = SegmentedButtonDefaults.itemShape(i, 2),
-                            ) { Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
-                        }
+        androidx.compose.animation.AnimatedVisibility(s.finish.glossy && shadersSupported) {
+            Column(gutter.padding(top = Gap.inCard)) {
+                SectionTitle("Iluminação")
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(false to "Fixa", true to "Segue o movimento").forEachIndexed { i, (motion, label) ->
+                        SegmentedButton(
+                            selected = s.lightMotion == motion,
+                            onClick = { onChange(s.copy(lightMotion = motion)) },
+                            shape = SegmentedButtonDefaults.itemShape(i, 2),
+                            colors = segmentColors(),
+                        ) { Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        if (s.lightMotion) "O brilho desliza quando você inclina o celular (só com o teclado aberto). Ângulo de partida: ${s.lightAngle}°"
-                        else "De onde vem a luz: ${s.lightAngle}°",
-                        style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp),
-                    )
-                    androidx.compose.material3.Slider(
-                        value = s.lightAngle.toFloat(),
-                        onValueChange = { onChange(s.copy(lightAngle = it.toInt())) },
-                        valueRange = 0f..359f,
-                    )
                 }
+                Spacer(Modifier.height(Gap.inCard))
+                Text(
+                    if (s.lightMotion) "Brilho segue a inclinação do celular. Partida: ${s.lightAngle}°"
+                    else "De onde vem a luz: ${s.lightAngle}°",
+                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
+                )
+                androidx.compose.material3.Slider(
+                    value = s.lightAngle.toFloat(),
+                    onValueChange = { onChange(s.copy(lightAngle = it.toInt())) },
+                    valueRange = 0f..359f,
+                )
             }
-            Spacer(Modifier.height(18.dp))
-            Label("Cor principal")
         }
-        SwatchRow(Palette.accents, look.accentColor) { onChange(s.copy(accentColor = colorLong(it))) }
 
-        Spacer(Modifier.height(14.dp))
-        Label("Cor alternativa", inset)
-        SwatchRow(Palette.bases, look.baseColor) { onChange(s.copy(baseColor = colorLong(it))) }
-
-        Spacer(Modifier.height(14.dp))
-        Label("Cor das teclas", inset)
-        SwatchRow(Palette.keys, look.keyColor ?: Color.Unspecified) { onChange(s.copy(keyColor = if (it == Color.Unspecified) 0L else colorLong(it))) }
+        SectionTitle("Cores", gutter.padding(top = Gap.section))
+        SwatchGroup("Principal", Palette.accents, look.accentColor) { onChange(s.copy(accentColor = colorLong(it))) }
+        SwatchGroup("Alternativa", Palette.bases, look.baseColor) { onChange(s.copy(baseColor = colorLong(it))) }
+        SwatchGroup("Teclas", Palette.keys, look.keyColor ?: Color.Unspecified) { onChange(s.copy(keyColor = if (it == Color.Unspecified) 0L else colorLong(it))) }
     }
 
     if (fonts) FontSheet(s.keyFont, onDismiss = { fonts = false }) { id -> onChange(s.copy(keyFont = id)) }
@@ -236,14 +224,41 @@ fun AppearanceSection(s: AppSettings, onChange: (AppSettings) -> Unit) {
     }
 }
 
-/** Linha rolável de ponta a ponta, com recuo inicial/final de 16 dp e folga para anéis e "levantar". */
+/** Folga entre a borda do item e a superfície visível (anel de seleção + respiro). */
+private object Ring {
+    val width = 2.dp
+    val gap = 2.dp
+    /** Anel + respiro: a superfície começa 4 dp para dentro, e o raio do anel = raio da superfície + 4. */
+    val inset = width + gap
+}
+
+/** Coluna do acabamento (80) − quadrado (72) dividido por 2, mais o anel. */
+private val FinishInset = (80.dp - 72.dp) / 2 + Ring.inset
+
+/**
+ * Carrossel de ponta a ponta da tela. O recuo do conteúdo é a margem (16) menos a folga do anel,
+ * então a superfície do primeiro item alinha com os títulos e o anel do selecionado nunca corta.
+ * [gap] é o vão visível entre superfícies (o espaçamento desconta os anéis dos dois lados).
+ */
 @Composable
-private fun Carousel(spacing: androidx.compose.ui.unit.Dp, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(spacing),
-        content = content,
-    )
+private fun <T> Carousel(
+    items: List<T>,
+    key: (T) -> Any,
+    selected: Int,
+    ring: androidx.compose.ui.unit.Dp,
+    gap: androidx.compose.ui.unit.Dp,
+    item: @Composable (T) -> Unit,
+) {
+    // Abre já mostrando o escolhido (o primeiro visível é o anterior, para dar contexto).
+    val state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (selected - 1).coerceAtLeast(0))
+    androidx.compose.foundation.lazy.LazyRow(
+        state = state,
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.gutter - ring, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy((gap - ring * 2).coerceAtLeast(0.dp)),
+    ) {
+        items(items.size, key = { key(items[it]) }) { item(items[it]) }
+    }
 }
 
 private fun addCustom(s: AppSettings, name: String, look: Appearance): AppSettings {
@@ -276,13 +291,15 @@ private fun NameDialog(title: String, placeholder: String, onDismiss: () -> Unit
     )
 }
 
+private val PresetWidth = 148.dp
+
 /** Cartão de tema: o próprio material com três teclas e a tecla de destaque. */
 @Composable
 private fun PresetCard(p: ThemePreset, selected: Boolean, onDelete: (() -> Unit)?, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val ring by animateColorAsState(if (selected) c.primary else Color.Transparent, label = "presetRing")
     var confirm by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    Column(Modifier.width(132.dp)) {
+    Column(Modifier.width(PresetWidth)) {
         VoiceTheme(p.look.mode, p.look) {
             val kc = LocalKeyColors.current
             val dark = LocalDark.current
@@ -290,35 +307,43 @@ private fun PresetCard(p: ThemePreset, selected: Boolean, onDelete: (() -> Unit)
                 Modifier
                     .fillMaxWidth()
                     .height(84.dp)
-                    .border(2.dp, ring, RoundedCornerShape(Radii.tile + 4.dp))
-                    .padding(4.dp)
+                    // Anel e superfície concêntricos: raio externo = raio da superfície + folga.
+                    .border(Ring.width, ring, RoundedCornerShape(Radii.tile + Ring.inset))
+                    .padding(Ring.inset)
                     .clip(RoundedCornerShape(Radii.tile))
                     .material(p.look.finish, kc.board, dark, isKey = false)
                     .pressable(p.name, Motion.PILL, onLongClick = onDelete?.let { { confirm = true } }, onClick = onClick)
                     .semantics { contentDescription = "Tema ${p.name}"; this.selected = selected },
                 contentAlignment = Alignment.Center,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                // As teclas dividem a largura útil (recuo de 12 dos dois lados): nunca encostam na borda.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     listOf("D", "i", "t").forEach { ch ->
                         Box(
-                            Modifier.size(28.dp, 34.dp).clip(RoundedCornerShape(Radii.keyCompact))
+                            Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(Radii.keyCompact))
                                 .material(p.look.finish, kc.key, dark, isKey = true, radius = Radii.keyCompact),
                             contentAlignment = Alignment.Center,
                         ) { Text(ch, color = kc.label, style = MaterialTheme.typography.titleSmall) }
                     }
                     Box(
-                        Modifier.size(28.dp, 34.dp).clip(RoundedCornerShape(Radii.keyCompact))
+                        Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(Radii.keyCompact))
                             .material(p.look.finish, p.look.accentColor, dark, isKey = true, radius = Radii.keyCompact),
                         contentAlignment = Alignment.Center,
                     ) { Text("a", color = p.look.onAccent, style = MaterialTheme.typography.titleSmall) }
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(p.name, style = MaterialTheme.typography.labelLarge, color = c.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        // Nome e descrição alinhados à superfície do cartão, não ao anel.
+        Spacer(Modifier.height(8.dp))
+        Text(p.name, style = MaterialTheme.typography.labelLarge, color = c.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Ring.inset))
         Text(if (confirm) "Toque de novo para apagar" else p.mood, style = MaterialTheme.typography.labelSmall, color = if (confirm) c.error else c.onSurfaceVariant, maxLines = 2,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = if (confirm && onDelete != null) Modifier.pressable("Apagar tema", Motion.PILL) { onDelete() } else Modifier)
+            minLines = 2,
+            modifier = Modifier.padding(horizontal = Ring.inset).then(if (confirm && onDelete != null) Modifier.pressable("Apagar tema", Motion.PILL) { onDelete() } else Modifier))
     }
 }
 
@@ -330,26 +355,21 @@ private fun ActionPill(text: String, modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun Label(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = modifier.padding(start = 4.dp, bottom = 8.dp))
-}
-
 /** Amostra do material: uma tecla de verdade sobre o fundo, com a cor alternativa atual. */
 @Composable
 private fun FinishTile(f: Finish, s: AppSettings, selected: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val ring by animateColorAsState(if (selected) c.primary else Color.Transparent, label = "ring")
     val lift by animateDpAsState(if (selected) (-2).dp else 0.dp, label = "lift")
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp).offset { androidx.compose.ui.unit.IntOffset(0, lift.roundToPx()) }) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(80.dp).offset { androidx.compose.ui.unit.IntOffset(0, lift.roundToPx()) }) {
         val app = s.appearance.copy(finish = f)
         VoiceTheme(s.themeMode, app) {
             val kc = LocalKeyColors.current
             Box(
                 Modifier
                     .size(72.dp)
-                    .border(BorderStroke(2.dp, ring), RoundedCornerShape(Radii.tile + 4.dp))
-                    .padding(4.dp)
+                    .border(BorderStroke(Ring.width, ring), RoundedCornerShape(Radii.tile + Ring.inset))
+                    .padding(Ring.inset)
                     .clip(RoundedCornerShape(Radii.tile))
                     .material(f, kc.board, LocalDark.current, isKey = false)
                     .pressable(f.label, Motion.PILL, onClick = onClick)
@@ -366,37 +386,64 @@ private fun FinishTile(f: Finish, s: AppSettings, selected: Boolean, onClick: ()
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text(f.label, style = MaterialTheme.typography.labelMedium, color = if (selected) c.onSurface else c.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        // Sempre duas linhas de altura: "Couro envernizado" quebra e os vizinhos de uma linha não sobem.
+        Text(f.label, style = MaterialTheme.typography.labelMedium, color = if (selected) c.onSurface else c.onSurfaceVariant, textAlign = TextAlign.Center, minLines = 2, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
+/** Seletor segmentado: só a opção escolhida ganha fundo (cor principal a 16 %); as outras ficam transparentes. */
 @Composable
-private fun SwatchRow(list: List<Swatch>, selected: Color, onPick: (Color) -> Unit) {
-    Carousel(spacing = 8.dp) {
-        list.forEach { sw ->
-            val sel = sw.color == selected
-            val ring by animateColorAsState(if (sel) MaterialTheme.colorScheme.onSurface else Color.Transparent, label = "sw")
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(56.dp)) {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .border(2.dp, ring, CircleShape)
-                        .padding(4.dp)
-                        .clip(CircleShape)
-                        .background(if (sw.color == Color.Unspecified) MaterialTheme.colorScheme.surfaceContainerHigh else sw.color)
-                        .pressable(sw.name, Motion.ICON) { onPick(sw.color) }
-                        .semantics { contentDescription = sw.name; this.selected = sel },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (sw.color == Color.Unspecified && !sel) Text("A", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (sel) Icon(Icons.Filled.Check, null, tint = if (sw.color != Color.Unspecified && sw.color.luminance() > 0.45f) Color.Black else if (sw.color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else Color.White, modifier = Modifier.size(18.dp))
-                }
-                Spacer(Modifier.height(4.dp))
-                FitText(sw.name, MaterialTheme.typography.labelSmall, MaterialTheme.colorScheme.onSurfaceVariant, 9.sp)
+private fun segmentColors(): androidx.compose.material3.SegmentedButtonColors {
+    val c = MaterialTheme.colorScheme
+    val on = ensureContrast(c.onSurface, lerpOver(c.primary.copy(alpha = 0.16f), c.surface), 4.5f)
+    return SegmentedButtonDefaults.colors(
+        activeContainerColor = c.primary.copy(alpha = 0.16f),
+        activeContentColor = on,
+        inactiveContainerColor = Color.Transparent,
+        inactiveContentColor = c.onSurfaceVariant,
+    )
+}
+
+/** Cor translúcida [top] composta sobre [bottom]. */
+private fun lerpOver(top: Color, bottom: Color): Color = androidx.compose.ui.graphics.lerp(bottom, top.copy(alpha = 1f), top.alpha)
+
+/** Rótulo pequeno + carrossel de amostras; a superfície da primeira amostra alinha com o rótulo. */
+@Composable
+private fun SwatchGroup(label: String, list: List<Swatch>, selected: Color, onPick: (Color) -> Unit) {
+    Text(
+        label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = Gap.gutter, top = Gap.inCard, bottom = 4.dp),
+    )
+    Carousel(
+        items = list, key = { it.name }, selected = list.indexOfFirst { it.color == selected },
+        ring = SwatchInset, gap = Gap.inCard,
+    ) { sw ->
+        val sel = sw.color == selected
+        val ring by animateColorAsState(if (sel) MaterialTheme.colorScheme.onSurface else Color.Transparent, label = "sw")
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(SwatchWidth)) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .border(Ring.width, ring, CircleShape)
+                    .padding(Ring.inset)
+                    .clip(CircleShape)
+                    .background(if (sw.color == Color.Unspecified) MaterialTheme.colorScheme.surfaceContainerHigh else sw.color)
+                    .pressable(sw.name, Motion.ICON) { onPick(sw.color) }
+                    .semantics { contentDescription = sw.name; this.selected = sel },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sw.color == Color.Unspecified && !sel) Text("A", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (sel) Icon(Icons.Filled.Check, null, tint = if (sw.color != Color.Unspecified && sw.color.luminance() > 0.45f) Color.Black else if (sw.color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else Color.White, modifier = Modifier.size(18.dp))
             }
+            Spacer(Modifier.height(4.dp))
+            FitText(sw.name, MaterialTheme.typography.labelSmall, MaterialTheme.colorScheme.onSurfaceVariant, 9.sp)
         }
     }
 }
+
+private val SwatchWidth = 56.dp
+/** (56 − 44) / 2 + anel: a bolinha visível começa 10 dp para dentro da coluna. */
+private val SwatchInset = (SwatchWidth - 44.dp) / 2 + Ring.inset
 
 /** Uma linha que encolhe até caber (tela estreita, fonte grande); no limite, reticências. */
 @Composable
@@ -419,7 +466,7 @@ private fun FontRow(id: String, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val font = androidx.compose.runtime.remember(id) { KeyFonts.find(ctx, id) ?: KeyFonts.catalog.first() }
-    val family = rememberKeyFontFamily(font.id)
+    val family = rememberKeyFontFamily(font.id, download = true)
     androidx.compose.material3.Surface(
         onClick = onClick,
         color = c.surfaceContainer,
@@ -532,7 +579,9 @@ private fun FontOption(
     onClick: () -> Unit, onDelete: (() -> Unit)?,
 ) {
     val c = MaterialTheme.colorScheme
-    val family = if (ready) rememberKeyFontFamily(font.id) else null
+    // Baixada: o nome na própria fonte. Ainda não: a amostra embutida, só com as letras do nome.
+    val downloaded = if (ready) rememberKeyFontFamily(font.id) else null
+    val family = downloaded ?: androidx.compose.runtime.remember(font.id) { KeyFonts.sampleFamily(font.id) }
     Row(
         Modifier
             .fillMaxWidth()

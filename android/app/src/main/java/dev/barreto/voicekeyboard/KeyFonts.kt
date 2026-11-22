@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
@@ -84,8 +85,28 @@ object KeyFonts {
         ),
     )
 
+    /**
+     * Amostras embutidas (só os glifos do nome, peso 600, ~2 KB cada; geradas por android/scripts/font-samples.sh):
+     * a lista mostra cada nome na própria letra antes de baixar.
+     */
+    private val samples = mapOf(
+        "atkinson" to R.font.sample_atkinson,
+        "inter" to R.font.sample_inter,
+        "lexend" to R.font.sample_lexend,
+        "nunito" to R.font.sample_nunito,
+        "jetbrains" to R.font.sample_jetbrains,
+        "fraunces" to R.font.sample_fraunces,
+    )
+
+    /** Família que desenha só o nome da fonte [id] (null se não houver amostra). */
+    fun sampleFamily(id: String): FontFamily? = samples[id]?.let { FontFamily(Font(it, FontWeight.SemiBold)) }
+
     private val families = java.util.concurrent.ConcurrentHashMap<String, FontFamily>()
     private val downloading = Mutex()
+
+    /** Muda quando uma fonte chega ou sai: o teclado (mesmo processo) troca para ela sem precisar reabrir. */
+    var revision by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
 
     fun dir(ctx: Context) = File(ctx.filesDir, "fonts").apply { mkdirs() }
     private fun fileOf(ctx: Context, id: String) = File(dir(ctx), "$id.ttf")
@@ -103,6 +124,12 @@ object KeyFonts {
     fun all(ctx: Context): List<KeyFont> = catalog + imported(ctx)
 
     fun find(ctx: Context, id: String): KeyFont? = catalog.firstOrNull { it.id == id } ?: imported(ctx).firstOrNull { it.id == id }
+
+    /** Fonte instalada de arquivo: fica só neste aparelho (não vai para a sincronização). */
+    fun isLocalOnly(id: String): Boolean = id.startsWith(USER_PREFIX)
+
+    /** A fonte [id] existe e está pronta aqui (sistema, embutida, baixada ou instalada). */
+    fun isReady(ctx: Context, id: String): Boolean = find(ctx, id)?.let { isReady(ctx, it) } ?: false
 
     /** Pronta para usar sem rede. */
     fun isReady(ctx: Context, f: KeyFont): Boolean = when {
@@ -164,6 +191,7 @@ object KeyFonts {
                 if (!validate(tmp)) throw IllegalStateException("O arquivo não é uma fonte válida")
                 if (!tmp.renameTo(dest)) throw IllegalStateException("Não deu para salvar a fonte")
                 families.remove(f.id)
+                revision++
             } finally {
                 conn.disconnect()
                 tmp.delete()
@@ -201,6 +229,7 @@ object KeyFonts {
             if (!tmp.renameTo(dest)) throw IllegalStateException("Não deu para salvar a fonte")
             File(dir(ctx), "$id.name").writeText(name)
             families.remove(id)
+            revision++
             KeyFont(id, name, "Instalada por você · fica só neste aparelho", imported = true)
         } finally {
             tmp.delete()
@@ -212,6 +241,13 @@ object KeyFonts {
         fileOf(ctx, f.id).delete()
         File(dir(ctx), "${f.id}.name").delete()
         families.remove(f.id)
+        revision++
+    }
+
+    /** Fonte do catálogo escolhida (talvez em outro aparelho) que ainda não está aqui: baixa. Só o app chama. */
+    suspend fun ensureDownloaded(ctx: Context, id: String) {
+        val f = catalog.firstOrNull { it.id == id && it.path != null } ?: return
+        if (!isReady(ctx, f)) runCatching { download(ctx, f) }
     }
 
     /** Abre como fonte de verdade (Font.Builder lança erro se não for) e confere as letras básicas. */
@@ -231,19 +267,18 @@ object KeyFonts {
 }
 
 /**
- * Família da fonte [id] para as teclas. Fonte do catálogo que ainda não está no aparelho (veio de
- * outro aparelho pela sincronização) é baixada em segundo plano; até lá, fonte do sistema.
- * Fonte instalada de arquivo que não existe aqui também cai na do sistema.
+ * Família da fonte [id] para as teclas, ou null (fonte do sistema) enquanto o arquivo não existe aqui.
+ * Só o app baixa ([download] = true, nas Configurações): o teclado nunca abre conexão para buscar fonte,
+ * usa a do sistema e troca sozinho quando o download termina ([KeyFonts.revision]).
  */
 @Composable
-fun rememberKeyFontFamily(id: String): FontFamily? {
+fun rememberKeyFontFamily(id: String, download: Boolean = false): FontFamily? {
     val ctx = LocalContext.current.applicationContext
-    val state by produceState(KeyFonts.family(ctx, id), id) {
-        val now = KeyFonts.family(ctx, id)
-        value = now
-        if (now == null) {
-            val f = KeyFonts.catalog.firstOrNull { it.id == id && it.path != null } ?: return@produceState
-            runCatching { KeyFonts.download(ctx, f) }
+    val rev = KeyFonts.revision
+    val state by produceState(KeyFonts.family(ctx, id), id, rev, download) {
+        value = KeyFonts.family(ctx, id)
+        if (value == null && download) {
+            KeyFonts.ensureDownloaded(ctx, id)
             value = KeyFonts.family(ctx, id)
         }
     }

@@ -4,6 +4,7 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -16,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 
 /**
  * Curvas do app: rápidas na entrada, molas firmes no toque (sem quicar demais).
@@ -28,6 +30,12 @@ object Motion {
     const val ICON = 0.92f
     val settle = spring<Float>(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
     fun quick(ms: Int = 140) = tween<Float>(ms)
+    /** Troca de tela nas configurações: desliza com a mola firme do toque, sem quicar. */
+    val nav = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+        visibilityThreshold = androidx.compose.ui.unit.IntOffset.VisibilityThreshold,
+    )
 }
 
 /**
@@ -38,6 +46,10 @@ fun Modifier.pressable(
     label: String? = null,
     pressedScale: Float = Motion.PILL,
     onLongClick: (() -> Unit)? = null,
+    /** Papel para o TalkBack: botão, a não ser que seja aba (Role.Tab) ou outro. */
+    role: Role? = Role.Button,
+    /** Desligado também para o TalkBack (anuncia "desativado") e sem resposta ao toque. */
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ): Modifier = composed {
     val source = remember { MutableInteractionSource() }
@@ -48,6 +60,8 @@ fun Modifier.pressable(
         .combinedClickable(
             interactionSource = source,
             indication = ripple(bounded = true),
+            enabled = enabled,
+            role = role,
             onClickLabel = label,
             onLongClick = onLongClick,
             onClick = onClick,

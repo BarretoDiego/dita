@@ -198,7 +198,7 @@ private fun StickersScreen(onBack: () -> Unit) {
     val motionPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            busy = "Convertendo no seu relay…"
+            busy = "Convertendo no seu computador…"
             try {
                 val (bytes, mime) = readUri(uri)
                 if (bytes.size > 25_000_000) throw IllegalArgumentException("Arquivo grande demais (máx. 25 MB)")

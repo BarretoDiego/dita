@@ -192,7 +192,9 @@ class ProfileSyncTest {
         assertEquals("en-US", merged.getString("language"))
         assertFalse(merged.getBoolean("haptics"))
         assertEquals(1, merged.getInt("futuro"))
-        assertEquals(ProfileSync.dirtyKeys(local, null), local.keys().asSequence().toSet())
+        // Sem referência do servidor (aparelho recém-pareado): editado é só o que saiu do padrão.
+        assertEquals(setOf("language"), ProfileSync.dirtyKeys(local, null))
+        assertEquals(setOf("language"), ProfileSync.dirtyKeys(local, org.json.JSONObject()))
     }
 }
 

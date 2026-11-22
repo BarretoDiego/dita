@@ -166,6 +166,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private var pressAt = 0L
     private var ignoreNextRelease = false
+    /** Modo "tocar": o 2º toque desceu no mic; só envia quando o dedo sobe ali mesmo. */
+    private var stopOnRelease = false
     private var transcribeJob: Job? = null
 
     /**
@@ -250,8 +252,10 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 val frameId = resources.getIdentifier("navigation_bar_frame_height", "dimen", "android")
                 val frame = if (frameId != 0) resources.getDimensionPixelSize(frameId) else 0
                 // Android 15+ com navegação por gestos: o sistema desenha os botões "trocar teclado" e
-                // "esconder" numa faixa mais alta que a barra de navegação. Reserva a faixa inteira.
-                navInsetPx = if (nav > 0) maxOf(nav, tap, frame) else maxOf(nav, tap)
+                // "esconder" numa faixa mais alta que a barra de navegação. Reserva a faixa inteira, só em pé:
+                // deitado o sistema não desenha esses botões, e a faixa sobrava vazia embaixo das teclas e dos emojis.
+                val landscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                navInsetPx = if (nav > 0 && !landscape) maxOf(nav, tap, frame) else maxOf(nav, tap)
                 insets
             }
         }.also { composeView = it }
@@ -268,13 +272,17 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        enterSession(attribute)
+        enterSession(attribute, restarting)
     }
 
-    /** Campo diferente do anterior: nova sessão (o ditado em andamento é descartado). Campo secreto: corta o ditado. */
-    private fun enterSession(info: EditorInfo?) {
+    /**
+     * Foco novo (não é o mesmo campo sendo reiniciado) ou campo diferente: nova sessão, e o ditado em
+     * andamento é descartado. Compose, WebView e Flutter mandam fieldId 0 em todos os campos, então a
+     * chave sozinha não basta. Campo secreto: corta o ditado.
+     */
+    private fun enterSession(info: EditorInfo?, restarting: Boolean) {
         val key = info?.let { "${it.packageName}|${it.fieldId}|${it.inputType}" }
-        if (key != editorKey) {
+        if (!restarting || key != editorKey) {
             editorKey = key
             newSession()
         }
@@ -294,13 +302,14 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         transcribeJob = null
         dictationGen = -1L
         ignoreNextRelease = false
+        stopOnRelease = false
         level = 0f
         if (p is Phase.Recording || p is Phase.Transcribing) phase = Phase.Idle
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        enterSession(info)
+        enterSession(info, restarting)
         settings = prefs.load()
         if (settings.learnedResetAt != learnedResetSeen) {
             learnedResetSeen = settings.learnedResetAt
@@ -318,7 +327,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         if (phase is Phase.Message || phase is Phase.Done) phase = Phase.Idle
         if (!settings.isConfigured) {
-            phase = Phase.Message("Configure o servidor no app Dita", isError = true, openSettings = true)
+            phase = Phase.Message("Conecte o Dita ao computador: toque aqui", isError = true, openSettings = true)
         }
         configureForField(info)
         pullProfile()
@@ -653,10 +662,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun onMicPress() {
         haptic()
         when (val p = phase) {
-            is Phase.Recording -> if (p.tapMode) {
-                ignoreNextRelease = true
-                stopAndSend(p.provider)
-            }
+            // Modo "tocar": o 2º toque só envia quando o dedo sobe no mic (um gesto cancelado não envia).
+            is Phase.Recording -> if (p.tapMode) stopOnRelease = true
             is Phase.Transcribing -> Unit
             else -> startRecording(settings.defaultProvider, tapMode = false)
         }
@@ -668,7 +675,13 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             return
         }
         val p = phase as? Phase.Recording ?: return
-        if (p.tapMode) return
+        if (p.tapMode) {
+            if (stopOnRelease) {
+                stopOnRelease = false
+                stopAndSend(p.provider)
+            }
+            return
+        }
         if (SystemClock.elapsedRealtime() - pressAt >= HOLD_THRESHOLD_MS) {
             stopAndSend(p.provider) // segurou: push-to-talk
         } else {
@@ -680,9 +693,10 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun onMicCancel() {
         val ignoring = ignoreNextRelease
         ignoreNextRelease = false
-        if (ignoring) return // o toque que terminou o modo "tocar" já enviou
-        val p = phase as? Phase.Recording ?: return
-        if (p.tapMode) return
+        stopOnRelease = false
+        if (ignoring) return
+        // Segurando (falar e soltar) ou o 2º toque do modo "tocar": o gesto não terminou no mic, então nada é enviado.
+        if (phase !is Phase.Recording) return
         recorder.cancel()
         level = 0f
         dictationGen = -1L
@@ -691,6 +705,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun cancelRecording() {
         haptic()
+        stopOnRelease = false
         if (phase is Phase.Recording) recorder.cancel()
         transcribeJob?.cancel()
         level = 0f
@@ -700,7 +715,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private fun startRecording(provider: ProviderId, tapMode: Boolean) {
         if (!field.voice) return
         if (!settings.isConfigured) {
-            phase = Phase.Message("Configure o servidor no app Dita", isError = true, openSettings = true)
+            phase = Phase.Message("Conecte o Dita ao computador: toque aqui", isError = true, openSettings = true)
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {

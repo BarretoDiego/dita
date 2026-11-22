@@ -202,11 +202,12 @@ const surfaceOf = (finish: string, c: string, board: string, isKey: boolean): st
   const [r, g, b] = rgb01(c);
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
   switch (finish) {
-    case 'GLASS': return isKey ? lerp(lerp(c, WHITE, 0.23), board, 0.2) : c;
+    case 'GLASS': return isKey ? lerp(lerp(c, WHITE, 0.2), board, 0.2) : c;
     case 'GLASS_FROSTED': return isKey ? lerp(lerp(c, WHITE, 0.24), board, 0.12) : c;
     case 'METAL_POLISHED': {
+      // env ≈ 0,34 (céu 0,44→0,36, chão 0,24→0,33) × tinta da cor; o fundo a 75 %.
       const ch = (v: number) => 1 + ((v * 1.8 + 0.1) - 1) * 0.38;
-      const k = isKey ? 0.5 : 0.375;
+      const k = isKey ? 0.34 : 0.255;
       return rgbToHex([clamp(ch(r) * k) * 255, clamp(ch(g) * k) * 255, clamp(ch(b) * k) * 255]);
     }
     case 'METAL_BRUSHED': {

@@ -199,11 +199,13 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
                 ) {
                     val e = ime.emojiSuggestion ?: ""
                     Row {
+                    // Alvo de 44 dp; o disco visível tem 38.
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape).background(LocalKeyColors.current.key)
-                            .pressable("Inserir $e", Motion.ICON) { ime.pickEmojiSuggestion(e) },
+                        Modifier.size(44.dp).clip(CircleShape).pressable("Inserir $e", Motion.ICON) { ime.pickEmojiSuggestion(e) },
                         contentAlignment = Alignment.Center,
-                    ) { Text(e, fontSize = 22.sp) }
+                    ) {
+                        Box(Modifier.size(38.dp).clip(CircleShape).background(LocalKeyColors.current.key), contentAlignment = Alignment.Center) { Text(e, fontSize = 22.sp) }
+                    }
                     androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
                     }
                 }
@@ -688,7 +690,7 @@ private fun StripIcon(
         modifier
             .size(44.dp)
             .clip(CircleShape)
-            .pressable(label, Motion.ICON, onLongClick, onClick)
+            .pressable(label, Motion.ICON, onLongClick, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, null, tint = kc.onBoardHint, modifier = Modifier.size(22.dp)) }

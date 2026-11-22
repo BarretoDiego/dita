@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -75,96 +77,79 @@ fun PasswordsSection(s: AppSettings, onChange: (AppSettings) -> Unit) {
         if (!Bitwarden.open(ctx)) android.widget.Toast.makeText(ctx, "Não deu para abrir o Bitwarden", android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    Column(Modifier.fillMaxWidth().animateContentSize()) {
-        // Cabeçalho: o que está acontecendo agora, numa frase.
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(Radii.tile)).background(c.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Outlined.Key, null, tint = c.onPrimaryContainer, modifier = Modifier.size(24.dp)) }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Bitwarden", style = MaterialTheme.typography.titleMedium, color = c.onSurface)
-                val status = when {
-                    !installed -> "Instale para preencher logins pelo teclado"
-                    autofill == AutofillState.BITWARDEN && s.inlineAutofill -> "Pronto: seus logins aparecem na barra do teclado"
-                    autofill == AutofillState.BITWARDEN -> "Preenchendo pelo aviso do Android (sugestões no teclado desligadas)"
-                    autofill == AutofillState.OTHER -> "Outro app está preenchendo suas senhas"
-                    autofill == AutofillState.NONE -> "Instalado. Falta ligar o preenchimento automático."
-                    else -> "Instalado. Confira os passos abaixo."
+    val ready = installed && autofill == AutofillState.BITWARDEN
+    Group(null, top = Gap.inCard) {
+        Column(Modifier.fillMaxWidth().animateContentSize()) {
+            // Cabeçalho: o que está acontecendo agora, numa frase.
+            Row(Modifier.fillMaxWidth().padding(Gap.gutter), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(Radii.control)).background(c.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.Key, null, tint = c.onPrimaryContainer, modifier = Modifier.size(22.dp)) }
+                Spacer(Modifier.width(Gap.gutter))
+                Column(Modifier.weight(1f)) {
+                    Text("Bitwarden", style = MaterialTheme.typography.titleMedium, color = c.onSurface)
+                    val status = when {
+                        !installed -> "Preencha logins pelo teclado"
+                        autofill == AutofillState.BITWARDEN && s.inlineAutofill -> "Pronto: logins na barra do teclado"
+                        autofill == AutofillState.BITWARDEN -> "Preenchendo pelo aviso do Android"
+                        autofill == AutofillState.OTHER -> "Outro app está preenchendo senhas"
+                        autofill == AutofillState.NONE -> "Falta ligar o preenchimento automático"
+                        else -> "Confira os passos abaixo"
+                    }
+                    AnimatedContent(
+                        targetState = status,
+                        transitionSpec = { (fadeIn(tween(180, delayMillis = 40)) + slideInVertically(tween(220)) { it / 3 }) togetherWith fadeOut(tween(100)) },
+                        label = "bwStatus",
+                    ) { text -> Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
-                AnimatedContent(
-                    targetState = status,
-                    transitionSpec = { (fadeIn(tween(180, delayMillis = 40)) + slideInVertically(tween(220)) { it / 3 }) togetherWith fadeOut(tween(100)) },
-                    label = "bwStatus",
-                ) { text -> Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant) }
+            }
+            // Passos de uma linha; o "como" detalhado fica na ajuda logo abaixo.
+            Column(Modifier.padding(start = Gap.gutter, end = Gap.gutter, bottom = 8.dp)) {
+                PasswordStep(1, "Instalar o Bitwarden", "Gratuito e de código aberto", if (installed) StepState.DONE else StepState.TODO) {
+                    Primary("Instalar") { Bitwarden.openStore(ctx) }
+                }
+                PasswordStep(2, "Entrar na sua conta", "O Dita não vê suas senhas", StepState.CHECK_THERE, enabled = installed) {
+                    Primary("Abrir", enabled = installed, onClick = ::openApp)
+                }
+                PasswordStep(
+                    3, "Ligar o preenchimento",
+                    when (autofill) {
+                        AutofillState.BITWARDEN -> "O Android já usa o Bitwarden"
+                        AutofillState.UNKNOWN -> "Não dá para confirmar daqui"
+                        else -> "Escolha o Bitwarden no Android"
+                    },
+                    when (autofill) {
+                        AutofillState.BITWARDEN -> StepState.DONE
+                        AutofillState.UNKNOWN -> StepState.CHECK_THERE
+                        else -> StepState.TODO
+                    },
+                    enabled = installed,
+                ) { Primary("Abrir", enabled = installed, onClick = ::openApp) }
+                PasswordStep(4, "Mostrar no teclado", "Ligue o preenchimento em linha", StepState.CHECK_THERE, enabled = installed) {
+                    Primary("Abrir", enabled = installed, onClick = ::openApp)
+                }
+            }
+            RowDivider(Gap.gutter)
+            HelpToggle("Onde ficam essas opções") {
+                val help = c.onSurfaceVariant
+                Text("No Bitwarden: Configurações > Preenchimento automático. Ligue \"Serviços de preenchimento automático\" (escolha Bitwarden) e \"Usar preenchimento automático em linha\".", style = MaterialTheme.typography.bodyMedium, color = help)
+                if (!ready) {
+                    Text("Pelo Android: Configurações > Gerenciamento geral > Senhas, chaves de acesso e preenchimento automático > Serviço preferido.", style = MaterialTheme.typography.bodyMedium, color = help)
+                    TextButton(onClick = { Bitwarden.openSystemAutofill(ctx) }, colors = readableTextButton(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp)) {
+                        Text("Abrir configurações do Android")
+                    }
+                }
             }
         }
+    }
 
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp)) {
-            PasswordStep(
-                n = 1, title = "Instalar o Bitwarden",
-                state = if (installed) StepState.DONE else StepState.TODO,
-                detail = if (installed) null else "Gratuito e de código aberto. Depois de instalar, volte aqui.",
-            ) { Primary("Instalar") { Bitwarden.openStore(ctx) } }
-
-            PasswordStep(
-                n = 2, title = "Entrar na sua conta",
-                state = StepState.CHECK_THERE,
-                detail = "Entre ou desbloqueie o cofre no app. O Dita não vê sua conta nem suas senhas.",
-                enabled = installed,
-            ) { Primary("Abrir", enabled = installed, onClick = ::openApp) }
-
-            val autofillDetail = when (autofill) {
-                AutofillState.BITWARDEN -> "O Android já usa o Bitwarden para preencher."
-                AutofillState.UNKNOWN -> "Não dá para confirmar daqui. No Bitwarden: Configurações > Preenchimento automático > ligue Serviços de preenchimento automático e escolha Bitwarden."
-                else -> "No Bitwarden: Configurações > Preenchimento automático > ligue Serviços de preenchimento automático e escolha Bitwarden."
-            }
-            PasswordStep(
-                n = 3, title = "Usar como preenchimento automático",
-                state = when (autofill) {
-                    AutofillState.BITWARDEN -> StepState.DONE
-                    AutofillState.UNKNOWN -> StepState.CHECK_THERE
-                    else -> StepState.TODO
-                },
-                detail = autofillDetail,
-                note = if (autofill == AutofillState.BITWARDEN) null else
-                    "Pelo Android: Configurações > Gerenciamento geral > Senhas, chaves de acesso e preenchimento automático > Serviço preferido > Bitwarden.",
-                enabled = installed,
-            ) {
-                Primary("Abrir Bitwarden", enabled = installed, onClick = ::openApp)
-                TextButton(onClick = { Bitwarden.openSystemAutofill(ctx) }) { Text("Configurações do Android") }
-            }
-
-            PasswordStep(
-                n = 4, title = "Mostrar no teclado",
-                state = StepState.CHECK_THERE,
-                detail = "No Bitwarden: Configurações > Preenchimento automático > ligue Usar preenchimento automático em linha. Os logins passam a aparecer na barra do Dita.",
-                enabled = installed,
-                last = true,
-            ) { Primary("Abrir", enabled = installed, onClick = ::openApp) }
-        }
-
-        HorizontalDivider(Modifier.padding(start = 60.dp), color = c.outlineVariant)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .selectable(selected = s.inlineAutofill, role = Role.Switch) { onChange(s.copy(inlineAutofill = !s.inlineAutofill)) }
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Outlined.Password, null, tint = c.onSurfaceVariant, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Sugestões no teclado", style = MaterialTheme.typography.bodyLarge, color = c.onSurface)
-                Text(
-                    "Logins aparecem na barra, no lugar das palavras. Os chips são desenhados pelo Android: o Dita não lê nem guarda senhas.",
-                    style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Switch(checked = s.inlineAutofill, onCheckedChange = null)
-        }
+    Group("No teclado") {
+        SwitchRow(
+            Icons.Outlined.Password, "Sugestões de login",
+            "Na barra do teclado. O Dita não lê senhas.",
+            s.inlineAutofill,
+        ) { onChange(s.copy(inlineAutofill = it)) }
     }
 }
 
@@ -173,26 +158,24 @@ private fun Primary(label: String, enabled: Boolean = true, onClick: () -> Unit)
     val c = MaterialTheme.colorScheme
     Button(
         onClick = onClick, enabled = enabled,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.gutter),
         colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
     ) { Text(label) }
 }
 
-/** Passo numerado com marca animada, no estilo do painel de estado. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** Passo numerado de uma linha: marca animada, título, resumo e a ação à direita. */
 @Composable
 private fun PasswordStep(
     n: Int,
     title: String,
+    detail: String,
     state: StepState,
-    detail: String?,
-    note: String? = null,
     enabled: Boolean = true,
-    last: Boolean = false,
-    actions: @Composable () -> Unit,
+    action: @Composable () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
     val done = state == StepState.DONE
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = if (last) 6.dp else 10.dp)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val fill by animateColorAsState(
             when (state) {
                 StepState.DONE -> c.tertiary
@@ -201,46 +184,33 @@ private fun PasswordStep(
             },
             label = "pwStep",
         )
-        Box(
-            Modifier
-                .padding(top = 1.dp)
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(fill)
-                .then(if (state == StepState.CHECK_THERE) Modifier.border(1.5.dp, c.outline, CircleShape) else Modifier),
-            contentAlignment = Alignment.Center,
-        ) {
-            AnimatedContent(
-                targetState = done,
-                transitionSpec = { (scaleIn(Motion.settle, initialScale = 0.3f) + fadeIn()) togetherWith fadeOut(tween(90)) },
-                label = "pwMark",
-            ) { isDone ->
-                if (isDone) Icon(Icons.Filled.Check, null, tint = c.onTertiary, modifier = Modifier.size(14.dp))
-                else Text("$n", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.onSurfaceVariant)
+        // Marca de 22 centrada na coluna de 24 dos ícones.
+        Box(Modifier.size(Gap.icon), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(fill)
+                    .then(if (state == StepState.CHECK_THERE) Modifier.border(1.5.dp, c.outline, CircleShape) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedContent(
+                    targetState = done,
+                    transitionSpec = { (scaleIn(Motion.settle, initialScale = 0.3f) + fadeIn()) togetherWith fadeOut(tween(90)) },
+                    label = "pwMark",
+                ) { isDone ->
+                    if (isDone) Icon(Icons.Filled.Check, null, tint = c.onTertiary, modifier = Modifier.size(14.dp))
+                    else Text("$n", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.onSurfaceVariant)
+                }
             }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(Gap.gutter))
         Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (done || !enabled) c.onSurfaceVariant else c.onSurface,
-            )
-            if (detail != null) {
-                Spacer(Modifier.height(2.dp))
-                Text(detail, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-            }
-            if (note != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(note, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant.copy(alpha = 0.85f))
-            }
-            AnimatedVisibility(visible = !done) {
-                FlowRow(
-                    Modifier.padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) { actions() }
-            }
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = if (done || !enabled) c.onSurfaceVariant else c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        AnimatedVisibility(visible = !done) {
+            Row { Spacer(Modifier.width(8.dp)); action() }
         }
     }
 }

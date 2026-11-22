@@ -176,9 +176,11 @@ private fun StickersScreen(onBack: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf(0f) }
     var draft by remember { mutableStateOf<Draft?>(null) }
-    var showCatalog by remember { mutableStateOf(false) }
+    var browse by remember { mutableStateOf<PackSource?>(null) }
+    var preview by remember { mutableStateOf<RemotePack?>(null) }
     var showLink by remember { mutableStateOf(false) }
     val c = MaterialTheme.colorScheme
+    val scroll = rememberScrollState()
     fun refresh() { packs = store.packs() }
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
 
@@ -224,6 +226,8 @@ private fun StickersScreen(onBack: () -> Unit) {
         scope.launch {
             busy = label
             progress = 0f
+            // O progresso fica no topo: volta para lá para ele aparecer.
+            launch { scroll.animateScrollTo(0) }
             try {
                 val p = block { i, n -> scope.launch { progress = if (n == 0) 0f else i.toFloat() / n } }
                 refresh()
@@ -237,7 +241,7 @@ private fun StickersScreen(onBack: () -> Unit) {
     }
 
     Surface(Modifier.fillMaxSize(), color = c.background) {
-        Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Column(Modifier.safeDrawingPadding().verticalScroll(scroll).padding(horizontal = 20.dp)) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar") }
                 Spacer(Modifier.width(4.dp))
@@ -270,21 +274,18 @@ private fun StickersScreen(onBack: () -> Unit) {
             }
 
             SectionTitle("Baixar pacotes")
+            Text(
+                "Veja todas as figurinhas antes de baixar e escolha só as que quiser.",
+                style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
+            )
             Surface(color = c.surfaceContainerLowest, shape = RoundedCornerShape(Radii.card), modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    SourceRow(
-                        "Emojis animados do Google",
-                        "30 emojis em movimento. Noto Animated Emoji, licença CC BY 4.0.",
-                        if (packs.any { it.id == "noto" }) "Baixar de novo" else "Baixar",
-                    ) { download("Baixando emojis animados…") { p -> StickerImporter.importNoto(ctx, settings, p) } }
-                    androidx.compose.material3.HorizontalDivider(color = c.outlineVariant)
-                    SourceRow(
-                        "Catálogo aberto do Signal",
-                        "Mais de 8 mil pacotes da comunidade em signalstickers.org. Busque por tema.",
-                        "Procurar",
-                    ) { showCatalog = true }
-                    androidx.compose.material3.HorizontalDivider(color = c.outlineVariant)
-                    SourceRow("Link de pacote", "Cole um link signal.art/addstickers que alguém mandou.", "Colar") { showLink = true }
+                    PackSource.entries.forEach { src ->
+                        SourceRow(src.title, src.detail, if (src.community) null else src.license, if (src == PackSource.SIGNAL) "Procurar" else "Ver") { browse = src }
+                        androidx.compose.material3.HorizontalDivider(color = c.outlineVariant)
+                    }
+                    SourceRow("Link de pacote", "Cole um link signal.art/addstickers que alguém mandou.", null, "Colar") { showLink = true }
                 }
             }
 
@@ -326,13 +327,21 @@ private fun StickersScreen(onBack: () -> Unit) {
             },
         )
     }
-    if (showCatalog) CatalogSheet(onDismiss = { showCatalog = false }) { pack ->
-        showCatalog = false
-        download("Baixando ${pack.title}…") { p -> StickerImporter.importSignal(ctx, settings, pack.id, pack.key, p) }
-    }
-    if (showLink) LinkSheet(onDismiss = { showLink = false }) { id, key ->
-        showLink = false
-        download("Baixando pacote…") { p -> StickerImporter.importSignal(ctx, settings, id, key, p) }
+    val installed = packs.map { it.id }.toSet()
+    // Uma folha por vez: fechar a prévia volta para a lista da fonte.
+    val pv = preview
+    val br = browse
+    when {
+        pv != null -> PackPreviewSheet(pv, alreadyHave = pv.id in installed, onDismiss = { preview = null }) { full, chosen ->
+            preview = null
+            browse = null
+            download("Baixando ${full.title}…") { p -> RemoteImport.import(ctx, settings, full, chosen, p) }
+        }
+        br != null -> BrowseSheet(br, installed, onDismiss = { browse = null }) { preview = it }
+        showLink -> LinkSheet(onDismiss = { showLink = false }) { id, key ->
+            showLink = false
+            preview = StickerSources.signalLink(id, key)
+        }
     }
 }
 
@@ -356,11 +365,12 @@ private fun BigAction(icon: ImageVector, title: String, detail: String, modifier
 }
 
 @Composable
-private fun SourceRow(title: String, detail: String, action: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SourceRow(title: String, detail: String, license: String?, action: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (license != null) Text("Licença: $license", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
         FilledTonalButton(onClick = onClick) { Text(action) }
@@ -490,55 +500,6 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
 }
 
 @Composable
-private fun CatalogSheet(onDismiss: () -> Unit, onPick: (SignalStickers.CatalogPack) -> Unit) {
-    val ctx = LocalContext.current
-    var all by remember { mutableStateOf<List<SignalStickers.CatalogPack>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var q by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        try { all = StickerImporter.catalog(ctx) } catch (e: Exception) { error = e.message ?: "Sem conexão" }
-    }
-    val c = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("Catálogo do Signal", style = MaterialTheme.typography.headlineSmall)
-            Text("Pacotes feitos pela comunidade. Cada um tem sua própria licença.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                q, { q = it }, singleLine = true, shape = RoundedCornerShape(Radii.field),
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                placeholder = { Text("gato, meme, cachorro, anime…") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            val list = all
-            when {
-                error != null -> Text("Não consegui abrir o catálogo: $error", color = c.error)
-                list == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
-                else -> Column(Modifier.height(420.dp).verticalScroll(rememberScrollState())) {
-                    StickerImporter.searchCatalog(list, q).forEach { p ->
-                        Row(Modifier.fillMaxWidth().clickable { onPick(p) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(p.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val tags = p.tags.take(4).joinToString(", ")
-                                Text(
-                                    listOfNotNull(p.author.takeIf { it.isNotBlank() }, tags.takeIf { it.isNotBlank() }).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (p.animated) {
-                                Text("animado", style = MaterialTheme.typography.labelMedium, color = c.onPrimaryContainer, modifier = Modifier.clip(CircleShape).background(c.primaryContainer).padding(horizontal = 10.dp, vertical = 4.dp))
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.navigationBarsPadding().height(16.dp))
-        }
-    }
-}
-
-@Composable
 private fun LinkSheet(onDismiss: () -> Unit, onImport: (String, String) -> Unit) {
     var link by remember { mutableStateOf("") }
     val parsed = SignalStickers.parseLink(link)
@@ -555,7 +516,7 @@ private fun LinkSheet(onDismiss: () -> Unit, onImport: (String, String) -> Unit)
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.End) {
-                Button(enabled = parsed != null, onClick = { parsed?.let { onImport(it.first, it.second) } }) { Text("Baixar pacote") }
+                Button(enabled = parsed != null, onClick = { parsed?.let { onImport(it.first, it.second) } }) { Text("Ver pacote") }
             }
             Spacer(Modifier.navigationBarsPadding().imePadding())
         }

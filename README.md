@@ -152,10 +152,11 @@ Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
 ### Figurinhas (Configurações > Figurinhas)
 - **De uma foto**: recorte automático do fundo (ML Kit Subject Segmentation, no aparelho; o módulo é baixado pelo Google Play services na primeira vez), legenda com contorno e o emoji que ela representa.
 - **De GIF ou vídeo**: o app manda o arquivo ao relay, que converte com ffmpeg (`POST /v1/sticker`) para WebP animado 512×512, até 10 s, dentro dos 500 KB do WhatsApp, e apaga tudo ao responder.
-- **Baixar pacotes** de fontes abertas:
-  - *Emojis animados do Google* (Noto Animated Emoji, CC BY 4.0), 30 emojis.
-  - *Catálogo do signalstickers.org*: mais de 8 mil pacotes da comunidade, com busca por tema. Cada pacote vem cifrado na CDN do Signal; o app decifra com a chave do próprio link (HKDF + AES-CBC + HMAC). Cada pacote tem a licença do autor.
-  - *Link de pacote*: cole um `signal.art/addstickers/#pack_id=…&pack_key=…`.
+- **Baixar pacotes** de fontes abertas, sem conta nem chave. Todo pacote abre numa **prévia** com as figurinhas já baixadas para a tela: toque tira ou põe uma, segure para ver grande (em movimento, se for animada), e só as escolhidas são gravadas (os bytes da prévia são reaproveitados, nada é baixado duas vezes).
+  - *Comunidade do Signal* (signalstickers.org): mais de 8 mil pacotes, com capa na lista e busca por título e tag. Cada pacote vem cifrado na CDN do Signal; o app decifra com a chave do próprio link (HKDF + AES-CBC + HMAC). Cada pacote tem a licença do autor.
+  - *Brasileiras*: os pacotes do catálogo do Signal marcados como brasileiros (tags `brasil`, `português`, `br`… ou 🇧🇷 no título).
+  - *Emojis animados do Google* (Noto Animated Emoji, CC BY 4.0), *Emojis 3D da Microsoft* (Fluent Emoji, MIT) e *OpenMoji* (CC BY-SA 4.0): pacotes por categoria, em partes de até 30 (limite do WhatsApp), e **busca em português** que monta um pacote com o que achar (`gato`, `festa`, `coração`). A ligação emoji → arquivo de cada fonte está em `assets/emoji_sources.tsv`, gerado por `scripts/gen_emoji_sources.py` (o Fluent fica fixado num commit).
+  - *Link de pacote*: cole um `signal.art/addstickers/#pack_id=…&pack_key=…` e veja a prévia.
 - **Adicionar ao WhatsApp**: botão em cada pacote com 3 ou mais figurinhas. Usa o contrato oficial dos apps de figurinhas do WhatsApp (ContentProvider `dev.barreto.voicekeyboard.stickercontentprovider`). Estáticas e animadas ficam em pacotes separados, como o WhatsApp exige.
 
 ### Campos sensíveis e ditado

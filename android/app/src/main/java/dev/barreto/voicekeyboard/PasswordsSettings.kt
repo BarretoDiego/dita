@@ -91,7 +91,7 @@ fun PasswordsSection(s: AppSettings, onChange: (AppSettings) -> Unit) {
                     Text("Bitwarden", style = MaterialTheme.typography.titleMedium, color = c.onSurface)
                     val status = when {
                         !installed -> "Preencha logins pelo teclado"
-                        autofill == AutofillState.BITWARDEN && s.inlineAutofill -> "Pronto: logins na barra do teclado"
+                        autofill == AutofillState.BITWARDEN && s.inlineAutofill -> "Bitwarden selecionado no Android"
                         autofill == AutofillState.BITWARDEN -> "Preenchendo pelo aviso do Android"
                         autofill == AutofillState.OTHER -> "Outro app está preenchendo senhas"
                         autofill == AutofillState.NONE -> "Falta ligar o preenchimento automático"
@@ -126,14 +126,18 @@ fun PasswordsSection(s: AppSettings, onChange: (AppSettings) -> Unit) {
                     },
                     enabled = installed,
                 ) { Primary("Abrir", enabled = installed, onClick = ::openApp) }
-                PasswordStep(4, "Mostrar no teclado", "Ligue o preenchimento em linha", StepState.CHECK_THERE, enabled = installed) {
+                PasswordStep(4, "Mostrar no teclado", "Escolha a sugestão embutida", StepState.CHECK_THERE, enabled = installed) {
+                    Primary("Abrir", enabled = installed, onClick = ::openApp)
+                }
+                PasswordStep(5, "Desbloquear com digital", "Segurança da conta no Bitwarden", StepState.CHECK_THERE, enabled = installed) {
                     Primary("Abrir", enabled = installed, onClick = ::openApp)
                 }
             }
             RowDivider(Gap.gutter)
             HelpToggle("Onde ficam essas opções") {
                 val help = c.onSurfaceVariant
-                Text("No Bitwarden: Configurações > Preenchimento automático. Ligue \"Serviços de preenchimento automático\" (escolha Bitwarden) e \"Usar preenchimento automático em linha\".", style = MaterialTheme.typography.bodyMedium, color = help)
+                Text("No Bitwarden, abra Configurações → Preenchimento automático → Exibir sugestões de preenchimento automático e escolha Embutida (aparece no teclado).", style = MaterialTheme.typography.bodyMedium, color = help)
+                Text("Para usar a digital, abra Configurações → Segurança da conta no Bitwarden, ative Desbloquear com biometria e confirme com sua digital. Em Ação do limite de tempo da sessão, escolha Bloquear. Sair da conta exige um novo login.", style = MaterialTheme.typography.bodyMedium, color = help)
                 if (!ready) {
                     Text("Pelo Android: Configurações > Gerenciamento geral > Senhas, chaves de acesso e preenchimento automático > Serviço preferido.", style = MaterialTheme.typography.bodyMedium, color = help)
                     TextButton(onClick = { Bitwarden.openSystemAutofill(ctx) }, colors = readableTextButton(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp)) {

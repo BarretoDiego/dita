@@ -32,7 +32,7 @@ enum class ShortcutId(
     DICTATION("dictation", "Ditar", "Ditar", "Abre o ditado já ouvindo"),
     EMOJI("emoji", "Emojis", "Emojis", "Abre os emojis"),
     STICKERS("stickers", "Figurinhas", "Figurinhas", "Abre suas figurinhas"),
-    BITWARDEN("bitwarden", "Bitwarden", "Bitwarden", "Abre o cofre de senhas"),
+    BITWARDEN("bitwarden", "Abrir cofre", "Abrir cofre", "Abre o aplicativo Bitwarden"),
     SWITCH_KEYBOARD("switchKeyboard", "Trocar teclado", "Trocar de teclado", "Volta ao teclado anterior"),
     SETTINGS("settings", "Ajustes", "Configurações do Dita", "Abre as configurações"),
     ;

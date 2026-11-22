@@ -50,6 +50,15 @@ object Bitwarden {
         else -> false
     }
 
+    /** A ação é entregue à conexão do editor e usa o serviço de preenchimento escolhido no Android. */
+    fun fillAction(kind: FieldKind, hint: String?, editorPackage: String?, service: AutofillState): Int? {
+        if (editorPackage == null || editorPackage in PACKAGES || !wantsFallback(kind, hint)) return null
+        return when (service) {
+            AutofillState.BITWARDEN, AutofillState.UNKNOWN -> android.R.id.autofill
+            AutofillState.OTHER, AutofillState.NONE -> null
+        }
+    }
+
     // ---- Android ----
 
     fun installedPackage(ctx: Context): String? = pickInstalled { pkg ->

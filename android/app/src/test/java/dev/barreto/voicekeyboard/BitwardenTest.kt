@@ -46,6 +46,24 @@ class BitwardenTest {
     }
 
     @Test
+    fun requestsNativeAutofillInTheFocusedLoginField() {
+        assertEquals(android.R.id.autofill, Bitwarden.fillAction(FieldKind.PASSWORD, null, "com.example", AutofillState.BITWARDEN))
+    }
+
+    @Test
+    fun hidesFillActionInsideTheVaultAndWhenAnotherServiceIsSelected() {
+        for (pkg in Bitwarden.PACKAGES) {
+            assertNull(Bitwarden.fillAction(FieldKind.PASSWORD, null, pkg, AutofillState.BITWARDEN))
+        }
+        for (service in listOf(AutofillState.OTHER, AutofillState.NONE)) {
+            assertNull(Bitwarden.fillAction(FieldKind.PASSWORD, null, "com.example", service))
+        }
+        assertNull(Bitwarden.fillAction(FieldKind.TEXT, "Mensagem", "com.example", AutofillState.BITWARDEN))
+        // Mesmo se a One UI ocultar o serviço, a ação genérica pede preenchimento ao Android.
+        assertEquals(android.R.id.autofill, Bitwarden.fillAction(FieldKind.EMAIL, null, "com.example", AutofillState.UNKNOWN))
+    }
+
+    @Test
     fun profileSyncCarriesInlineAutofill() {
         val off = AppSettings(inlineAutofill = false)
         val json = ProfileSync.toJson(off)

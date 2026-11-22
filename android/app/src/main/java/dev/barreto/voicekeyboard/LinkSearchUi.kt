@@ -17,7 +17,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
@@ -97,8 +96,6 @@ import kotlinx.coroutines.withContext
 private val ROW_H = 60.dp
 private const val ROWS_VISIBLE = 3
 private val LIST_H = ROW_H * ROWS_VISIBLE + 12.dp
-/** Sem nada digitado: só uma dica curta (a faixa cresce quando chegam resultados). */
-private val IDLE_H = 44.dp
 
 private sealed interface LinkState {
     data object Idle : LinkState
@@ -174,22 +171,28 @@ fun LinkSearchStrip(ime: VoiceImeService) {
                 Icon(t.icon(), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             }
             Spacer(Modifier.width(10.dp))
-            Text(
-                if (q.isEmpty()) ime.linkTab.hint else q, fontSize = 15.sp, fontFamily = LocalKeyFont.current,
-                color = if (q.isEmpty()) kc.hint else kc.label, maxLines = 1, overflow = TextOverflow.StartEllipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            BlinkingCaret()
-            Spacer(Modifier.weight(1f))
-            AnimatedVisibility(
-                visible = q.isNotEmpty(),
-                enter = fadeIn(tween(120)) + scaleIn(Motion.settle, initialScale = 0.6f),
-                exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.6f),
-            ) {
-                Box(
-                    Modifier.width(44.dp).fillMaxHeight().clip(CircleShape).pressable("Limpar busca", Motion.ICON, onClick = ime::clearLinkQuery),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Filled.Close, null, tint = kc.hint, modifier = Modifier.size(18.dp)) }
+            val scroll = rememberScrollState()
+            LaunchedEffect(q, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (q.isEmpty()) {
+                    Text(ime.linkTab.hint, fontSize = 15.sp, fontFamily = LocalKeyFont.current,
+                        color = kc.hint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                    Row(Modifier.horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically) {
+                        Text(q, fontSize = 15.sp, fontFamily = LocalKeyFont.current,
+                            color = kc.label, maxLines = 1, softWrap = false)
+                        BlinkingCaret()
+                    }
+                }
+            }
+            Box(Modifier.width(44.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                if (q.isNotEmpty()) {
+                    Box(
+                        Modifier.fillMaxSize().clip(CircleShape)
+                            .pressable("Limpar busca", Motion.ICON, onClick = ime::clearLinkQuery),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Filled.Close, "Limpar busca", tint = kc.hint, modifier = Modifier.size(18.dp)) }
+                }
             }
         }
     }
@@ -206,7 +209,7 @@ private fun BlinkingCaret() {
 
 /**
  * Acima da busca: abas com indicador que desliza, o serviço do link (em Música) e os resultados.
- * Sem nada digitado, fica baixa; com resultados, cresce para uma lista de ~3 linhas (o resto rola).
+ * A área de resultados mantém a altura durante a digitação e a lista rola dentro dela.
  * Tocar cola o link (✓ e vibração); o botão ↗ abre no app; na sugestão do Google, ↖ refina a busca.
  */
 @Composable
@@ -247,9 +250,8 @@ fun LinkResultsBand(ime: VoiceImeService) {
             enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)) + fadeIn(tween(160)),
             exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 600f)) + fadeOut(tween(100)),
         ) { TargetsRow(ime) }
-        val target = if (state is LinkState.Idle) IDLE_H else LIST_H
-        val h by animateDpAsState(target, spring(dampingRatio = 0.82f, stiffness = 420f), label = "bandH")
-        Box(Modifier.fillMaxWidth().height(h)) {
+        val listHeight = if (LocalKbDims.current.landscape) ROW_H else LIST_H
+        Box(Modifier.fillMaxWidth().height(listHeight)) {
             AnimatedContent(
                 targetState = state,
                 contentKey = { it::class },

@@ -202,7 +202,7 @@ private fun rememberPasswordsSummary(s: AppSettings): String {
     }
     return when {
         !installed -> "Logins do Bitwarden no teclado"
-        autofill == AutofillState.BITWARDEN && s.inlineAutofill -> "Bitwarden pronto na barra do teclado"
+        autofill == AutofillState.BITWARDEN && s.inlineAutofill -> "Bitwarden selecionado no Android"
         autofill == AutofillState.BITWARDEN -> "Bitwarden pelo aviso do Android"
         autofill == AutofillState.OTHER -> "Outro app preenche suas senhas"
         else -> "Bitwarden: falta ligar o preenchimento"

@@ -96,8 +96,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Chips do preenchimento automático (sugestões em linha) para o campo atual. */
     var inlineChips by mutableStateOf<List<InlineChip>>(emptyList())
         private set
-    /** Campo de login/senha sem sugestão em linha: mostra o atalho "Bitwarden" se ele estiver instalado. */
-    var bitwardenFallback by mutableStateOf(false)
+    /** Ação do menu de contexto oferecida quando faltam sugestões no campo atual. */
+    var fillAction by mutableStateOf<Int?>(null)
         private set
     private var inlineGen = 0L
 
@@ -421,7 +421,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         field = FieldSpec.from(type, opts)
         plainField = !field.suggestions
         bitwardenInstalled = Bitwarden.installedPackage(this) != null
-        bitwardenFallback = Bitwarden.wantsFallback(field.kind, info?.hintText?.toString()) && bitwardenInstalled
+        fillAction = if (bitwardenInstalled) {
+            Bitwarden.fillAction(field.kind, info?.hintText?.toString(), info?.packageName, Bitwarden.autofillState(this))
+        } else null
         hasSelection = (info?.initialSelEnd ?: 0) > (info?.initialSelStart ?: 0)
         acceptsImages = info != null && Mime.acceptsImage(androidx.core.view.inputmethod.EditorInfoCompat.getContentMimeTypes(info).toList())
         // Campo de senha: fecha o que ele não permite (copiados), mas deixa o painel e o cursor.
@@ -580,7 +582,15 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         inlineChips = emptyList()
     }
 
-    /** Atalho da barra em campos de login sem sugestão: abre o Bitwarden. */
+    fun requestFieldAutofill() {
+        val action = fillAction ?: return
+        haptic()
+        if (currentInputConnection?.performContextMenuAction(action) != true) {
+            toast("Este campo não aceitou o preenchimento. Use Abrir cofre no painel de atalhos.")
+        }
+    }
+
+    /** Abertura explícita do cofre pelo painel. */
     fun openBitwarden() {
         haptic()
         if (!Bitwarden.open(this)) {
@@ -595,7 +605,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         editorKey = null
         newSession()
         clearInline()
-        bitwardenFallback = false
+        fillAction = null
     }
 
     /** Teclado na tela: liga o recebimento do computador (e pega o que perdeu). */

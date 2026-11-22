@@ -54,7 +54,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.outlined.Backspace
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Check
@@ -287,7 +286,7 @@ private fun StripCenter(ime: VoiceImeService, modifier: Modifier) {
     val chips = ime.inlineChips
     when {
         chips.isNotEmpty() -> InlineAutofillRow(chips, modifier)
-        ime.bitwardenFallback -> BitwardenShortcut(ime, modifier)
+        ime.settings.inlineAutofill && ime.fillAction != null -> AutofillShortcut(ime, modifier)
         else -> {
             // Sem palavra em andamento: o chip "Colar" e os atalhos fixados ocupam a faixa.
             val idle = ime.suggestions.isEmpty() && (ime.plainField || !ime.typingWord)
@@ -361,9 +360,9 @@ private fun InlineChipView(chip: InlineChip, index: Int) {
     )
 }
 
-/** Campo de senha ou login sem sugestão em linha: atalho para abrir o Bitwarden. */
+/** Campo de senha ou login sem sugestão em linha: atalho para pedir preenchimento ao editor. */
 @Composable
-private fun BitwardenShortcut(ime: VoiceImeService, modifier: Modifier) {
+private fun AutofillShortcut(ime: VoiceImeService, modifier: Modifier) {
     val kc = LocalKeyColors.current
     val chipH = LocalKbDims.current.strip - 12.dp
     // Espera um instante: se o Bitwarden mandar sugestões, elas entram no lugar sem piscar.
@@ -379,15 +378,13 @@ private fun BitwardenShortcut(ime: VoiceImeService, modifier: Modifier) {
                     .height(chipH)
                     .clip(RoundedCornerShape(Radii.key))
                     .background(kc.key)
-                    .pressable("Abrir o Bitwarden", Motion.PILL, onClick = ime::openBitwarden)
+                    .pressable("Pedir preenchimento automático", Motion.PILL, onClick = ime::requestFieldAutofill)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.Key, null, tint = kc.label, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Bitwarden", fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = LocalKeyFont.current, color = kc.label, maxLines = 1)
-                Spacer(Modifier.width(6.dp))
-                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = kc.hint, modifier = Modifier.size(14.dp))
+                Text("Preencher", fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = LocalKeyFont.current, color = kc.label, maxLines = 1)
             }
         }
     }

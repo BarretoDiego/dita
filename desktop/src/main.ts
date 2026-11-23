@@ -724,8 +724,11 @@ screens.rede = () => {
   const n = state.network;
   const cfg = o?.config;
   const ts = n?.tailscale;
-  const tsReady = !!ts?.running && !!ts?.httpsEnabled;
-  const tsState = !ts ? '' : !ts.installed ? 'Tailscale não instalada' : !ts.loggedIn ? 'Falta entrar na conta' : !ts.running ? 'Tailscale desligada' : !ts.httpsEnabled ? 'Falta ligar a conexão segura' : 'Pronta';
+  const enabled = !!cfg?.tailscaleEnabled;
+  const published = enabled && !!n?.tailscaleUrl;
+  const tsReady = published && !!o?.healthy;
+  const tsState = !enabled ? 'Desligada no Dita' : tsReady ? 'Pronta neste computador'
+    : published ? 'Rota publicada. Aguardando o relay.' : n?.serveError ?? 'Verificando a rota HTTPS…';
   $('#main').innerHTML = `
     <header class="page-head"><h1>Rede</h1><p>Como o celular chega até este computador. Dá para ligar mais de um jeito: o celular tenta na ordem abaixo. A conexão é sempre protegida.</p></header>
     <section class="card">
@@ -734,9 +737,8 @@ screens.rede = () => {
     <section class="card mode ${cfg?.tailscaleEnabled ? 'enabled' : ''}">
       <div class="card-head"><h3><span class="num">1</span>Pela Tailscale <span class="tag">recomendado</span></h3>${toggle('t-ts', !!cfg?.tailscaleEnabled, '', '', 'Usar a Tailscale')}</div>
       <p>Funciona em qualquer lugar (casa, 4G, trabalho), sem abrir portas no roteador. O celular precisa da Tailscale ligada na mesma conta.</p>
-      ${!n ? skel(1) : `<div class="status-line ${tsReady ? 'ok' : 'warn'}">${icon(tsReady, true)}<b>${tsState}</b>${n.tailscaleUrl ? `<span class="mono muted">${esc(n.tailscaleUrl)}</span>` : ''}</div>`}
-      ${ts && !tsReady ? `<p class="hint">${!ts.installed || !ts.running ? 'Configure a Tailscale na aba Tailscale.' : 'No painel da Tailscale, ligue MagicDNS e “HTTPS Certificates” (em DNS) e volte aqui.'} <a href="#" data-go="tailscale">Abrir aba Tailscale</a></p>` : ''}
-      ${n?.serveError && cfg?.tailscaleEnabled ? `<p class="err">${esc(n.serveError)}</p>` : ''}
+      ${!n || !cfg ? skel(1) : `<div class="status-line ${tsReady ? 'ok' : enabled ? 'warn' : ''}">${icon(tsReady, enabled)}<b>${esc(tsState)}</b>${published ? `<span class="mono muted">${esc(n.tailscaleUrl)}</span>` : ''}</div>`}
+      ${ts && enabled && !published ? '<p class="hint"><a href="#" data-go="tailscale">Abrir aba Tailscale</a></p>' : ''}
       <details class="adv"><summary>Detalhes</summary>
         <label class="field inline"><span>Porta na Tailscale</span><input id="f-tsport" type="number" min="1024" max="65535" value="${cfg?.tailscaleHttpsPort ?? 8460}"></label>
         <p class="muted small">Ao ligar, o app roda <code>tailscale serve --bg --https=${cfg?.tailscaleHttpsPort ?? 8460} http://127.0.0.1:${cfg?.relayPort ?? 3140}</code>. Ao desligar, desfaz.</p>
@@ -863,7 +865,7 @@ screens.tailscale = () => {
       ${step(ts.loggedIn, 'Conta conectada', ts.loggedIn ? `Rede ${esc(ts.tailnet ?? '')}` : 'Entre com a mesma conta do celular.', ts.installed && !ts.loggedIn ? '<button class="btn primary sm" data-tslogin>Entrar</button>' : '')}
       ${step(ts.running, 'Ligada', ts.running ? `Este computador é ${esc(ts.dnsName ?? '')}` : esc(ts.error ?? 'Desligada'), ts.installed && ts.loggedIn && !ts.running ? '<button class="btn ghost sm" data-tslogin>Ligar</button>' : '')}
       ${step(ts.httpsEnabled, 'Conexão segura ligada', ts.httpsEnabled ? 'O celular consegue falar com este computador de forma protegida.' : 'No painel da Tailscale, em DNS, ligue MagicDNS e “HTTPS Certificates”.', ts.running && !ts.httpsEnabled ? `<button class="btn ghost sm" id="b-dns">${ico('external')}Abrir o painel</button>` : '')}
-      ${step(on && !!n?.tailscaleUrl && !n?.serveError, 'Usada pelo Dita', on ? esc(n?.serveError ?? 'O celular chega aqui pela Tailscale.') : 'Ligue “Pela Tailscale” na aba Rede.', on ? '' : '<button class="btn ghost sm" id="b-gonet">Ir para Rede</button>')}
+      ${step(on && !!n?.tailscaleUrl, 'Rota do Dita publicada', on ? esc(n?.tailscaleUrl ?? n?.serveError ?? 'Verificando a rota HTTPS…') : 'Ligue “Pela Tailscale” na aba Rede.', on ? '' : '<button class="btn ghost sm" id="b-gonet">Ir para Rede</button>')}
       </ol>`}
     </section>
     ${plan?.manual && ts && !ts.installed ? `<section class="card"><h3>Instalar no Linux</h3><p>${esc(plan.note)}</p><div class="code-copy"><code>${esc(plan.manual)}</code><button class="btn ghost sm" id="b-copy-inst">${ico('copy')}Copiar</button></div></section>` : ''}

@@ -36,7 +36,8 @@ pub struct App {
     /// Segredo do QR atual (vive só em memória, aqui e no relay).
     pair: Mutex<Option<relay_api::PairSecret>>,
     seen_requests: Mutex<Vec<String>>,
-    serve_error: Mutex<Option<String>>,
+    /// Serializa alterações de rota na inicialização e ao salvar as configurações.
+    serve_lock: Mutex<()>,
     /// Último `tailscale status` lido pela tela Aparelhos.
     fleet: Mutex<Option<fleet::Fleet>>,
     /// Planos mostrados e ainda não executados (o JS só manda o id; os comandos ficam aqui).
@@ -248,15 +249,12 @@ fn apply_tailscale(app: &App, cfg: &Config) -> Res<()> {
         return Ok(());
     }
     let path_env = app.path();
-    let cli = detect::find_tailscale(&path_env).ok_or("Tailscale não instalada")?;
     let st = tailscale::status(&path_env);
-    if !st.running {
-        return Err("A Tailscale não está conectada. Entre na sua conta na aba Tailscale.".into());
+    if tailscale::published_url(&st, cfg.tailscale_https_port, cfg.relay_port, &path_env)?.is_some() {
+        return Ok(());
     }
-    if !st.https_enabled {
-        return Err("Os certificados HTTPS estão desligados na sua tailnet. Ligue MagicDNS e \"HTTPS Certificates\" em login.tailscale.com/admin/dns.".into());
-    }
-    tailscale::enable_serve(&cli, cfg.tailscale_https_port, cfg.relay_port, &path_env)
+    let cli = st.cli_path.as_deref().ok_or("Tailscale não instalada")?;
+    tailscale::enable_serve(Path::new(cli), cfg.tailscale_https_port, cfg.relay_port, &path_env)
 }
 
 // ---------- comandos ----------
@@ -465,6 +463,7 @@ struct SaveResult {
 async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResult> {
     blocking(move || {
         let app = handle.state::<App>();
+        let route_guard = app.serve_lock.lock().unwrap();
         let old = app.cfg();
         let mut c = old.clone();
         let mut warnings = Vec::new();
@@ -552,23 +551,25 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
 
         // Tailscale: liga/desliga o serve
         let path_env = app.path();
-        if old.tailscale_enabled && (!c.tailscale_enabled || old.tailscale_https_port != c.tailscale_https_port) {
-            if let Some(cli) = detect::find_tailscale(&path_env) {
-                if let Err(e) = tailscale::disable_serve(&cli, old.tailscale_https_port, &path_env) {
-                    warnings.push(e);
-                }
-            }
-        }
         let ts_changed = old.tailscale_enabled != c.tailscale_enabled || old.tailscale_https_port != c.tailscale_https_port || old.relay_port != c.relay_port;
-        if c.tailscale_enabled && ts_changed {
-            match apply_tailscale(&app, &c) {
-                Ok(()) => *app.serve_error.lock().unwrap() = None,
-                Err(e) => {
-                    *app.serve_error.lock().unwrap() = Some(e.clone());
-                    warnings.push(e);
+        if old.tailscale_enabled && ts_changed {
+            let st = tailscale::status(&path_env);
+            match tailscale::published_url(&st, old.tailscale_https_port, old.relay_port, &path_env) {
+                Ok(Some(_)) => {
+                    if let Some(cli) = st.cli_path {
+                        if let Err(e) = tailscale::disable_serve(Path::new(&cli), old.tailscale_https_port, &path_env) {
+                            warnings.push(e);
+                        }
+                    }
                 }
+                Ok(None) => {}
+                Err(e) => warnings.push(e),
             }
         }
+        if c.tailscale_enabled && ts_changed {
+            if let Err(e) = apply_tailscale(&app, &c) { warnings.push(e); }
+        }
+        drop(route_guard);
         let needs_restart = old.clip_peer != c.clip_peer || old.relay_port != c.relay_port
             || old.lan_enabled != c.lan_enabled
             || old.lan_port != c.lan_port
@@ -604,11 +605,16 @@ struct NetworkView {
     install: tailscale::InstallPlan,
 }
 
-fn current_urls(app: &App, cfg: &Config, ts: &tailscale::TsStatus) -> (Vec<pairing::PairUrl>, Option<String>, Vec<std::net::IpAddr>) {
-    let ts_url = if cfg.tailscale_enabled { tailscale::serve_url(ts, cfg.tailscale_https_port) } else { None };
+fn dita_tailscale_url(cfg: &Config, ts: &tailscale::TsStatus, path: &str) -> Res<Option<String>> {
+    if !cfg.tailscale_enabled { return Ok(None); }
+    let url = tailscale::published_url(ts, cfg.tailscale_https_port, cfg.relay_port, path)?;
+    url.map(Some).ok_or_else(|| "A rota HTTPS do Dita ainda não está publicada neste computador.".into())
+}
+
+fn current_urls(app: &App, cfg: &Config, ts_url: Option<&str>) -> (Vec<pairing::PairUrl>, Option<String>, Vec<std::net::IpAddr>) {
     let ips = if cfg.lan_enabled { net::lan_ips() } else { vec![] };
     let fp = if cfg.lan_enabled { cert_for(app, cfg).ok().map(|c| c.fingerprint) } else { None };
-    (pairing::collect_urls(ts_url.as_deref(), &ips, cfg.lan_enabled.then_some(cfg.lan_port), &cfg.custom_urls), fp, ips)
+    (pairing::collect_urls(ts_url, &ips, cfg.lan_enabled.then_some(cfg.lan_port), &cfg.custom_urls), fp, ips)
 }
 
 #[tauri::command]
@@ -618,12 +624,13 @@ async fn network(handle: AppHandle) -> Res<NetworkView> {
         let cfg = app.cfg();
         let p = app.path();
         let ts = tailscale::status(&p);
-        let (urls, fp, ips) = current_urls(&app, &cfg, &ts);
-        let serve_error = app.serve_error.lock().unwrap().clone();
+        let route = dita_tailscale_url(&cfg, &ts, &p);
+        let ts_url = route.as_ref().ok().and_then(|url| url.as_deref());
+        let (urls, fp, ips) = current_urls(&app, &cfg, ts_url);
         NetworkView {
-            tailscale_url: tailscale::serve_url(&ts, cfg.tailscale_https_port),
+            tailscale_url: ts_url.map(str::to_owned),
             tailscale: ts,
-            serve_error,
+            serve_error: route.err(),
             lan_ips: ips.iter().map(|i| i.to_string()).collect(),
             fingerprint: fp,
             urls,
@@ -661,9 +668,12 @@ async fn pairing_qr(handle: AppHandle, renew: bool) -> Res<PairView> {
             // o segredo anterior era de outro computador
             *app.pair.lock().unwrap() = None;
         }
-        let ts = if cfg.tailscale_enabled { tailscale::status(&app.path()) } else { Default::default() };
-        let (urls, fp, _) = current_urls(&app, &cfg, &ts);
+        let path = app.path();
+        let ts = if cfg.tailscale_enabled { tailscale::status(&path) } else { Default::default() };
+        let route = dita_tailscale_url(&cfg, &ts, &path);
+        let (urls, fp, _) = current_urls(&app, &cfg, route.as_ref().ok().and_then(|url| url.as_deref()));
         if urls.is_empty() {
+            route?;
             return Err("Nenhuma conexão ativa. Ligue Tailscale, rede local ou uma URL própria na aba Rede.".into());
         }
         let secret = {
@@ -1690,7 +1700,7 @@ pub fn run() {
                 path_env: RwLock::new(path_env),
                 pair: Mutex::new(None),
                 seen_requests: Mutex::new(Vec::new()),
-                serve_error: Mutex::new(None),
+                serve_lock: Mutex::new(()),
                 fleet: Mutex::new(None),
                 plans: Mutex::new(HashMap::new()),
                 pair_remote: Mutex::new(None),
@@ -1719,8 +1729,15 @@ pub fn run() {
                         relay::push_log(&app.relay, &(Arc::new(|_| {}) as relay::LogSink), &format!("[dita] {e}"));
                     }
                 }
-                if let Err(e) = apply_tailscale(&app, &cfg) {
-                    *app.serve_error.lock().unwrap() = Some(e);
+                // No login do sistema, a janela pode abrir antes do daemon da VPN.
+                for delay in [0, 2, 5, 15, 30, 60] {
+                    std::thread::sleep(Duration::from_secs(delay));
+                    let _guard = app.serve_lock.lock().unwrap();
+                    match apply_tailscale(&app, &app.cfg()) {
+                        Ok(()) => break,
+                        Err(e) if delay == 60 => relay::push_log(&app.relay, &(Arc::new(|_| {}) as relay::LogSink), &format!("[dita] {e}")),
+                        Err(_) => {}
+                    }
                 }
             });
             Ok(())

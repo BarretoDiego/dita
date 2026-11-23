@@ -65,6 +65,48 @@ pub fn serve_url(st: &TsStatus, port: u16) -> Option<String> {
     Some(if port == 443 { format!("https://{dns}") } else { format!("https://{dns}:{port}") })
 }
 
+/// Só a raiz HTTPS deste nome e porta encaminhada ao relay é um endereço do Dita.
+fn route_is_published(config: &serde_json::Value, dns: &str, port: u16, relay: u16) -> Result<bool, String> {
+    let host = format!("{dns}:{port}");
+    let tcp = &config["TCP"][port.to_string()];
+    if config["AllowFunnel"][&host].as_bool() == Some(true) {
+        return Err(format!("A porta {port} tem Funnel público. Escolha uma porta privada para o Dita."));
+    }
+    if !tcp.is_null() && tcp["HTTPS"].as_bool() != Some(true) {
+        return Err(format!("A porta {port} da Tailscale já está em uso por outro serviço."));
+    }
+    let handler = &config["Web"][&host]["Handlers"]["/"];
+    if handler.is_null() {
+        return Ok(false);
+    }
+    let target = format!("http://127.0.0.1:{relay}");
+    if handler["Proxy"].as_str().map(|s| s.trim_end_matches('/')) != Some(target.as_str()) {
+        return Err(format!("A rota HTTPS na porta {port} já aponta para outro destino. Escolha outra porta para o Dita."));
+    }
+    Ok(!tcp.is_null())
+}
+
+/// Consulta ao daemon; um nome MagicDNS sozinho não confirma que o Serve publicou a rota.
+pub fn published_url(st: &TsStatus, port: u16, relay: u16, path_env: &str) -> Result<Option<String>, String> {
+    if let Some(error) = &st.error { return Err(error.clone()); }
+    let cli = st.cli_path.as_deref().ok_or("Tailscale não instalada neste computador.")?;
+    if !st.running {
+        return Err(match st.backend_state.as_str() {
+            "NeedsLogin" => "Entre na sua conta na aba Tailscale.",
+            "NeedsMachineAuth" => "Autorize este computador no painel da Tailscale.",
+            "Stopped" => "A Tailscale está desligada neste computador.",
+            _ => "Aguardando a conexão deste computador com a Tailscale.",
+        }.into());
+    }
+    if !st.https_enabled { return Err("Ative os certificados HTTPS no painel DNS da Tailscale.".into()); }
+    let url = serve_url(st, port).ok_or("O endereço MagicDNS deste computador ainda não está disponível.")?;
+    let result = detect::run(cli, &["serve", "status", "--json"], path_env, Duration::from_secs(5))
+        .ok_or("A consulta ao Tailscale Serve expirou.")?;
+    if !result.ok { return Err(explain_serve_error(&result.stderr)); }
+    let config = serde_json::from_str(&result.stdout).map_err(|_| "O Tailscale Serve retornou um estado ilegível.")?;
+    Ok(route_is_published(&config, st.dns_name.as_deref().unwrap_or_default(), port, relay)?.then_some(url))
+}
+
 pub fn status(path_env: &str) -> TsStatus {
     let Some(cli) = detect::find_tailscale(path_env) else {
         return TsStatus { backend_state: "NotInstalled".into(), ..Default::default() };
@@ -201,6 +243,26 @@ mod tests {
         let st = parse_status(r#"{"BackendState":"Running","Self":{"DNSName":"pc.tail9.ts.net."},"CertDomains":[]}"#).unwrap();
         assert!(st.running && !st.https_enabled);
         assert!(parse_status("não").is_err());
+    }
+
+    #[test]
+    fn rota_exige_https_nome_porta_e_destino_atuais() {
+        let dns = "mac.exemplo.ts.net";
+        let config = serde_json::json!({
+            "TCP": {"8460": {"HTTPS": true}},
+            "Web": {"mac.exemplo.ts.net:8460": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3140"}}}}
+        });
+        assert_eq!(route_is_published(&config, dns, 8460, 3140), Ok(true));
+        assert_eq!(route_is_published(&config, dns, 8461, 3140), Ok(false));
+        assert_eq!(route_is_published(&config, "outro.exemplo.ts.net", 8460, 3140), Ok(false));
+        assert!(route_is_published(&config, dns, 8460, 3141).is_err());
+        assert_eq!(route_is_published(&serde_json::Value::Null, dns, 8460, 3140), Ok(false));
+        let mut broken = config.clone();
+        broken["TCP"]["8460"] = serde_json::json!({"TCPForward": "127.0.0.1:90"});
+        assert!(route_is_published(&broken, dns, 8460, 3140).is_err());
+        let mut public = config;
+        public["AllowFunnel"] = serde_json::json!({"mac.exemplo.ts.net:8460": true});
+        assert!(route_is_published(&public, dns, 8460, 3140).is_err());
     }
 
     #[test]

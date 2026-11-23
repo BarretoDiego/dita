@@ -318,6 +318,12 @@ pub struct Endpoint {
     pub key: String,
 }
 
+pub fn received_notice(device: &str) -> String {
+    let name: String = device.split_whitespace().collect::<Vec<_>>().join(" ")
+        .chars().filter(|c| !c.is_control()).take(40).collect();
+    if name.is_empty() { "Copiado de outro aparelho".into() } else { format!("Copiado de {name}") }
+}
+
 pub trait Host: Send + Sync + 'static {
     /// Resolve o relay de quem atende o celular. Pode demorar (pareamento por SSH na primeira vez).
     fn endpoint(&self) -> Result<Endpoint, String>;
@@ -328,6 +334,7 @@ pub trait Host: Send + Sync + 'static {
     fn changed(&self, status: &Status);
     /// Chegou texto do celular e já está na área de transferência daqui.
     fn received(&self, device: &str);
+    fn sent(&self);
 }
 
 /// Acesso à área de transferência do sistema.
@@ -591,6 +598,7 @@ fn board_loop(sh: &Shared, host: &dyn Host, rx: mpsc::Receiver<Clip>, board: &mu
             Decision::Send => match post_clip(&a, &ep, &post_body(&text, &host.device_name(), &host.origin())) {
                 Ok(()) => {
                     guard.sent(&text);
+                    host.sent();
                     let item = Item { snippet: snippet(&text), at: now_ms(), device: String::new() };
                     sh.update(host, |st| {
                         st.last_sent = Some(item);
@@ -1100,6 +1108,7 @@ mod tests {
             self.states.lock().unwrap().push(s.clone());
         }
         fn received(&self, _: &str) {}
+        fn sent(&self) {}
     }
 
     struct FakeBoard {
@@ -1209,6 +1218,13 @@ mod tests {
         sh.stop.store(true, Ordering::SeqCst);
         post_clip(&a, &ep, &post_body("acorda", "Mac", "")).unwrap();
         t.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn aviso_de_recebimento_limita_o_nome_remoto_a_uma_linha() {
+        assert_eq!(received_notice("  Mac\nmini  "), "Copiado de Mac mini");
+        assert_eq!(received_notice("   "), "Copiado de outro aparelho");
+        assert_eq!(received_notice(&"x".repeat(1000)), format!("Copiado de {}", "x".repeat(40)));
     }
 
     #[test]

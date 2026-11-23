@@ -706,6 +706,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Teclado escondido: nada fica conectado em segundo plano. */
     override fun onWindowHidden() {
         super.onWindowHidden()
+        clipNoticeJob?.cancel()
+        clipNotice = null
         if (panel == KbPanel.REWRITE) closePanel()
         clipLink.stop()
     }
@@ -1627,17 +1629,28 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val s = settings
         scope.launch {
             val err = try { clipLink.send(s, text, device) } finally { sendingClip = false }
-            if (err == null) { feel(Haptic.CONFIRM); toast("Enviado à área de transferência compartilhada") } else { feel(Haptic.REJECT); toast(err) }
+            if (err == null) { feel(Haptic.CONFIRM); showClipNotice("Enviado à área de transferência compartilhada") } else { feel(Haptic.REJECT); toast(err) }
         }
     }
 
     /** Chegou do computador: entra nos copiados e vira o chip "Colar". Nunca vai para a área do sistema. */
     private fun onRemoteClips(list: List<SharedClip>) {
         if (!settings.clipReceive) return
-        val t = System.currentTimeMillis()
-        // Do mais velho ao mais novo, 1 ms entre eles, para manter a ordem com o relógio daqui.
-        list.forEachIndexed { i, c -> clipboard.addRemote(c.text, c.device, t - (list.size - 1 - i)) }
+        val message = clipboard.receive(list) ?: return
+        showClipNotice(message)
         refreshClips()
+    }
+
+    var clipNotice by mutableStateOf<String?>(null)
+        private set
+    private var clipNoticeJob: Job? = null
+
+    private fun showClipNotice(message: String) {
+        if (!isInputViewShown) return
+        clipNotice = message
+        composeView?.announceForAccessibility(message)
+        clipNoticeJob?.cancel()
+        clipNoticeJob = scope.launch { delay(2500); clipNotice = null }
     }
 
     fun removeClip(clip: Clip) {

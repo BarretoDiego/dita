@@ -12,7 +12,7 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 - `desktop/`: Dita Desktop (Tauri), roda o relay no seu computador e pareia o celular por QR.
 - `relay/`: serviço Node/TypeScript no homelab. O núcleo dos providers (`relay/src/core/`) é isolado e reutilizável (ver "Plugin do T3 Code").
 - `android/`: app Kotlin + Jetpack Compose (minSdk 31, target 36).
-- `dist/dita-0.11.0.apk` é o instalador que permite parear pelo QR do Dita Desktop. O instalador pessoal `dist/dita-0.11.0-pessoal.apk` já inclui a URL e o token do relay do dono.
+- `dist/dita-0.11.1.apk` é o instalador que permite parear pelo QR do Dita Desktop. O instalador pessoal `dist/dita-0.11.1-pessoal.apk` já inclui a URL e o token do relay do dono.
 - `docs/brand/`: ícone (SVG e PNG 512) e imagem de divulgação.
 
 ## Providers: o que cada um usa
@@ -142,9 +142,9 @@ No Android, abra **Configurações → Computador**. Escolha o Mac ou o homelab 
 
 No Dita Desktop, abra **Área de transferência → Servidor da área de transferência**. Escolha o mesmo servidor nos aparelhos que devem trocar texto. O homelab ligado continuamente permite que os demais troquem itens mesmo quando o Mac está desligado. Na opção **Vincular este servidor a outro**, um vínculo em um dos computadores distribui texto nos dois sentidos. O homelab está vinculado ao Mac, de modo que clientes desses dois servidores participam da mesma rede. Durante uma interrupção, cada servidor continua localmente. Na reconexão prevalece a cópia mais recente ainda válida. Cada item fica na memória dele por até 10 minutos, com limite de 20 itens.
 
-Mac e Linux enviam e recebem o texto da área de transferência gráfica automaticamente enquanto o Dita Desktop está em execução. No Android, o texto recebido aparece em **Copiados** quando o teclado abre. Para enviar, toque em **Enviar ao computador**. No Linux, gerenciadores de senhas podem copiar conteúdo sem um sinal que o Dita consiga reconhecer. O interruptor da tela **Área de transferência** pausa o compartilhamento.
+Mac e Linux enviam e recebem o texto da área de transferência gráfica automaticamente enquanto o Dita Desktop está em execução. No Android, o texto recebido aparece em **Copiados** quando o teclado abre. Para enviar, toque em **Enviar ao computador**. Um aviso curto confirma o envio ao servidor ou a chegada do texto no aparelho. O aviso mostra a origem quando disponível e mantém o texto copiado fora da notificação. No Linux, gerenciadores de senhas podem copiar conteúdo sem um sinal que o Dita consiga reconhecer. O interruptor da tela **Área de transferência** pausa o compartilhamento.
 
-O instalador Ubuntu/Debian x86-64 fica em `dist/dita-desktop-0.3.2-amd64.deb`. Instale com `sudo apt install ./dist/dita-desktop-0.3.2-amd64.deb`. O pacote inclui o cliente de terminal `dita-clip`. Em um Raspberry Pi sem sessão gráfica, copie o script `desktop/linux/dita-clip` para `~/.local/bin`, execute `dita-clip configure https://servidor:porta` e informe a chave quando solicitado. Para enviar, use `printf %s 'texto' | dita-clip copy`. Para receber, use `dita-clip paste`. O cliente guarda apenas endereço, identificação e chave em `~/.config/dita-clip/config.json` com permissão 0600.
+O instalador Ubuntu/Debian x86-64 fica em `dist/dita-desktop-0.3.3-amd64.deb`. Instale com `sudo apt install ./dist/dita-desktop-0.3.3-amd64.deb`. O pacote inclui o cliente de terminal `dita-clip`. Em um Raspberry Pi sem sessão gráfica, copie o script `desktop/linux/dita-clip` para `~/.local/bin`, execute `dita-clip configure https://servidor:porta` e informe a chave quando solicitado. Para enviar, use `printf %s 'texto' | dita-clip copy`. Para receber, use `dita-clip paste`. O cliente guarda apenas endereço, identificação e chave em `~/.config/dita-clip/config.json` com permissão 0600.
 
 No homelab, o serviço `voice-relay.service` atende antes do login gráfico e continua ativo depois de fechar a janela. O Desktop abre junto com a sessão GNOME. Reinicie o serviço com `systemctl --user restart voice-relay`. A configuração local da janela e do serviço fica em `~/.config/dev.barreto.dita.desktop/config.json`, que contém chaves privadas. O serviço preserva os arquivos de aparelhos e perfil definidos em `~/.config/voice-relay/env`.
 
@@ -229,7 +229,7 @@ Dados embutidos em `app/src/main/assets/`:
 - `emoji.tsv`: Unicode 16 (`emoji-test.txt`) + nomes e palavras-chave em português do CLDR 46.
 
 ### Instalar no S24
-Com o S24 conectado e a depuração USB autorizada, execute `adb install -r dist/dita-0.11.0.apk` a partir da raiz do projeto. A assinatura e o identificador `dev.barreto.voicekeyboard` permitem atualizar a instalação e preservar as preferências. Para instalar a edição pessoal no seu próprio aparelho, use `dist/dita-0.11.0-pessoal.apk`. Esse arquivo contém a credencial do seu relay.
+Com o S24 conectado e a depuração USB autorizada, execute `adb install -r dist/dita-0.11.1.apk` a partir da raiz do projeto. A assinatura e o identificador `dev.barreto.voicekeyboard` permitem atualizar a instalação e preservar as preferências. Para instalar a edição pessoal no seu próprio aparelho, use `dist/dita-0.11.1-pessoal.apk`. Esse arquivo contém a credencial do seu relay.
 
 ### Zero configuração
 O build pessoal (`-Pdita.personal=true`) embute a URL e o token do relay, lidos de `~/.config/voice-keyboard/relay.properties` (fora do repo). No celular só falta:

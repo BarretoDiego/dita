@@ -79,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -143,6 +144,17 @@ fun KeyboardScreen(ime: VoiceImeService) {
                             KbMode.VOICE -> VoiceMode(ime, shared, this)
                             else -> KeysMode(ime, shared, this)
                         }
+                    }
+                }
+                ime.clipNotice?.let { message ->
+                    Row(
+                        Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 4.dp)
+                            .shadow(3.dp, RoundedCornerShape(20.dp)).background(kc.onBoard)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.Check, null, tint = kc.board, modifier = Modifier.size(16.dp))
+                        Text(message, color = kc.board, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

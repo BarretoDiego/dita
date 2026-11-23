@@ -11,6 +11,16 @@ class ClipShareTest {
     private fun sc(text: String, at: Long, from: String = "computer", device: String = "MacBook") =
         SharedClip("id$at", text, from, device, at)
 
+    @Test fun receivedToastOnlyDescribesClipsStoredInTheKeyboard() {
+        val history = ClipboardHistory(now = { 1000L })
+        assertNull(history.receive(emptyList()))
+        assertNull(history.receive(listOf(sc(" ", 1))))
+        assertEquals("Copiado de MacBook", history.receive(listOf(sc("segredo de teste", 2), sc(" ", 3))))
+        assertEquals("segredo de teste", history.latest()?.text)
+        assertEquals("2 itens recebidos em Copiados", history.receive(listOf(sc("um", 4), sc("dois", 5))))
+        assertEquals("dois", history.latest()?.text)
+    }
+
     @Test fun bodyAlwaysSaysPhoneAndTrimsDevice() {
         val o = JSONObject(ClipShare.body("olá\nmundo", "  Galaxy S24+  "))
         assertEquals("olá\nmundo", o.getString("text"))

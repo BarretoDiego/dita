@@ -1,6 +1,7 @@
 //! Dita Desktop: roda o serviço de ditado do Dita (o "relay") neste computador e pareia o celular por QR code.
 //! Textos para a pessoa nunca dizem "relay": é sempre "o Dita".
 
+mod clip_toast;
 pub mod clipsync;
 pub mod config;
 pub mod detect;
@@ -52,6 +53,7 @@ pub struct App {
     remote_profile: Mutex<Option<(String, Instant, serde_json::Value)>>,
     /// Área de transferência compartilhada com o celular.
     clip: clipsync::ClipSync,
+    clip_toast: std::sync::mpsc::Sender<String>,
     /// Um pareamento da área de transferência por vez.
     clip_pair_busy: Mutex<()>,
     /// Última falha ao parear este computador com o nó remoto: (nó, quando, mensagem). Evita SSH em loop.
@@ -1513,17 +1515,11 @@ impl clipsync::Host for ClipHost {
     }
 
     fn received(&self, device: &str) {
-        let _ = self.0.emit("clip-received", device);
-        if let Some(t) = self.0.tray_by_id("main") {
-            let _ = t.set_tooltip(Some("Dita: copiado de outro aparelho"));
-            let h = self.0.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(5));
-                if let Some(t) = h.tray_by_id("main") {
-                    let _ = t.set_tooltip(Some(tray_texts(h.state::<App>().running()).2));
-                }
-            });
-        }
+        let _ = self.0.state::<App>().clip_toast.send(clipsync::received_notice(device));
+    }
+
+    fn sent(&self) {
+        let _ = self.0.state::<App>().clip_toast.send("Enviado à área compartilhada".into());
     }
 }
 
@@ -1708,6 +1704,7 @@ pub fn run() {
                 remote_fetch: Mutex::new(()),
                 remote_profile: Mutex::new(None),
                 clip: clipsync::ClipSync::new(),
+                clip_toast: clip_toast::start(app.handle().clone()),
                 clip_pair_busy: Mutex::new(()),
                 clip_pair_fail: Mutex::new(None),
             });

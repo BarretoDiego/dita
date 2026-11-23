@@ -2500,7 +2500,6 @@ const boot = async () => {
   void loadClip();
   await listen<string>('relay-log', (e) => appendLog(e.payload));
   await listen<ClipStatus>('clip-state', (e) => { state.clip = e.payload; render('clip'); });
-  await listen<string>('clip-received', (e) => toast(e.payload ? `Copiado de outro aparelho (${e.payload})` : 'Copiado de outro aparelho'));
   await listen<PendingRequest[]>('pair-requests', (e) => showRequests(e.payload));
   await listen<boolean>('relay-state', async () => {
     await refreshOverview();

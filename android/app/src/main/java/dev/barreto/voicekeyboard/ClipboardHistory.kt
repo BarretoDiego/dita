@@ -74,6 +74,23 @@ class ClipboardHistory(
      */
     fun addRemote(text: String, device: String, at: Long = now()): Clip? = put(text, device.trim().ifBlank { "computador" }, at)
 
+    /** Um aviso por lote, contando apenas o que entrou nos Copiados. */
+    fun receive(batch: List<SharedClip>): String? {
+        val newest = now()
+        val stored = batch.mapIndexedNotNull { i, clip ->
+            addRemote(clip.text, clip.device, newest - (batch.lastIndex - i))
+        }
+        return when (stored.size) {
+            0 -> null
+            1 -> {
+                val device = stored.single().from.orEmpty()
+                    .lineSequence().joinToString(" ") { it.trim() }.filterNot { it.isISOControl() }.trim().take(ClipShare.MAX_DEVICE)
+                if (device.isBlank()) "Copiado de outro aparelho" else "Copiado de $device"
+            }
+            else -> "${stored.size} itens recebidos em Copiados"
+        }
+    }
+
     private fun put(text: String, from: String?, t: Long): Clip? {
         if (text.isBlank() || text.length > MAX_CHARS) return null
         val old = items.firstOrNull { it.text == text }

@@ -327,9 +327,21 @@ internal fun ServerPane(
             }
             SwitchRow(
                 Icons.Outlined.ContentPaste, "Receber o que você copia no computador",
-                "Aparece em Colar e em Copiados. O celular só envia quando você toca em Enviar. O servidor guarda por 10 minutos, só na memória.",
+                "Mostra os textos recebidos em Colar e em Copiados. O servidor guarda os itens por 10 minutos.",
                 s.clipReceive,
             ) { onChange(s.copy(clipReceive = it)) }
+            if (s.clipReceive) SwitchRow(
+                Icons.Outlined.ContentPaste, "Sincronizar ao copiar",
+                "Com o Dita como teclado padrão, copia textos entre o Android e os aparelhos vinculados, mesmo com o teclado recolhido. Itens marcados como sensíveis ficam no aparelho.",
+                s.clipAutoSync,
+            ) { onChange(s.copy(clipAutoSync = it)) }
+            if (s.clipReceive && s.clipAutoSync) {
+                val ctx = LocalContext.current
+                NavRow(Icons.Outlined.ContentPaste, "Avisos de transferência", "Permissão de notificações no Android", {
+                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+                })
+            }
         }
         Group("Avançado", top = Gap.section) {
             NavRow(Icons.Outlined.Edit, "Endereço e token", "Ajustar à mão e testar a conexão", onManual)

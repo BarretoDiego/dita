@@ -303,6 +303,16 @@ private fun SettingsScreen(prefs: Prefs, openAppearance: Boolean, scanResult: Pa
     var checkTick by remember { mutableIntStateOf(0) }
     var sheet by remember { mutableStateOf<String?>(null) }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { mic = it }
+    val notices = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(s.autoClipboardEnabled) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && s.autoClipboardEnabled) {
+            val local = ctx.getSharedPreferences("clip_share", Context.MODE_PRIVATE)
+            if (!local.getBoolean("askedForNotices", false) && !androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
+                local.edit().putBoolean("askedForNotices", true).apply()
+                notices.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
     var pairing by remember { mutableStateOf<String?>(null) }
     var pasting by remember { mutableStateOf(false) }
 

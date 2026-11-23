@@ -20,7 +20,7 @@ data class Clip(
 /**
  * Histórico do que foi copiado (neste celular ou recebido do computador pareado, ver [addRemote]). Some sozinho depois de [ttlMs] (1 h); itens fixados
  * ficam até o usuário soltar. Nunca guarda o que o app marcou como sensível nem o que veio de campo de
- * senha ou de campo em modo anônimo. Nada daqui vai para o perfil sincronizado nem sai do celular sozinho.
+ * senha ou de campo em modo anônimo. O histórico fica fora do perfil sincronizado.
  * Lógica pura (relógio injetado): o serviço do teclado liga na área de transferência do Android.
  */
 class ClipboardHistory(

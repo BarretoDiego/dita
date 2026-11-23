@@ -10,6 +10,11 @@
   section { min-width: 0; }
   small { color: #bec6ba; }
   strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (min-width: 350px) {
+    body { border: 2px solid #a6da79; gap: 14px; padding: 0 18px; }
+    strong { font-size: 17px; margin-top: 3px; }
+    .check { width: 38px; height: 38px; }
+  }
 </style>
 <body>
 <span class="check" aria-hidden="true">✓</span>

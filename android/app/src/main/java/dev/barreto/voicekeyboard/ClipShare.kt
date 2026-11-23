@@ -34,8 +34,7 @@ sealed interface SendPick {
 
 /**
  * Área de transferência compartilhada com o computador pareado (rotas /v1/clip do relay).
- * Celular → computador só quando a pessoa toca em "Enviar"; computador → celular chega sozinho enquanto o
- * teclado está aberto (e a opção está ligada). Lógica pura aqui; a rede fica em [ClipLink].
+ * O IME usa a conexão para envio manual ou sincronização automática. A rede fica em [ClipLink].
  */
 object ClipShare {
     /** Mesmo limite do relay (CLIP_MAX_CHARS). */
@@ -72,7 +71,7 @@ object ClipShare {
     fun parseEvent(data: String): SharedClip? = runCatching { parseClip(JSONObject(data)) }.getOrNull()
 
     /**
-     * O que entra no celular: só o que veio do computador, mais novo que [since], sem repetir, do mais
+     * O que entra no celular: itens dos outros aparelhos, mais novos que [since], sem repetir, do mais
      * velho para o mais novo (o último vira o chip "Colar"). O [since] avança também com os ecos do
      * próprio celular, para não pedir de novo.
      */
@@ -162,14 +161,15 @@ class SseParser {
 
 /**
  * Rede da área compartilhada. [send] manda um texto; [start]/[stop] seguram o SSE de /v1/clip/events só
- * enquanto o teclado está visível (nada roda em segundo plano). A cada conexão, busca o que perdeu com
+ * enquanto o recebimento está ativo. A cada conexão, busca o que perdeu com
  * GET /v1/clip?since=. Relay antigo (404) ou token recusado: para de tentar por [PAUSE_MS].
  * [onReceive] roda na thread principal com os itens novos do computador (do mais velho ao mais novo).
  */
 class ClipLink(
     private val ctx: Context,
     private val scope: CoroutineScope,
-    private val onReceive: (List<SharedClip>) -> Unit,
+    /** O segundo argumento indica o histórico da primeira conexão, que não substitui a cópia local. */
+    private val onReceive: (List<SharedClip>, Boolean) -> Unit,
 ) {
     @Volatile private var conn: HttpURLConnection? = null
     private var job: Job? = null
@@ -235,10 +235,10 @@ class ClipLink(
         err
     }
 
-    /** Teclado apareceu: conecta (se a opção estiver ligada e o relay souber fazer isso). */
+    /** Conecta ao servidor escolhido quando o recebimento está habilitado. */
     fun start(settings: AppSettings) {
         val s = settings.clipConnection() ?: return stop()
-        if (!s.isConfigured || !s.clipReceive) return
+        if (!s.isConfigured || !s.clipReceive) return stop()
         // Pareou com outro servidor (nas configurações): a pausa e o endereço bom eram do anterior.
         val k = s.allUrls.joinToString("\n") + "\n" + s.token.trim().hashCode()
         if (k != server) { stop(); server = k; lastGood = null; pausedUntil = 0L }
@@ -249,7 +249,7 @@ class ClipLink(
         job = scope.launch(Dispatchers.IO) { loop(s) }
     }
 
-    /** Teclado escondeu (ou a opção foi desligada): fecha a conexão. */
+    /** Interrompe a assinatura e libera o socket. */
     fun stop() {
         job?.cancel()
         job = null
@@ -317,13 +317,13 @@ class ClipLink(
         try {
             if (c.responseCode != 200) return
             val body = c.inputStream.bufferedReader().use { it.readText() }
-            deliver(s.relayUrl, ClipShare.parseList(body))
+            deliver(s.relayUrl, ClipShare.parseList(body), baseline = after == 0L)
         } finally {
             c.disconnect()
         }
     }
 
-    private suspend fun deliver(url: String, clips: List<SharedClip>) {
+    private suspend fun deliver(url: String, clips: List<SharedClip>, baseline: Boolean = false) {
         if (clips.isEmpty()) return
         withContext(Dispatchers.Main) {
             val (fresh, next) = ClipShare.accept(clips, since, ClipShare.origin(ctx))
@@ -331,7 +331,7 @@ class ClipLink(
                 since = next
                 ClipShare.saveSince(ctx, url, next)
             }
-            if (fresh.isNotEmpty()) onReceive(fresh)
+            if (fresh.isNotEmpty()) onReceive(fresh, baseline)
         }
     }
 }

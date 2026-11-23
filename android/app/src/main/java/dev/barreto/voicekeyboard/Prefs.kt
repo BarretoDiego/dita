@@ -66,6 +66,7 @@ data class AppSettings(
     val shortcuts: ShortcutPrefs = Shortcuts.DEFAULT,
     /** O que se copia no computador pareado aparece aqui (chip "Colar" e "Copiados"). Por aparelho, fora do perfil. */
     val clipReceive: Boolean = true,
+    val clipAutoSync: Boolean = BuildConfig.PERSONAL_CLIP_SYNC,
 ) {
     val allUrls: List<String> get() = (listOf(relayUrl) + relayFallbacks.lines()).map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
 
@@ -137,6 +138,12 @@ class Prefs(context: Context) {
         if (sp.getInt("schema", 1) < 2) sp.edit { remove("enabled"); putInt("schema", 2) }
     }
 
+    fun watchClipboard(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
+        sp.registerOnSharedPreferenceChangeListener(listener)
+
+    fun unwatchClipboard(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
+        sp.unregisterOnSharedPreferenceChangeListener(listener)
+
     fun load(): AppSettings {
         val d = AppSettings()
         val enabled = sp.getStringSet("enabled", null)?.mapNotNull { ProviderId.fromWire(it) }?.toSet()
@@ -187,6 +194,7 @@ class Prefs(context: Context) {
                 )
             } else d.shortcuts,
             clipReceive = sp.getBoolean("clipReceive", d.clipReceive),
+            clipAutoSync = sp.getBoolean("clipAutoSync", d.clipAutoSync),
         )
     }
 
@@ -263,6 +271,7 @@ class Prefs(context: Context) {
             putString("keyFont", s.keyFont.ifBlank { "system" })
             putShortcuts(s.shortcuts)
             putBoolean("clipReceive", s.clipReceive)
+            putBoolean("clipAutoSync", s.clipAutoSync)
         }
     }
 }

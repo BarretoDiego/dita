@@ -164,7 +164,19 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var chipUsedAt = -1L
     private var recentJob: Job? = null
     private var clipListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
-    /** Área de transferência compartilhada com o computador (SSE só com o teclado visível). */
+    /** Só a cópia mais recente precisa aguardar se o envio anterior ainda estiver em andamento. */
+    private val pendingClip = kotlinx.coroutines.channels.Channel<Pair<AppSettings, String>>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private var lastClipTimestamp: Long? = null
+    private val clipPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key in setOf("clipReceive", "clipAutoSync", "clipServer", "url", "urlFallbacks", "token", "computers", "pinFp")) {
+            settings = prefs.load()
+            updateClipConnection(isInputViewShown)
+        }
+    }
+    private val phoneName by lazy {
+        val name = runCatching { android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) }.getOrNull()
+        ClipShare.deviceName(name, android.os.Build.MODEL)
+    }
     private val clipLink by lazy { ClipLink(this, scope, ::onRemoteClips) }
     /** Há algo copiado (no sistema ou no histórico)? Sem isso, "Enviar ao computador" fica apagado. */
     var hasCopy by mutableStateOf(false)
@@ -257,6 +269,15 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         musicTarget = MusicTarget.fromWire(linkPrefs.getString("music_target", null))
         loadLexicon()
         startClipboard()
+        prefs.watchClipboard(clipPrefsListener)
+        updateClipConnection(false)
+        scope.launch {
+            for ((source, text) in pendingClip) {
+                if (!settings.autoClipboardEnabled || source.clipConnection()?.computer != settings.clipConnection()?.computer) continue
+                val error = clipLink.send(source, text, phoneName)
+                if (settings.autoClipboardEnabled) showClipNotice(error ?: "Enviado à área compartilhada")
+            }
+        }
         CaptureInbox.sweep(this)
         scope.launch {
             val paint = android.graphics.Paint()
@@ -700,16 +721,16 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Teclado na tela: liga o recebimento do computador (e pega o que perdeu). */
     override fun onWindowShown() {
         super.onWindowShown()
-        if (settings.clipReceive) clipLink.start(settings) else clipLink.stop()
+        updateClipConnection(true)
     }
 
-    /** Teclado escondido: nada fica conectado em segundo plano. */
+    /** Ao recolher o teclado, mantém a conexão apenas para a sincronização automática. */
     override fun onWindowHidden() {
         super.onWindowHidden()
         clipNoticeJob?.cancel()
         clipNotice = null
         if (panel == KbPanel.REWRITE) closePanel()
-        clipLink.stop()
+        updateClipConnection(false)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -725,6 +746,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     override fun onDestroy() {
         updateSensor(false)
+        prefs.unwatchClipboard(clipPrefsListener)
+        pendingClip.close()
         clipListener?.let { getSystemService(android.content.ClipboardManager::class.java)?.removePrimaryClipChangedListener(it) }
         clipLink.stop()
         recorder.cancel()
@@ -1622,10 +1645,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (sendingClip) return
         sendingClip = true
         haptic()
-        val device = ClipShare.deviceName(
-            runCatching { android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) }.getOrNull(),
-            android.os.Build.MODEL,
-        )
+        val device = phoneName
         val s = settings
         scope.launch {
             val err = try { clipLink.send(s, text, device) } finally { sendingClip = false }
@@ -1633,11 +1653,19 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         }
     }
 
-    /** Chegou do computador: entra nos copiados e vira o chip "Colar". Nunca vai para a área do sistema. */
-    private fun onRemoteClips(list: List<SharedClip>) {
+    private fun updateClipConnection(visible: Boolean) {
+        if (settings.clipReceive && (visible || settings.autoClipboardEnabled)) clipLink.start(settings) else clipLink.stop()
+    }
+
+    private fun onRemoteClips(list: List<SharedClip>, baseline: Boolean) {
         if (!settings.clipReceive) return
         val message = clipboard.receive(list) ?: return
-        showClipNotice(message)
+        if (settings.autoClipboardEnabled && !baseline) {
+            val remote = android.content.ClipData.newPlainText("Dita", list.last().text)
+            remote.description.extras = android.os.PersistableBundle().apply { putBoolean(EXTRA_DITA_REMOTE, true) }
+            val written = runCatching { getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(remote) }.isSuccess
+            showClipNotice(if (written) message else "Texto recebido em Copiados")
+        } else if (isInputViewShown) showClipNotice(message)
         refreshClips()
     }
 
@@ -1646,7 +1674,10 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var clipNoticeJob: Job? = null
 
     private fun showClipNotice(message: String) {
-        if (!isInputViewShown) return
+        if (!isInputViewShown) {
+            android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         clipNotice = message
         composeView?.announceForAccessibility(message)
         clipNoticeJob?.cancel()
@@ -1678,11 +1709,18 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private fun onClipChanged(cm: android.content.ClipboardManager) {
         val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
+        if (clip.description.extras?.getBoolean(EXTRA_DITA_REMOTE) == true) return
+        if (clip.description.timestamp == lastClipTimestamp) return
+        lastClipTimestamp = clip.description.timestamp
         // Gerenciadores de senha e o sistema marcam o que é sensível: isso nunca entra no histórico.
         val sensitive = clip.description?.extras?.getBoolean(EXTRA_IS_SENSITIVE) == true
         val text = if (clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
         val incognito = (currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
-        if (ClipboardHistory.shouldRecord(text, sensitive, field.isSecret, incognito)) clipboard.add(text!!)
+        val secretField = currentInputEditorInfo?.let { FieldSpec.from(it.inputType, it.imeOptions).isSecret } == true
+        if (ClipboardHistory.shouldRecord(text, sensitive, secretField, incognito)) {
+            clipboard.add(text!!)
+            if (settings.autoClipboardEnabled) pendingClip.trySend(settings to text)
+        }
         refreshClips()
     }
 
@@ -1796,6 +1834,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         const val MIN_AUDIO_MS = 300L
         const val MAX_INLINE = 6
         private const val PINNED_CLIPS = "clips_pinned.json"
+        private const val EXTRA_DITA_REMOTE = "dev.barreto.dita.RECEIVED"
         /** ClipDescription.EXTRA_IS_SENSITIVE (API 33); o mesmo nome vale para quem marca antes disso. */
         private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
         /** Tempo para o app de destino ler a foto antes de ela ser apagada. */

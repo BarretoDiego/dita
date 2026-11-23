@@ -48,7 +48,7 @@ class NetworkDeviceTest {
             val marker = "Dita QA Android " + UUID.randomUUID()
             val seen = CompletableDeferred<Unit>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-            val link = ClipLink(ctx, scope) { if (it.any { item -> item.text == marker }) seen.complete(Unit) }
+            val link = ClipLink(ctx, scope) { batch, _ -> if (batch.any { item -> item.text == marker }) seen.complete(Unit) }
             try {
                 withContext(Dispatchers.Main) { link.start(s) }
                 assertNull(link.send(s, "$marker envio", "S24+"))

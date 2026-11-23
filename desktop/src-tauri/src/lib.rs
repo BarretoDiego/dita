@@ -1552,6 +1552,11 @@ async fn clip_select_hub(handle: AppHandle, url: String, token: Option<String>) 
 }
 
 #[tauri::command]
+fn clip_test_notice(state: tauri::State<'_, App>) -> Res<()> {
+    state.clip_toast.send("Este é o aviso de transferência".into()).map_err(|_| "Aviso indisponível".into())
+}
+
+#[tauri::command]
 fn clip_status(state: tauri::State<'_, App>) -> clipsync::Status {
     state.clip.status()
 }
@@ -1781,6 +1786,7 @@ pub fn run() {
             key_font,
             clip_select_hub,
             clip_status,
+            clip_test_notice,
             clip_set,
         ])
         .build(tauri::generate_context!())

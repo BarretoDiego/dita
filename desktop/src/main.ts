@@ -2377,7 +2377,7 @@ const clipItem = (title: string, it?: ClipItem, from = '') =>
 screens.clip = () => {
   const c = state.clip;
   $('#main').innerHTML = `
-    <header class="page-head"><h1>Área de transferência</h1><p>Os aparelhos que usam o mesmo servidor compartilham texto. No celular, os itens aparecem em Copiados.</p></header>
+    <header class="page-head"><h1>Área de transferência</h1><p>Os aparelhos que usam o mesmo servidor compartilham texto. No celular, ative “Sincronizar ao copiar” para compartilhar também com a área de transferência do Android.</p></header>
     <section class="card"><label class="field"><span>Servidor da área de transferência</span><select id="c-hub">
       <option value="">Usar o servidor do ditado</option>
       ${(state.overview?.config.clipHubs ?? []).map(url => `<option value="${esc(url)}" ${url === state.overview?.config.clipHub ? 'selected' : ''}>${esc(url)}</option>`).join('')}
@@ -2389,6 +2389,7 @@ screens.clip = () => {
     <section class="card" data-no-keep>
       ${toggle('c-on', !!c?.enabled, 'Compartilhar a área de transferência', 'Só texto (links incluídos).')}
       ${c ? `<div class="clip-state" role="status">${clipPill(c)}${c.enabled && c.message ? `<span class="muted small">${esc(c.message)}</span>` : ''}</div>` : skel(1)}
+      ${state.overview?.os === 'macos' ? '<button class="btn ghost sm" id="clip-test">Testar aviso</button>' : ''}
       ${c?.enabled ? `<div class="clip-items">
         ${clipItem('Último texto enviado', c.lastSent)}
         ${clipItem('Último texto recebido', c.lastReceived, c.lastReceived?.device || 'Outro aparelho')}
@@ -2399,7 +2400,7 @@ screens.clip = () => {
       <h3>Como funciona</h3>
       <ul class="clip-how">
         <li>${ico('check')}<span><b>Entre computadores é automático:</b> o que você copia aqui vai sozinho.</span></li>
-        <li>${ico('phone')}<span><b>Do celular para cá, só quando você pede:</b> toque em <b>Enviar ao computador</b> (no atalho ou num item de Copiados). Chegou, já fica pronto para colar aqui.</span></li>
+        <li>${ico('phone')}<span><b>Do celular para cá:</b> com a sincronização automática ligada, basta copiar. Para enviar manualmente, toque em <b>Enviar ao computador</b>.</span></li>
         <li>${ico('key')}<span>${c && !c.hiddenDetection
           ? '<b>Neste sistema o Dita não reconhece senhas copiadas.</b> Se for copiar senhas, desligue antes.'
           : '<b>Senhas não vão:</b> o que gerenciadores de senha copiam marcado como oculto fica só aqui.'}</span></li>
@@ -2433,6 +2434,7 @@ screens.clip = () => {
       });
     };
   });
+  $('#clip-test')?.addEventListener('click', e => void run(e.currentTarget as HTMLButtonElement, () => call('clip_test_notice')));
   $('#c-on').addEventListener('change', (e) => {
     const input = e.target as HTMLInputElement;
     const v = input.checked;

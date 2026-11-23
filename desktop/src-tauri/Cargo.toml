@@ -1,6 +1,6 @@
 [package]
 name = "dita-desktop"
-version = "0.3.3"
+version = "0.3.4"
 description = "Dita Desktop: roda o relay de transcrição no seu computador e pareia o celular por QR code"
 authors = ["Dita"]
 license = "MIT"
@@ -38,7 +38,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSScreen", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray"] }
 
 [target."cfg(windows)".dependencies]

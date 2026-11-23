@@ -32,3 +32,6 @@ val AppSettings.availableComputers get() = (listOf(computer) + savedComputers + 
 fun AppSettings.useComputer(next: SavedComputer) = next.applyTo(this).copy(savedComputers = availableComputers)
 fun AppSettings.clipConnection(): AppSettings? = if (clipServer.isEmpty()) this
     else availableComputers.find { it.url == clipServer }?.applyTo(this)
+
+val AppSettings.autoClipboardEnabled: Boolean
+    get() = clipReceive && clipAutoSync && clipConnection()?.isConfigured == true

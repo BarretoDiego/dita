@@ -87,6 +87,18 @@ class ClipShareTest {
         assertEquals(7L, ClipShare.accept(emptyList(), 7).second)
     }
 
+    @Test fun acceptIdentifiesPeersAcrossLinkedRelaysAndDropsOwnEcho() {
+        val clips = listOf(
+            sc("eco", 4, from = "phone").copy(origin = "meu-celular"),
+            sc("outro celular", 3, from = "phone").copy(origin = "outro-celular"),
+            sc("homelab", 2).copy(origin = "linux"),
+            sc("mac", 1).copy(origin = "mac"),
+        )
+        val (fresh, next) = ClipShare.accept(clips, since = 0, own = "meu-celular")
+        assertEquals(listOf("mac", "homelab", "outro celular"), fresh.map { it.text })
+        assertEquals(4L, next)
+    }
+
     @Test fun acceptKeepsNewestCopyOfRepeatedText() {
         val (fresh, _) = ClipShare.accept(listOf(sc("x", 3), sc("y", 2), sc("x", 1)), 0)
         assertEquals(listOf("y", "x"), fresh.map { it.text })

@@ -35,6 +35,10 @@ As imagens do [manifesto](manifest.json) foram capturadas em 24 de novembro de 2
 - Em **Teclado**, selecione **Néon 86**. Em **Atalhos**, fixe **Reescrever**. A barra da prévia passa de três para quatro ícones fixados.
 - Em **Teclado**, selecione **Pulp**, mantenha **Português (Brasil)** e escolha **Local** em **Quem transcreve primeiro**. Reabra a aba para verificar o perfil salvo e capture a prévia. O perfil pertence ao relay isolado.
 
+![Tema Pulp selecionado, prévia do teclado e motor Local como primeira opção](desktop-tema-e-ditado.png)
+
+O Dita Desktop salva o tema e a ordem dos motores de ditado no perfil do relay.
+
 ### Cobertura pendente
 
 Faltam capturas atuais do ditado pelo microfone do Android até a inserção no editor, da reescrita gerada por um agente, do preenchimento pelo Bitwarden, de busca com resultados externos, do envio de figurinhas e de câmera/OCR. A sessão isolada também não demonstra pareamento entre aparelhos, federação entre relays, VPN nem autenticação de provedores de nuvem. O manifesto lista apenas os arquivos inspecionados desta execução.

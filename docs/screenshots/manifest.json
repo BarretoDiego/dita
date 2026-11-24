@@ -1,0 +1,30 @@
+[
+  {
+    "file": "teclado-android-em-uso.png",
+    "feature": "Digitação e sugestões",
+    "platform": "Android",
+    "alt": "Teclado Dita aberto sob o campo com a frase Dita em teste e sugestões para a última palavra.",
+    "caption": "As teclas do Dita inseriram “Dita em teste” no campo de teste do próprio app."
+  },
+  {
+    "file": "desktop-transcricao-e-copia.png",
+    "feature": "Transcrição local e área de transferência",
+    "platform": "Linux",
+    "alt": "Área de transferência com uma legenda enviada e a frase reconhecida pelo motor local no cartão de recebidos.",
+    "caption": "O relay transcreveu áudio sintético em português. Um cliente de teste enviou o resultado ao clipboard compartilhado. O Desktop também enviou uma segunda frase copiada na sessão gráfica."
+  },
+  {
+    "file": "desktop-tema-e-ditado.png",
+    "feature": "Tema e motor de ditado",
+    "platform": "Linux",
+    "alt": "Tela Teclado com o tema Pulp selecionado, prévia das teclas e motor Local como primeira opção.",
+    "caption": "O Desktop salvou o tema Pulp e a preferência pelo motor Local no perfil do relay de demonstração."
+  },
+  {
+    "file": "desktop-fixar-reescrever.png",
+    "feature": "Fixar um atalho",
+    "platform": "Linux",
+    "alt": "Tela Atalhos com Reescrever fixado e quatro posições ocupadas na prévia da barra.",
+    "caption": "Fixar Reescrever acrescentou o lápis à barra do teclado na prévia do tema Néon 86."
+  }
+]

@@ -2,6 +2,22 @@
 
 App de desktop (Tauri v2, Rust + TypeScript/Vite) que roda o relay de transcrição do Dita no seu Mac, Windows ou Linux, usando as contas de IA já logadas no computador, e pareia o celular por QR code.
 
+## O Desktop em uso
+
+![Área de transferência com uma legenda enviada e a frase reconhecida pelo motor local no cartão de recebidos.](../docs/screenshots/desktop-transcricao-e-copia.png)
+
+O relay transcreveu áudio sintético em português. Um cliente de teste enviou o resultado ao clipboard compartilhado. O Desktop também enviou uma segunda frase copiada na sessão gráfica.
+
+![Tela Teclado com o tema Pulp selecionado, prévia das teclas e motor Local como primeira opção.](../docs/screenshots/desktop-tema-e-ditado.png)
+
+O Desktop salvou o tema Pulp e a preferência pelo motor Local no perfil do relay de demonstração.
+
+![Tela Atalhos com Reescrever fixado e quatro posições ocupadas na prévia da barra.](../docs/screenshots/desktop-fixar-reescrever.png)
+
+Fixar Reescrever acrescentou o lápis à barra do teclado na prévia do tema Néon 86.
+
+[Ambiente, passos de reprodução e cobertura](../docs/screenshots/README.md).
+
 ## Telas
 
 Em **Rede → Reescrita de mensagens**, escolha o provedor e o modelo usados pelo teclado. Em **Arquivo de configuração**, use **Mostrar na pasta** para editar ou compartilhar `writing.json`. As chaves de API ficam em `config.json`, privado de cada instalação. [Configurar provedores e modelos](../docs/reescrita.md)

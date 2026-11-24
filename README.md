@@ -152,15 +152,17 @@ No homelab, o serviço `voice-relay.service` atende antes do login gráfico e co
 
 **Identidade.** Nome: **Dita** (de "ditado"; também é o imperativo "dita!"). O ícone é um cursor de texto âmbar de onde saem duas ondas de voz; juntos formam um D. Paleta "tinta e sinal": azul-marinho de tinta (`#14213D`) e o âmbar da luz de "no ar" (`#FFB224`), que acende quando você fala. Títulos em Bricolage Grotesque (OFL), o resto na fonte do sistema. Arquivos em `docs/brand/`.
 
-| Teclas | Ditado | Emojis | Figurinhas |
-|---|---|---|---|
-| ![](docs/screenshots/teclas.png) | ![](docs/screenshots/ditado.png) | ![](docs/screenshots/emojis.png) | ![](docs/screenshots/figurinhas.png) |
+### Dita em uso
 
-| Tema claro | | App | Figurinhas |
-|---|---|---|---|
-| ![](docs/screenshots/teclas-claro.png) | ![](docs/screenshots/ditado-claro.png) | ![](docs/screenshots/app.png) | ![](docs/screenshots/app-figurinhas.png) |
+![Teclado Dita aberto sob o campo com a frase Dita em teste e sugestões para a última palavra.](docs/screenshots/teclado-android-em-uso.png)
 
-Transição teclas ↔ ditado: `docs/screenshots/transicao.mp4` (ou `.gif`).
+As teclas do Dita inseriram “Dita em teste” no campo de teste do próprio app.
+
+![Área de transferência com uma legenda enviada e a frase reconhecida pelo motor local no cartão de recebidos.](docs/screenshots/desktop-transcricao-e-copia.png)
+
+O relay transcreveu áudio sintético em português. Um cliente de teste enviou o resultado ao clipboard compartilhado. O Desktop também enviou uma segunda frase copiada na sessão gráfica.
+
+Veja também [os temas e os atalhos no Desktop](desktop/README.md#o-desktop-em-uso) e [como reproduzir as capturas](docs/screenshots/README.md).
 
 ### Uso
 - **Teclas**: linha de números no topo; segure um número para o símbolo do canto (`2` → `@`, `3` → `#`…). Segure uma vogal para acentos (á ã à â), o `c` para ç, o `.` para `? ! , : ; …`, a `,` para `@ # ; :`. Dois espaços viram ". ". Maiúscula automática no início de frase; toque duplo no shift trava. Arraste na barra de espaço para mover o cursor; segure o espaço para trocar de teclado.

@@ -7,6 +7,20 @@
     "caption": "As teclas do Dita inseriram “Dita em teste” no campo de teste do próprio app."
   },
   {
+    "file": "android-inserir-emoji.png",
+    "feature": "Inserir um emoji",
+    "platform": "Android",
+    "alt": "O emoji sorridente aparece após Dita em teste no campo e na seção Recentes do teclado.",
+    "caption": "Um toque na primeira carinha inseriu o emoji no campo em foco e o acrescentou aos recentes."
+  },
+  {
+    "file": "android-organizar-atalhos.png",
+    "feature": "Reordenar atalhos",
+    "platform": "Android",
+    "alt": "Grade de atalhos em modo de organização, com Buscar na primeira posição, seguido de Colar e Copiados.",
+    "caption": "Na grade do teclado, Buscar foi movido da segunda linha para a primeira posição usando Organizar."
+  },
+  {
     "file": "desktop-transcricao-e-copia.png",
     "feature": "Transcrição local e área de transferência",
     "platform": "Linux",

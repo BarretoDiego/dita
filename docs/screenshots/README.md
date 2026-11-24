@@ -8,6 +8,8 @@ As imagens do [manifesto](manifest.json) foram capturadas em 24 de novembro de 2
 2. Abra o Dita, desbloqueie os ajustes do aplicativo e toque em **Escolher** para selecionar o teclado Dita.
 3. Em **Teclado**, toque em **Teste o teclado aqui** e digite **Dita em teste** usando as teclas virtuais. Com o cursor no fim da frase, aparecem as sugestões de palavras.
 4. Capture a tela pelo painel Device. A captura usa o tema Tinta claro.
+5. Abra a carinha ao lado do espaço e toque no primeiro emoji de **Carinhas**. Capture a frase e a lista **Recentes** na mesma tela.
+6. Abra a grade de atalhos e toque em **Organizar**, depois em **Buscar** e na primeira posição da grade. Capture a nova ordem e toque em **Pronto**.
 
 ### Transcrição e cópia no Desktop
 

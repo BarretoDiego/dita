@@ -164,6 +164,16 @@ O relay transcreveu áudio sintético em português. Um cliente de teste enviou 
 
 Veja também [os temas e os atalhos no Desktop](desktop/README.md#o-desktop-em-uso) e [como reproduzir as capturas](docs/screenshots/README.md).
 
+### Emojis e atalhos no campo de texto
+
+![O emoji sorridente aparece após Dita em teste no campo e na seção Recentes do teclado.](docs/screenshots/android-inserir-emoji.png)
+
+Um toque na primeira carinha inseriu o emoji no campo em foco e o acrescentou aos recentes.
+
+![Grade de atalhos em modo de organização, com Buscar na primeira posição, seguido de Colar e Copiados.](docs/screenshots/android-organizar-atalhos.png)
+
+Na grade do teclado, Buscar foi movido da segunda linha para a primeira posição usando Organizar.
+
 ### Uso
 - **Teclas**: linha de números no topo; segure um número para o símbolo do canto (`2` → `@`, `3` → `#`…). Segure uma vogal para acentos (á ã à â), o `c` para ç, o `.` para `? ! , : ; …`, a `,` para `@ # ; :`. Dois espaços viram ". ". Maiúscula automática no início de frase; toque duplo no shift trava. Arraste na barra de espaço para mover o cursor; segure o espaço para trocar de teclado.
 - **Deslizar para digitar**: passe o dedo pelas letras sem soltar. O espaço entra sozinho; as outras opções aparecem na barra e trocam a palavra com um toque. Funciona com palavras em português, inglês do dia a dia e os termos do dicionário.

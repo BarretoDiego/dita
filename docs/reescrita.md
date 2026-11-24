@@ -4,6 +4,12 @@ No Dita Desktop, abra **Rede → Reescrita de mensagens**, ative a função e se
 
 No celular, em **Configurações → Computador**, escolha o servidor de ditado e reescrita. Em **Configurações → Teclado → Reescrita**, ative o atalho e escolha **Padrão do servidor** para seguir as escolhas desse computador. No teclado, abra **Reescrever**, escolha o tom e toque em **Gerar**. Você também pode trocar o provedor e o modelo para esse rascunho. Use **Filtrar** no seletor de modelos para procurar pelo nome ou ID. Confira a prévia e toque em **Aplicar** para substituir o texto selecionado ou o rascunho inteiro.
 
+### Acesso pelo teclado
+
+![Reescrever fixado na barra de atalhos do teclado na prévia do Desktop](screenshots/desktop-fixar-reescrever.png)
+
+Em **Atalhos** no Dita Desktop, fixe **Reescrever** para abrir a escolha de tom pela barra do teclado. A imagem registra a configuração do atalho no perfil de teste.
+
 ## Arquivo para edição e compartilhamento
 
 Em **Rede → Reescrita de mensagens → Arquivo de configuração**, clique em **Mostrar na pasta** ou **Copiar caminho**. O arquivo `writing.json` guarda ativação, provedor padrão, endereços e modelos. O relay consulta o arquivo a cada operação. Copie-o para outro computador e ajuste os endereços vistos por aquele servidor. As chaves ficam na configuração privada de cada instalação. [Exemplo de writing.json](writing.example.json)

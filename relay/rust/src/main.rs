@@ -14,7 +14,8 @@ use axum::{
     },
     routing::any,
 };
-use clips::{ClipBox, MAX_BYTES};
+use clips::{Clip, ClipBox, MAX_BYTES};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -128,6 +129,11 @@ fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
+#[derive(Serialize)]
+struct ClipList {
+    clips: Vec<Arc<Clip>>,
+}
+
 async fn clips(
     State(app): State<Arc<App>>,
     RawQuery(query): RawQuery,
@@ -146,7 +152,10 @@ async fn clips(
             .and_then(|(_, raw)| raw.trim().parse::<f64>().ok())
             .filter(|since| since.is_finite())
             .unwrap_or_default();
-            Json(json!({"clips": app.clips.list(since).await})).into_response()
+            Json(ClipList {
+                clips: app.clips.list(since).await,
+            })
+            .into_response()
         }
         Method::POST => match put_clip(&app, request).await {
             Ok(value) => Json(value).into_response(),

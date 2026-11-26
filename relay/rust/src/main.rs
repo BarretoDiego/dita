@@ -94,6 +94,13 @@ async fn shutdown_signal(exit_with_parent: bool) -> &'static str {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("dita-relay {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
     let token = var("VOICE_RELAY_TOKEN").unwrap_or_default();
     if js::utf16_len(&token) < 24 {

@@ -30,6 +30,7 @@ jobs:
       - run: cargo test --manifest-path rust/Cargo.toml --locked
       - run: cargo build --manifest-path rust/Cargo.toml --locked
       - run: DITA_RUST_RELAY_BIN="$PWD/rust/target/debug/dita-relay" npm test
+      - run: bash deploy/test-native-runtime.sh
 
   build:
     needs: relay-tests

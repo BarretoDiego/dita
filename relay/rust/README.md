@@ -44,3 +44,36 @@ A troca dos lançadores do Dita Desktop e dos instaladores remotos depende de
 builds e testes do pacote por sistema operacional. Também estão pendentes a
 validação no Homelab, nos aparelhos pareados e o uso de credenciais reais dos
 provedores externos.
+
+## Relay existente em Linux com systemd do usuário
+
+Faça um backup do arquivo de ambiente e dos arquivos configurados por
+`VOICE_RELAY_PROFILE_FILE` e `VOICE_RELAY_DEVICES_FILE` antes da troca. O
+instalador usa a unidade `voice-relay.service` já existente, com o layout
+criado por `relay/deploy/install.sh`.
+
+```sh
+npm run build:rust
+bash deploy/install.sh --rust ./rust/target/release/dita-relay
+```
+
+Pode também indicar um artefato Linux glibc da arquitetura do host. A
+transcrição local carrega a biblioteca nativa transcribe.cpp em runtime e exige
+um build que suporte carregamento dinâmico.
+
+O instalador guarda cada binário pelo SHA-256 e substitui o `ExecStart` com
+um drop-in. Ele mantém a configuração do serviço, o diretório de trabalho, os
+arquivos dos clientes, a porta HTTP e a publicação na Tailnet. Se o serviço
+não subir com saúde e manifesto da Dita, o instalador restaura o override
+anterior e reinicia o processo. O relay Node continua disponível para retorno
+operacional, preservando os dados escritos desde a troca.
+
+```sh
+bash deploy/install.sh --rollback-rust
+```
+
+Depois da troca, confira saúde e manifesto pela Tailnet e os fluxos de
+ditado, perfil e clipboard com aparelhos pareados. O teste local
+`bash deploy/test-native-runtime.sh` cobre ativação e retorno com um
+`systemctl` simulado. Os testes HTTP/TLS iniciam os processos reais e validam
+a saída após SIGTERM.

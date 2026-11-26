@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash, X509Certificate } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request } from 'node:https';
@@ -117,7 +118,13 @@ for (const runtime of runtimes) {
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    t.after(() => { child.kill('SIGTERM'); });
+    t.after(async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      const timer = setTimeout(() => child.kill('SIGKILL'), 6000);
+      try { await exited; } finally { clearTimeout(timer); }
+    });
     const ports = await new Promise<{ http: number; https: number }>((resolve, reject) => {
       const found: { http?: number; https?: number } = {};
       let buf = '';
@@ -148,6 +155,8 @@ for (const runtime of runtimes) {
     assert.deepEqual(body.providers.map((p) => p.id), ['chatgpt', 'claude', 'gemini']);
     assert.ok(body.providers.every((p) => !p.ok), 'sem credenciais no HOME temporário');
     assert.equal((await fetch(`http://127.0.0.1:${ports.http}/healthz`)).status, 200);
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(7000) });
     child.kill('SIGTERM');
+    assert.deepEqual(await exited, [0, null]);
   });
 }

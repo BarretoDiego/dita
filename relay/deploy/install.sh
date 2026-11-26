@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Instala/atualiza o voice-relay no homelab (rodar no homelab, dentro da pasta relay/ sincronizada).
 # Uso: bash deploy/install.sh [porta-https-tailscale=8460]
+# Relay existente: bash deploy/install.sh --rust CAMINHO_DO_BINÁRIO | --rollback-rust
 set -euo pipefail
+case "${1:-}" in
+  --rust) shift; exec bash "$(dirname "$0")/native-runtime.sh" activate "$@" ;;
+  --rollback-rust) shift; exec bash "$(dirname "$0")/native-runtime.sh" rollback "$@" ;;
+esac
 HTTPS_PORT="${1:-8460}"
 APP="$HOME/.local/share/voice-relay/app"
 CONF="$HOME/.config/voice-relay"
@@ -10,7 +15,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$APP" "$CONF" "$HOME/.config/systemd/user"
 chmod 700 "$HOME/.local/share/voice-relay" "$CONF"
 if [ "$SRC" != "$APP" ]; then
-  rsync -a --delete --exclude node_modules --exclude test "$SRC/" "$APP/"
+  rsync -a --delete --exclude node_modules --exclude /rust/target --exclude test "$SRC/" "$APP/"
 fi
 cd "$APP"
 npm ci --omit=dev --no-audit --no-fund

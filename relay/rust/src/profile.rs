@@ -4,14 +4,17 @@ use std::{
     sync::Arc,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::{
     fs,
     sync::{Mutex, broadcast},
 };
 
-use crate::{ApiError, clips::now_ms};
+use crate::{
+    error::{RelayError as ApiError, Result},
+    js,
+};
 
 pub const MAX_PROFILE_BYTES: usize = 256 * 1024;
 const PROVIDERS: &[&str] = &["chatgpt", "claude", "gemini", "local"];
@@ -29,12 +32,23 @@ const REWRITE_AGENTS: &[&str] = &[
     "api",
 ];
 
-#[derive(Default, Deserialize, Serialize)]
+/// `{version, updatedAt, profile}` in this key order; `updatedAt` keeps the client's number.
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileState {
-    version: i64,
-    updated_at: f64,
+    pub version: i64,
+    updated_at: Value,
     profile: Map<String, Value>,
+}
+
+impl Default for ProfileState {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            updated_at: Value::from(0),
+            profile: Map::new(),
+        }
+    }
 }
 
 pub struct ProfileStore {
@@ -76,37 +90,42 @@ impl ProfileStore {
         (Arc::clone(&state), self.updates.subscribe())
     }
 
-    pub async fn put(&self, payload: Value) -> Result<WriteOutcome, ApiError> {
+    pub async fn put(&self, payload: Value) -> Result<WriteOutcome> {
         let base = payload
             .get("baseVersion")
-            .and_then(safe_integer)
+            .filter(|v| js::is_integer(v))
+            .and_then(Value::as_f64)
             .ok_or_else(|| {
-                ApiError::bad_request("invalid_profile", "baseVersion (inteiro) é obrigatório")
+                ApiError::new(
+                    "invalid_profile",
+                    "baseVersion (inteiro) é obrigatório",
+                    400,
+                )
             })?;
         let mut errors = Vec::new();
         let profile = payload
             .get("profile")
             .and_then(Value::as_object)
-            .ok_or_else(|| ApiError::bad_request("invalid_profile", "profile deve ser objeto"))?;
+            .ok_or_else(|| ApiError::new("invalid_profile", "profile deve ser objeto", 400))?;
         validate_profile(profile, &mut errors);
         if !errors.is_empty() {
             errors.truncate(5);
-            return Err(ApiError::bad_request("invalid_profile", errors.join("; ")));
+            return Err(ApiError::new("invalid_profile", errors.join("; "), 400));
         }
         let mut state = self.state.lock().await;
-        if state.version != base {
+        if state.version as f64 != base {
             return Ok(WriteOutcome::Conflict(Arc::clone(&state)));
         }
         let next = Arc::new(ProfileState {
             version: state
                 .version
                 .checked_add(1)
-                .ok_or_else(ApiError::internal)?,
+                .ok_or_else(|| ApiError::internal("version overflow"))?,
             updated_at: payload
                 .get("updatedAt")
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite())
-                .unwrap_or_else(|| now_ms() as f64),
+                .filter(|v| v.as_f64().is_some_and(f64::is_finite))
+                .cloned()
+                .unwrap_or_else(|| Value::from(js::now_ms())),
             profile: profile.clone(),
         });
         if let Some(path) = &self.path {
@@ -120,16 +139,17 @@ impl ProfileStore {
 
 fn parse_state(bytes: &[u8]) -> Option<ProfileState> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
-    let version = safe_integer(value.get("version")?)?;
-    let updated_at = value
-        .get("updatedAt")
-        .and_then(|raw| match raw {
-            Value::String(value) => value.trim().parse::<f64>().ok(),
-            Value::Bool(value) => Some(f64::from(u8::from(*value))),
-            _ => raw.as_f64(),
-        })
-        .filter(|value| value.is_finite())
-        .unwrap_or_default();
+    let version = value
+        .get("version")
+        .filter(|v| js::is_integer(v))
+        .and_then(js::safe_integer)?;
+    // `Number(s.updatedAt) || 0`
+    let updated = value.get("updatedAt").map_or(0.0, js::number_of);
+    let updated_at = if updated.is_nan() || updated == 0.0 {
+        Value::from(0)
+    } else {
+        serde_json::Number::from_f64(updated).map_or(Value::from(0), Value::Number)
+    };
     Some(ProfileState {
         version,
         updated_at,

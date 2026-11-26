@@ -1,5 +1,6 @@
 import { RelayError } from '../types.ts';
 import type { NormalizedAudio, Provider, ProviderCall, ProviderStatus } from '../types.ts';
+import { upstream } from '../upstream.ts';
 
 export interface GeminiOptions {
   /** Chave gratuita do Google AI Studio (https://aistudio.google.com/apikey). */
@@ -35,7 +36,7 @@ export class GeminiProvider implements Provider {
 
   async transcribe(audio: NormalizedAudio, call: ProviderCall): Promise<string> {
     if (!this.#apiKey) throw new RelayError('gemini_not_configured', 'Gemini sem GEMINI_API_KEY no relay', 503);
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.#model)}:generateContent`;
+    const url = upstream(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.#model)}:generateContent`);
     const res = await fetch(url, {
       method: 'POST',
       signal: call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),

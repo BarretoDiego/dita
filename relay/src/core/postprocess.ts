@@ -1,6 +1,7 @@
 import { silentLogger } from './types.ts';
 import type { Logger } from './types.ts';
 import type { CodexAuth } from './credentials/codex.ts';
+import { upstream } from './upstream.ts';
 
 export const CODEX_RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
 
@@ -41,7 +42,7 @@ export class CodexPostProcessor implements PostProcessor {
   async generate(text: string, instructions: string, signal?: AbortSignal, timeoutMs = this.#timeoutMs, model = this.#model): Promise<string> {
     const creds = await this.#auth.get();
     const timeout = AbortSignal.timeout(timeoutMs);
-    const res = await fetch(CODEX_RESPONSES_URL, {
+    const res = await fetch(upstream(CODEX_RESPONSES_URL), {
       method: 'POST',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {

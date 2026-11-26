@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { RelayError } from './types.ts';
 import type { Logger } from './types.ts';
+import { upstream } from './upstream.ts';
 
 /**
  * Busca para o atalho "Buscar" do teclado: o celular digita, o relay pergunta ao YouTube (yt-dlp) ou ao
@@ -245,7 +246,7 @@ export class Search {
   async #spotifyAccess(): Promise<string> {
     if (this.#spotifyToken && this.#now() < this.#spotifyToken.until) return this.#spotifyToken.value;
     const basic = Buffer.from(`${this.#env.VOICE_SPOTIFY_CLIENT_ID}:${this.#env.VOICE_SPOTIFY_CLIENT_SECRET}`).toString('base64');
-    const res = await this.#fetch('https://accounts.spotify.com/api/token', {
+    const res = await this.#fetch(upstream('https://accounts.spotify.com/api/token'), {
       method: 'POST',
       headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
@@ -264,7 +265,7 @@ export class Search {
   async #spotify(q: string, limit: number): Promise<SearchResult[]> {
     const token = await this.#spotifyAccess();
     const qs = new URLSearchParams({ type: 'track', market: 'BR', limit: String(limit), q });
-    const res = await this.#fetch(`https://api.spotify.com/v1/search?${qs}`, {
+    const res = await this.#fetch(upstream(`https://api.spotify.com/v1/search?${qs}`), {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(SPOTIFY_TIMEOUT_MS),
     });

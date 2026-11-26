@@ -20,8 +20,16 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: rustfmt,clippy }
+      - name: FFmpeg com WebP para os testes de figurinhas
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm run typecheck
-      - run: npm test
+      - run: cargo fmt --manifest-path rust/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path rust/Cargo.toml --locked
+      - run: cargo build --manifest-path rust/Cargo.toml --locked
+      - run: DITA_RUST_RELAY_BIN="$PWD/rust/target/debug/dita-relay" npm test
 
   build:
     needs: relay-tests

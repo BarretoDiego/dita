@@ -51,7 +51,7 @@ test('makeSticker rejeita entradas inválidas sem chamar o ffmpeg', async () => 
 test('PNG vira WebP estático 512x512 < 100 KB, sem sobrar temporário', { skip }, async () => {
   const png = make('a.png', ['-f', 'lavfi', '-i', 'testsrc2=size=300x180:rate=1', '-frames:v', '1']);
   const tmpRoot = mkdtempSync(join(fixtures, 'tmp-'));
-  const r = await makeSticker(png, { mimeType: 'image/png', tmpRoot });
+  const r = await makeSticker(png, { mimeType: 'image/png', tmpRoot, ffmpegBin: FFMPEG });
   assert.equal(r.animated, false);
   assert.ok(r.bytes < STATIC_MAX_BYTES, `${r.bytes} bytes`);
   const info = parseWebpInfo(r.webp)!;
@@ -61,7 +61,7 @@ test('PNG vira WebP estático 512x512 < 100 KB, sem sobrar temporário', { skip 
 
 test('JPEG grande e ruidoso cabe em 100 KB baixando a qualidade', { skip }, async () => {
   const jpg = make('noise.jpg', ['-f', 'lavfi', '-i', 'nullsrc=size=1600x1600,geq=random(1)*255:128:128', '-frames:v', '1', '-q:v', '2']);
-  const r = await makeSticker(jpg);
+  const r = await makeSticker(jpg, { ffmpegBin: FFMPEG });
   assert.equal(r.animated, false);
   assert.ok(r.bytes < STATIC_MAX_BYTES, `${r.bytes} bytes`);
   assert.equal(parseWebpInfo(r.webp)!.width, 512);
@@ -70,7 +70,7 @@ test('JPEG grande e ruidoso cabe em 100 KB baixando a qualidade', { skip }, asyn
 test('GIF animado vira WebP animado 512x512 < 500 KB; GIF de 1 quadro fica estático', { skip }, async () => {
   const gif = make('a.gif', ['-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=1']);
   assert.ok(gifFrameCount(gif) > 1);
-  const r = await makeSticker(gif, { mimeType: 'image/gif' });
+  const r = await makeSticker(gif, { mimeType: 'image/gif', ffmpegBin: FFMPEG });
   assert.equal(r.animated, true);
   assert.ok(r.bytes < ANIMATED_MAX_BYTES, `${r.bytes} bytes`);
   const info = parseWebpInfo(r.webp)!;
@@ -79,28 +79,28 @@ test('GIF animado vira WebP animado 512x512 < 500 KB; GIF de 1 quadro fica está
 
   const still = make('still.gif', ['-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=1', '-frames:v', '1']);
   assert.equal(gifFrameCount(still), 1);
-  const s = await makeSticker(still);
+  const s = await makeSticker(still, { ffmpegBin: FFMPEG });
   assert.equal(s.animated, false);
   assert.equal(parseWebpInfo(s.webp)!.animated, false);
 });
 
 test('vídeo: corta em start/duration, fps ≤ 15 e cabe em 500 KB', { skip }, async () => {
   const mp4 = make('a.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=14', '-c:v', 'mpeg4', '-q:v', '4']);
-  const r = await makeSticker(mp4, { mimeType: 'video/mp4', start: 1.5, duration: 2 });
+  const r = await makeSticker(mp4, { mimeType: 'video/mp4', start: 1.5, duration: 2, ffmpegBin: FFMPEG });
   assert.equal(r.animated, true);
   assert.ok(r.bytes < ANIMATED_MAX_BYTES, `${r.bytes} bytes`);
   const info = parseWebpInfo(r.webp)!;
   assert.deepEqual([info.width, info.height], [512, 512]);
   assert.ok(info.frames <= 2 * 15 + 1, `${info.frames} quadros`);
   // Sem duration: limita a 10 s mesmo com vídeo de 14 s.
-  const full = await makeSticker(mp4);
+  const full = await makeSticker(mp4, { ffmpegBin: FFMPEG });
   assert.ok(full.bytes < ANIMATED_MAX_BYTES);
   assert.ok(parseWebpInfo(full.webp)!.frames <= 10 * 15 + 1);
 });
 
 test('POST /v1/sticker: auth, headers, 413 e mídia inválida', async (t) => {
   const TOKEN = 'y'.repeat(32);
-  const h = createHttpHandler({} as VoiceCore, { token: TOKEN, maxStickerBytes: 200_000 });
+  const h = createHttpHandler({} as VoiceCore, { token: TOKEN, maxStickerBytes: 200_000, ffmpegBin: FFMPEG });
   const server = createServer(async (req, res) => { if (!(await h(req, res))) { res.writeHead(404); res.end(); } });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => new Promise<void>((r) => server.close(() => r())));

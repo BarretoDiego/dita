@@ -1,41 +1,68 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+//! Shared clipboard (relay/src/core/clip.ts): memory only, 10 min per item, 20 items.
+
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, broadcast};
 
-use crate::ApiError;
+use crate::{
+    error::{RelayError, Result},
+    js,
+};
 
+pub const MAX_CHARS: usize = 64 * 1024;
 pub const MAX_BYTES: usize = 4 * MAX_CHARS + 1024;
-const MAX_CHARS: usize = 64 * 1024;
-const MAX_ITEMS: usize = 20;
-const TTL_MS: i64 = 600_000;
+pub const MAX_ITEMS: usize = 20;
+pub const TTL_MS: i64 = 10 * 60_000;
 
-#[derive(Serialize)]
+/// Field order matches the Node object literal `{ ...origin, id, createdAt, text, from, device, at }`.
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub id: String,
+    pub created_at: i64,
     pub text: String,
     pub from: &'static str,
     pub device: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
-    pub created_at: i64,
     pub at: i64,
 }
 
 #[derive(Default)]
 struct Items {
     clips: Vec<Arc<Clip>>,
-    last_received_at: i64,
+    last: i64,
+}
+
+impl Items {
+    fn sweep(&mut self, now: i64) {
+        self.clips.retain(|c| c.created_at > now - TTL_MS);
+    }
 }
 
 pub struct ClipBox {
     items: Mutex<Items>,
     events: broadcast::Sender<Arc<Clip>>,
+}
+
+impl Default for ClipBox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn lower_hex(raw: &str, len: usize) -> bool {
+    raw.len() == len
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Total order (createdAt, then id) used to settle copies made in the same millisecond.
+pub fn compare(a: (i64, &str), b: (i64, &str)) -> std::cmp::Ordering {
+    a.cmp(&b)
 }
 
 impl ClipBox {
@@ -53,45 +80,43 @@ impl ClipBox {
 
     pub async fn list(&self, since: f64) -> Vec<Arc<Clip>> {
         let mut items = self.items.lock().await;
-        items.sweep(now_ms());
+        items.sweep(js::now_ms());
         items
             .clips
             .iter()
-            .filter(|clip| (clip.at as f64) > since)
+            .filter(|c| (c.at as f64) > since)
             .cloned()
             .collect()
     }
 
-    pub async fn put(&self, body: &Value) -> Result<Arc<Clip>, ApiError> {
-        let now = now_ms();
-        let mut bytes = [0_u8; 8];
-        getrandom::fill(&mut bytes).map_err(|_| ApiError::internal())?;
+    pub async fn put(&self, body: &Value) -> Result<Arc<Clip>> {
+        let id = js::random_hex(8).ok_or_else(|| RelayError::internal("random"))?;
+        let now = js::now_ms();
         let mut items = self.items.lock().await;
         items.sweep(now);
-        let created_at = items
-            .clips
-            .first()
-            .map_or(now, |head| now.max(head.created_at + 1));
-        self.insert(&mut items, body, hex::encode(bytes), created_at, now)
+        let created = now.max(items.clips.first().map_or(0, |h| h.created_at) + 1);
+        self.insert(&mut items, body, id, created, now)
     }
 
-    pub async fn import_peer(&self, body: &Value) -> Result<(), ApiError> {
-        let now = now_ms();
+    /// A replicated item keeps its identity and lifetime on both relays.
+    pub async fn import_peer(&self, body: &Value) -> Result<()> {
+        let now = js::now_ms();
         let id = body
             .get("id")
             .and_then(Value::as_str)
             .filter(|id| lower_hex(id, 16));
-        let created_at = body
+        let created = body
             .get("createdAt")
-            .and_then(Value::as_i64)
-            .filter(|at| *at >= -9_007_199_254_740_991 && *at <= now + 60_000);
-        let (Some(id), Some(created_at)) = (id, created_at) else {
-            return Err(ApiError::bad_request(
+            .and_then(js::safe_integer)
+            .filter(|at| *at <= now + 60_000);
+        let (Some(id), Some(created)) = (id, created) else {
+            return Err(RelayError::new(
                 "invalid_clip",
                 "Evento de rede inválido",
+                400,
             ));
         };
-        if created_at <= now - TTL_MS {
+        if created <= now - TTL_MS {
             return Ok(());
         }
         let mut items = self.items.lock().await;
@@ -99,12 +124,12 @@ impl ClipBox {
         if items
             .clips
             .first()
-            .is_some_and(|head| (created_at, id) <= (head.created_at, head.id.as_str()))
+            .is_some_and(|h| compare((created, id), (h.created_at, &h.id)).is_le())
         {
             return Ok(());
         }
-        self.insert(&mut items, body, id.to_owned(), created_at, now)?;
-        Ok(())
+        self.insert(&mut items, body, id.to_owned(), created, now)
+            .map(|_| ())
     }
 
     fn insert(
@@ -114,15 +139,16 @@ impl ClipBox {
         id: String,
         created_at: i64,
         now: i64,
-    ) -> Result<Arc<Clip>, ApiError> {
+    ) -> Result<Arc<Clip>> {
         let text = body.get("text").and_then(Value::as_str).unwrap_or_default();
-        if text.trim().is_empty() {
-            return Err(ApiError::bad_request("invalid_clip", "Texto vazio"));
+        if js::trim(text).is_empty() {
+            return Err(RelayError::new("invalid_clip", "Texto vazio", 400));
         }
-        if text.encode_utf16().count() > MAX_CHARS {
-            return Err(ApiError::too_large(
+        if js::utf16_len(text) > MAX_CHARS {
+            return Err(RelayError::new(
                 "clip_too_large",
                 "Texto maior que 64 mil caracteres",
+                413,
             ));
         }
         let from = if body.get("from").and_then(Value::as_str) == Some("phone") {
@@ -130,28 +156,27 @@ impl ClipBox {
         } else {
             "computer"
         };
-        let device = short_device(
-            body.get("device")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim(),
-        );
+        let device = body
+            .get("device")
+            .and_then(Value::as_str)
+            .map(|d| js::utf16_prefix(js::trim(d), 40).to_owned())
+            .unwrap_or_default();
         let origin = body
             .get("origin")
             .and_then(Value::as_str)
-            .filter(|origin| lower_hex(origin, 32))
+            .filter(|o| lower_hex(o, 32))
             .map(str::to_owned);
-
-        items.clips.retain(|clip| clip.text != text);
-        let at = now.max(items.last_received_at + 1);
-        items.last_received_at = at;
+        items.sweep(now);
+        items.clips.retain(|c| c.text != text);
+        let at = now.max(items.last + 1);
+        items.last = at;
         let clip = Arc::new(Clip {
+            origin,
             id,
+            created_at,
             text: text.to_owned(),
             from,
             device,
-            origin,
-            created_at,
             at,
         });
         items.clips.insert(0, Arc::clone(&clip));
@@ -161,37 +186,6 @@ impl ClipBox {
     }
 }
 
-impl Items {
-    fn sweep(&mut self, now: i64) {
-        self.clips.retain(|clip| clip.created_at > now - TTL_MS);
-    }
-}
-
-fn lower_hex(raw: &str, len: usize) -> bool {
-    raw.len() == len
-        && raw
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn short_device(raw: &str) -> String {
-    let mut units = 0;
-    raw.chars()
-        .take_while(|ch| {
-            units += ch.len_utf16();
-            units <= 40
-        })
-        .collect()
-}
-
-pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -199,14 +193,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn reordering_duplicate_text_keeps_a_monotonic_cursor() {
+    async fn duplicate_text_moves_up_with_a_monotonic_cursor() {
         let clips = ClipBox::new();
         let first = clips
-            .put(&json!({"text":"fixture", "from":"phone"}))
+            .put(&json!({"text": "fixture", "from": "phone"}))
             .await
-            .expect("first clip");
+            .expect("first");
         let next = clips
-            .put(&json!({"text":"fixture"}))
+            .put(&json!({"text": "fixture"}))
             .await
             .expect("duplicate");
         assert!(next.at > first.at);
@@ -217,19 +211,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn imported_clips_preserve_identity_without_replaying_stale_events() {
+    async fn imported_clips_keep_identity_without_replaying() {
         let clips = ClipBox::new();
         let mut events = clips.subscribe();
-        let now = now_ms();
-        let id = "000000000000002a";
-        let payload = json!({"id":id,"createdAt":now,"text":"fixture"});
+        let now = js::now_ms();
+        let payload = json!({"id": "000000000000002a", "createdAt": now, "text": "fixture"});
         clips.import_peer(&payload).await.expect("import");
-        assert_eq!(events.recv().await.expect("event").id, id);
+        assert_eq!(events.recv().await.expect("event").id, "000000000000002a");
         clips.import_peer(&payload).await.expect("duplicate");
         clips
-            .import_peer(&json!({
-                "id":"000000000000003b", "createdAt":now - TTL_MS, "text":"expired"
-            }))
+            .import_peer(
+                &json!({"id": "000000000000003b", "createdAt": now - TTL_MS, "text": "old"}),
+            )
             .await
             .expect("expired");
         assert!(matches!(
@@ -237,23 +230,48 @@ mod tests {
             Err(broadcast::error::TryRecvError::Empty)
         ));
         assert_eq!(clips.list(0.0).await.len(), 1);
+        let float =
+            json!({"id": "000000000000004c", "createdAt": (now + 1) as f64, "text": "float"});
+        clips
+            .import_peer(&float)
+            .await
+            .expect("integral float is a safe integer");
     }
 
     #[tokio::test]
-    async fn text_limit_uses_the_legacy_utf16_code_units() {
+    async fn text_limit_counts_utf16_units() {
         let clips = ClipBox::new();
-        let emoji = "😀";
-        let accepted = emoji.repeat(MAX_CHARS / 2);
         clips
-            .put(&json!({"text":accepted}))
+            .put(&json!({"text": "😀".repeat(MAX_CHARS / 2)}))
             .await
-            .expect("on boundary");
-        let rejected = emoji.repeat(MAX_CHARS / 2 + 1);
-        let error = clips
-            .put(&json!({"text":rejected}))
+            .expect("boundary");
+        let err = clips
+            .put(&json!({"text": "😀".repeat(MAX_CHARS / 2 + 1)}))
             .await
-            .err()
-            .expect("over limit");
-        assert_eq!(error.code, "clip_too_large");
+            .expect_err("over");
+        assert_eq!(err.code, "clip_too_large");
+    }
+
+    #[tokio::test]
+    async fn serializes_in_node_key_order() {
+        let clips = ClipBox::new();
+        let c = clips
+            .put(&json!({"text": "x", "origin": "a".repeat(32), "device": "  Mac  "}))
+            .await
+            .expect("put");
+        let text = js::stringify_string(&*c);
+        let keys: Vec<&str> = [
+            "\"origin\"",
+            "\"id\"",
+            "\"createdAt\"",
+            "\"text\"",
+            "\"from\"",
+            "\"device\":\"Mac\"",
+            "\"at\"",
+        ]
+        .into_iter()
+        .collect();
+        let positions: Vec<usize> = keys.iter().map(|k| text.find(k).expect(k)).collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{text}");
     }
 }

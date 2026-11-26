@@ -8,7 +8,15 @@ set -Eeuo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RELAY="$(cd "$HERE/../.." && pwd)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+SRV=""
+cleanup() {
+  if [ -n "$SRV" ]; then
+    kill "$SRV" 2>/dev/null || true
+    wait "$SRV" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 FAILS=0
 
 ok() { printf '  ok  %s\n' "$1"; }
@@ -56,7 +64,9 @@ run() {
   # run <os> <home> <comando...>
   local os="$1" home="$2"
   shift 2
-  cat "$HERE/$os.sh" "$HERE/lib.sh" | HOME="$home" USER=pessoa PATH="$BIN:/usr/bin:/bin" bash -s -- "$@"
+  cat "$HERE/$os.sh" "$HERE/lib.sh" |
+    HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="$home/.runtime" \
+      USER=pessoa PATH="$BIN:/usr/bin:/bin" bash -s -- "$@"
 }
 
 BIN="$(fakebin)"
@@ -143,15 +153,14 @@ check "pair sem instalação" '[[ "$OUT" == "DITA_ERROR not_installed"* ]]'
 
 echo "Celulares e perfil pela API local (relay falso)"
 H="$WORK/home-admin"
-PORT=$((20000 + RANDOM % 20000))
+PORT_FILE="$WORK/admin-relay.port"
 mkdir -p "$H/.local/share/voice-relay/app/src" "$H/.config/voice-relay"
 printf 'x\n' >"$H/.local/share/voice-relay/app/src/server.ts"
 printf '{"version":"0.3.0"}\n' >"$H/.local/share/voice-relay/app/package.json"
-printf 'VOICE_RELAY_TOKEN=tok-admin\nVOICE_RELAY_PORT=%s\n' "$PORT" >"$H/.config/voice-relay/env"
 node -e '
 const http = require("http");
 let profile = { version: 3, updatedAt: 1, profile: { language: "pt-BR" } };
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   const send = (s, b) => { res.writeHead(s, { "content-type": "application/json" }); res.end(JSON.stringify(b)); };
   if (req.headers.authorization !== "Bearer tok-admin") return send(401, { error: "unauthorized" });
   if (req.url === "/v1/admin/devices") return send(200, { devices: [{ id: "0123456789abcdef", name: "Galaxy S24+", createdAt: "a" }] });
@@ -168,11 +177,19 @@ http.createServer((req, res) => {
     return;
   }
   send(404, { error: "not_found" });
-}).listen(Number(process.argv[1]), "127.0.0.1");
+});
+server.listen(0, "127.0.0.1", () => console.log(server.address().port));
 setTimeout(() => process.exit(0), 20000);
-' "$PORT" &
+' > "$PORT_FILE" &
 SRV=$!
-sleep 0.5
+for attempt in {1..50}; do
+  [ -s "$PORT_FILE" ] && break
+  kill -0 "$SRV" || break
+  sleep 0.1
+done
+PORT="$(cat "$PORT_FILE")"
+[[ "$PORT" =~ ^[0-9]+$ ]] || { echo 'O relay de teste não anunciou a porta.' >&2; exit 1; }
+printf 'VOICE_RELAY_TOKEN=tok-admin\nVOICE_RELAY_PORT=%s\n' "$PORT" >"$H/.config/voice-relay/env"
 OUT="$(run linux "$H" devices)"
 check "lista os celulares" '[[ "$OUT" == *"DITA_RESULT {\"devices\":[{\"id\":\"0123456789abcdef\""* ]]'
 OUT="$(run linux "$H" revoke 0123456789abcdef)"
@@ -190,9 +207,6 @@ OUT="$(run linux "$H" profile-put "$B64")"
 check "conflito volta com o atual" '[[ "$OUT" == *"\"saved\":false"* && "$OUT" == *"\"version\":4"* ]]'
 OUT="$(run linux "$H" profile-put 'não é base64' || true)"
 check "perfil inválido" '[[ "$OUT" == *"DITA_ERROR bad_args"* ]]'
-kill "$SRV" 2>/dev/null || true
-wait "$SRV" 2>/dev/null || true
-
 if [ "$FAILS" -gt 0 ]; then
   echo "$FAILS falha(s)"
   exit 1

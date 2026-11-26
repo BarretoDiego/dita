@@ -6,12 +6,13 @@ import type { ModelItem, ModelList } from './writing-acp.ts';
 import { isWritingAgent } from './rewrite.ts';
 import type { WritingAgent, WritingConfig } from './rewrite.ts';
 import { RelayError } from './types.ts';
+import { upstream } from './upstream.ts';
 
 export type HttpWriter = 'ollama' | 'api' | 'openai' | 'anthropic' | 'openrouter';
 export function isHttpWriter(a: WritingAgent): a is HttpWriter { return ['ollama','api','openai','anthropic','openrouter'].includes(a); }
 const bases = { openai: 'https://api.openai.com/v1', anthropic: 'https://api.anthropic.com/v1', openrouter: 'https://openrouter.ai/api/v1' };
 export function httpTarget(a: HttpWriter, c: WritingConfig) {
-  const base = (a === 'ollama' ? c.ollamaUrl || 'http://127.0.0.1:11434' : a === 'api' ? c.apiUrl : bases[a])?.replace(/\/+$/, '');
+  const base = (a === 'ollama' ? c.ollamaUrl || 'http://127.0.0.1:11434' : a === 'api' ? c.apiUrl : upstream(bases[a]))?.replace(/\/+$/, '');
   if (!base) throw new RelayError('model_config', 'Configure a URL do provedor no Dita Desktop.', 503);
   const u = new URL(base);
   if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new RelayError('model_config', 'Endereço do provedor inválido.', 503);

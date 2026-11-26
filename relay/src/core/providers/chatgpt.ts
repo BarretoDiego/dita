@@ -2,6 +2,7 @@ import { arch, platform } from 'node:os';
 import { RelayError, baseLanguage } from '../types.ts';
 import type { NormalizedAudio, Provider, ProviderCall, ProviderStatus } from '../types.ts';
 import type { CodexAuth } from '../credentials/codex.ts';
+import { upstream } from '../upstream.ts';
 
 /** Endpoint interno (não documentado) que o ditado do Codex/ChatGPT usa. */
 export const CHATGPT_TRANSCRIBE_URL = 'https://chatgpt.com/backend-api/transcribe';
@@ -37,7 +38,7 @@ export class ChatGptProvider implements Provider {
       const form = new FormData();
       form.set('language', baseLanguage(call.language));
       form.set('file', new Blob([new Uint8Array(audio.wav)], { type: 'audio/wav' }), 'dictation.wav');
-      const res = await fetch(this.#url, {
+      const res = await fetch(upstream(this.#url), {
         method: 'POST',
         body: form,
         signal: call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),

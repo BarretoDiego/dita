@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash, X509Certificate } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request } from 'node:https';
@@ -88,54 +89,74 @@ test('listener TLS: mesmo handler, certificado próprio fixado pelo SHA-256', { 
   assert.equal((await fetch(`http://127.0.0.1:${l.httpPort}/healthz`)).status, 200);
 });
 
-test('server.ts sobe HTTP + TLS pelas variáveis de ambiente', { skip: !hasOpenssl && 'openssl ausente' }, async (t) => {
-  const c = await makeCert();
-  t.after(() => rm(c.dir, { recursive: true, force: true }));
-  const child = spawn(process.execPath, [SERVER], {
-    env: {
-      PATH: process.env.PATH,
-      HOME: c.dir,
-      VOICE_RELAY_TOKEN: TOKEN,
-      VOICE_RELAY_HOST: '127.0.0.1',
-      VOICE_RELAY_PORT: '0',
-      VOICE_RELAY_TLS_CERT: c.cert,
-      VOICE_RELAY_TLS_KEY: c.key,
-      VOICE_RELAY_TLS_HOST: '127.0.0.1',
-      VOICE_RELAY_TLS_PORT: '0',
-      VOICE_RELAY_NAME: 'Mac de teste',
-      VOICE_CODEX_HOME: join(c.dir, 'codex'),
-      VOICE_CLAUDE_CONFIG_DIR: join(c.dir, 'claude'),
-      VOICE_CLAUDE_KEYCHAIN: 'off',
-      VOICE_DISABLED_PROVIDERS: 'local',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  t.after(() => { child.kill('SIGTERM'); });
-  const ports = await new Promise<{ http: number; https: number }>((resolve, reject) => {
-    const found: { http?: number; https?: number } = {};
-    let buf = '';
-    const timer = setTimeout(() => reject(new Error(`relay não subiu: ${buf}`)), 15_000);
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (d: string) => {
-      buf += d;
-      for (const line of buf.split('\n')) {
-        try {
-          const j = JSON.parse(line) as { msg?: string; port?: number };
-          if (j.msg === 'voice-relay ouvindo') found.http = j.port;
-          if (j.msg === 'voice-relay TLS ouvindo') found.https = j.port;
-        } catch { /* linha incompleta */ }
-      }
-      if (found.http && found.https) { clearTimeout(timer); resolve(found as { http: number; https: number }); }
+const runtimes = [
+  { name: 'Node', executable: process.execPath, args: [SERVER] },
+  { name: 'Rust', executable: process.env.DITA_RUST_RELAY_BIN, args: [] },
+];
+for (const runtime of runtimes) {
+  test(`relay ${runtime.name} sobe HTTP + TLS pelas variáveis de ambiente`, {
+    skip: !runtime.executable || (!hasOpenssl && 'openssl ausente'),
+  }, async (t) => {
+    const c = await makeCert();
+    t.after(() => rm(c.dir, { recursive: true, force: true }));
+    const child = spawn(runtime.executable!, runtime.args, {
+      env: {
+        PATH: process.env.PATH,
+        HOME: c.dir,
+        VOICE_RELAY_TOKEN: TOKEN,
+        VOICE_RELAY_HOST: '127.0.0.1',
+        VOICE_RELAY_PORT: '0',
+        VOICE_RELAY_TLS_CERT: c.cert,
+        VOICE_RELAY_TLS_KEY: c.key,
+        VOICE_RELAY_TLS_HOST: '127.0.0.1',
+        VOICE_RELAY_TLS_PORT: '0',
+        VOICE_RELAY_NAME: 'Mac de teste',
+        VOICE_CODEX_HOME: join(c.dir, 'codex'),
+        VOICE_CLAUDE_CONFIG_DIR: join(c.dir, 'claude'),
+        VOICE_CLAUDE_KEYCHAIN: 'off',
+        VOICE_DISABLED_PROVIDERS: 'local',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    child.on('exit', (code) => reject(new Error(`relay saiu (${code}): ${buf}`)));
+    t.after(async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      const timer = setTimeout(() => child.kill('SIGKILL'), 6000);
+      try { await exited; } finally { clearTimeout(timer); }
+    });
+    const ports = await new Promise<{ http: number; https: number }>((resolve, reject) => {
+      const found: { http?: number; https?: number } = {};
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error(`relay não subiu: ${buf}`)), 15_000);
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (d: string) => {
+        buf += d;
+        for (const line of buf.split('\n')) {
+          try {
+            const j = JSON.parse(line) as { msg?: string; port?: number };
+            if (j.msg === 'voice-relay ouvindo') found.http = j.port;
+            if (j.msg === 'voice-relay TLS ouvindo') found.https = j.port;
+          } catch { /* linha incompleta */ }
+        }
+        if (found.http && found.https) { clearTimeout(timer); resolve(found as { http: number; https: number }); }
+      });
+      child.on('exit', (code) => reject(new Error(`relay saiu (${code}): ${buf}`)));
+    });
+    const base = `https://127.0.0.1:${ports.https}`;
+    await assert.rejects(httpsGet(base + '/healthz', {}), /self.signed|unable to verify|certificate/i);
+    const pinned = await httpsGet(base + '/v1/pair', { insecure: true, token: TOKEN });
+    assert.equal(pinned.peerFp, c.fp);
+    const r = await httpsGet(base + '/v1/pair', { ca: c.pem, token: TOKEN });
+    assert.equal(r.status, 200);
+    const body = JSON.parse(r.body) as { name: string; version: string; providers: { id: string; ok: boolean }[] };
+    assert.equal(body.name, 'Mac de teste');
+    assert.match(body.version, /^\d+\.\d+\.\d+/);
+    assert.deepEqual(body.providers.map((p) => p.id), ['chatgpt', 'claude', 'gemini']);
+    assert.ok(body.providers.every((p) => !p.ok), 'sem credenciais no HOME temporário');
+    assert.equal((await fetch(`http://127.0.0.1:${ports.http}/healthz`)).status, 200);
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(7000) });
+    child.kill('SIGTERM');
+    assert.deepEqual(await exited, [0, null]);
   });
-  const r = await httpsGet(`https://127.0.0.1:${ports.https}/v1/pair`, { ca: c.pem, token: TOKEN });
-  assert.equal(r.status, 200);
-  const body = JSON.parse(r.body) as { name: string; version: string; providers: { id: string; ok: boolean }[] };
-  assert.equal(body.name, 'Mac de teste');
-  assert.match(body.version, /^\d+\.\d+\.\d+/);
-  assert.deepEqual(body.providers.map((p) => p.id), ['chatgpt', 'claude', 'gemini']);
-  assert.ok(body.providers.every((p) => !p.ok), 'sem credenciais no HOME temporário');
-  assert.equal((await fetch(`http://127.0.0.1:${ports.http}/healthz`)).status, 200);
-  child.kill('SIGTERM');
-});
+}

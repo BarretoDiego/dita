@@ -2,6 +2,7 @@ import WebSocket from 'ws';
 import { RelayError, baseLanguage } from '../types.ts';
 import type { NormalizedAudio, Provider, ProviderCall, ProviderStatus } from '../types.ts';
 import type { ClaudeAuth } from '../credentials/claude.ts';
+import { upstream } from '../upstream.ts';
 
 /** Endpoint interno (não documentado) do ditado do Claude Code (`/voice`). */
 export const CLAUDE_VOICE_URL = 'wss://api.anthropic.com/api/ws/speech_to_text/voice_stream';
@@ -78,7 +79,7 @@ export class ClaudeProvider implements Provider {
     if (keyterms) headers['x-config-keyterms'] = keyterms;
 
     return new Promise<string>((resolve, reject) => {
-      const ws = new WebSocket(`${this.#url}?${params}`, { headers });
+      const ws = new WebSocket(`${upstream(this.#url)}?${params}`, { headers });
       const finals: string[] = [];
       let interim = '';
       let settled = false;

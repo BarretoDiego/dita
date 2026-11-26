@@ -11,7 +11,10 @@
   },
   "scripts": {
     "start": "node src/server.ts",
+    "build:rust": "cargo build --manifest-path rust/Cargo.toml --locked --release",
+    "start:rust": "./rust/target/release/dita-relay",
     "test": "node --test test/*.test.ts",
+    "test:parity": "cargo build --manifest-path rust/Cargo.toml --locked && DITA_RUST_RELAY_BIN=./rust/target/debug/dita-relay node --test test/relay-parity.test.ts test/tls.test.ts",
     "typecheck": "tsc --noEmit",
     "smoke": "node scripts/smoke.ts"
   },

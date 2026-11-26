@@ -14,3 +14,5 @@ dist/*.apk
 dist/*.deb
 android/.kotlin/
 !dist/.gitkeep
+
+/relay/bin/

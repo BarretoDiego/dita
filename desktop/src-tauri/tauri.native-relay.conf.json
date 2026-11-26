@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../../relay/bin/dita-relay": "relay/bin/dita-relay"
+    }
+  }
+}

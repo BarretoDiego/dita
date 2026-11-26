@@ -184,16 +184,22 @@ pub fn serve_linux(cfg_dir: &Path) -> Res<()> {
     use std::os::unix::process::CommandExt;
     let cfg = Config::load_or_init(cfg_dir, &default_device_name()).map_err(|e| e.to_string())?;
     let path = detect::augmented_path();
-    let (check, node) = detect::detect_node(&cfg.node_path, &path);
-    let node = node.ok_or(check.detail)?;
     let dir = if cfg.relay_dir.is_empty() { std::env::current_dir().map_err(|e| e.to_string())? } else { PathBuf::from(&cfg.relay_dir) };
+    let runtime = match std::env::var_os("DITA_RELAY_RUST_BIN") {
+        Some(binary) => {
+            let binary = PathBuf::from(binary);
+            relay::Runtime::Rust(binary.canonicalize().map_err(|err| {
+                format!("Não consegui acessar o relay Rust em {}: {err}", binary.display())
+            })?)
+        }
+        None => relay::Runtime::resolve(&dir, &cfg.node_path, &path)?,
+    };
     let cert = if cfg.lan_enabled {
         Some(tls::ensure(cfg_dir, &cfg.device_name, &[hostname()], &net::lan_ips())?)
     } else { None };
     let ffmpeg = detect::which("ffmpeg", &path);
-    let mut cmd = std::process::Command::new(node.path);
-    if let Some(flag) = node.flag { cmd.arg(flag); }
-    cmd.arg("src/server.ts").current_dir(dir);
+    let mut cmd = runtime.command();
+    cmd.current_dir(dir);
     for (key, value) in build_env(&cfg, cfg_dir, cert.as_ref(), "0.0.0.0", &path, ffmpeg.as_deref()) {
         // O serviço existente pode guardar o perfil e os aparelhos fora da pasta da janela.
         if matches!(key.as_str(), "VOICE_RELAY_PROFILE_FILE" | "VOICE_RELAY_DEVICES_FILE") && std::env::var_os(&key).is_some() { continue; }
@@ -214,10 +220,9 @@ fn start_relay(handle: &AppHandle) -> Res<()> {
     let cfg = app.cfg();
     if cfg!(target_os = "linux") && cfg.linux_user_service { return service_action(&app, "start"); }
     let path_env = app.path();
-    let (check, node) = detect::detect_node(&cfg.node_path, &path_env);
-    let node = node.ok_or_else(|| format!("{}. {}", check.detail, check.hint.unwrap_or_default()))?;
     let relay_dir = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref())
-        .ok_or("Não achei o serviço do Dita (src/server.ts). Confira a pasta do serviço em Início › Avançado.")?;
+        .ok_or("Não achei o serviço do Dita. Confira a pasta do serviço em Início › Avançado.")?;
+    let runtime = relay::Runtime::resolve(&relay_dir, &cfg.node_path, &path_env)?;
     let cert = if cfg.lan_enabled { Some(cert_for(&app, &cfg)?) } else { None };
     let ffmpeg = detect::which("ffmpeg", &path_env);
     let env = build_env(&cfg, &app.cfg_dir, cert.as_ref(), "0.0.0.0", &path_env, ffmpeg.as_deref());
@@ -234,7 +239,7 @@ fn start_relay(handle: &AppHandle) -> Res<()> {
         let _ = h.emit("relay-log", line);
     });
     *app.pair.lock().unwrap() = None;
-    relay::start(&app.relay, relay::LaunchSpec { node: node.path, node_flag: node.flag, relay_dir, env, secrets }, sink)
+    relay::start(&app.relay, relay::LaunchSpec { runtime, relay_dir, env, secrets }, sink)
 }
 
 fn stop_relay(handle: &AppHandle) -> Res<()> {
@@ -349,6 +354,7 @@ async fn overview(handle: AppHandle) -> Res<Overview> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Checks {
+    native_relay: bool,
     node: detect::Check,
     codex: detect::Check,
     claude: detect::Check,
@@ -388,7 +394,10 @@ async fn checks(handle: AppHandle) -> Res<Checks> {
         let app = handle.state::<App>();
         let cfg = app.cfg();
         let p = app.path();
+        let native_relay = relay::resolve_relay_dir(&cfg.relay_dir, app.resource_dir.as_deref())
+            .as_deref().and_then(relay::native_binary).is_some();
         Checks {
+            native_relay,
             node: detect::detect_node(&cfg.node_path, &p).0,
             codex: detect::detect_codex(&p),
             claude: detect::detect_claude(&p),

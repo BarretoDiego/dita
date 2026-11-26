@@ -50,7 +50,13 @@ provedores externos.
 Faça um backup do arquivo de ambiente e dos arquivos configurados por
 `VOICE_RELAY_PROFILE_FILE` e `VOICE_RELAY_DEVICES_FILE` antes da troca. O
 instalador usa a unidade `voice-relay.service` já existente, com o layout
-criado por `relay/deploy/install.sh`.
+criado por `relay/deploy/install.sh`. Um serviço com `dita-desktop --relay-service`
+carrega token, TLS, provedores e outras preferências do Desktop antes de iniciar
+o relay. Nesse caso, atualize primeiro o executável do Dita Desktop usado na
+unidade para uma versão que aceite `DITA_RELAY_RUST_BIN`. O drop-in configura
+essa variável, mantém o `ExecStart` do Desktop e verifica o executável do
+processo principal após a troca. O instalador recusa lançadores antigos antes
+de reiniciar o serviço.
 
 ```sh
 npm run build:rust
@@ -61,12 +67,19 @@ Pode também indicar um artefato Linux glibc da arquitetura do host. A
 transcrição local carrega a biblioteca nativa transcribe.cpp em runtime e exige
 um build que suporte carregamento dinâmico.
 
-O instalador guarda cada binário pelo SHA-256 e substitui o `ExecStart` com
-um drop-in. Ele mantém a configuração do serviço, o diretório de trabalho, os
-arquivos dos clientes, a porta HTTP e a publicação na Tailnet. Se o serviço
+O instalador guarda cada binário pelo SHA-256. Para o relay direto, o drop-in
+seleciona o binário em `ExecStart`. Para o serviço gerenciado, o lançador
+existente recebe a seleção pela variável de ambiente. Os dois modos mantêm a
+configuração do serviço, o diretório de trabalho, os arquivos dos clientes,
+a porta HTTP e a publicação na Tailnet. Se o serviço
 não subir com saúde e manifesto da Dita, o instalador restaura o override
 anterior e reinicia o processo. O relay Node continua disponível para retorno
-operacional, preservando os dados escritos desde a troca.
+operacional, preservando os dados escritos desde a troca. Enquanto o override
+estiver ativo, o instalador Node e o atualizador remoto recusam uma
+atualização que trocaria apenas os arquivos Node. Para atualizar o binário
+ativo, execute `install.sh --rust` com a nova revisão. O reinício pelo
+Desktop remoto usa o mesmo serviço systemd. O comando de desinstalação
+remove o override junto com a unidade.
 
 ```sh
 bash deploy/install.sh --rollback-rust
@@ -77,3 +90,20 @@ ditado, perfil e clipboard com aparelhos pareados. O teste local
 `bash deploy/test-native-runtime.sh` cobre ativação e retorno com um
 `systemctl` simulado. Os testes HTTP/TLS iniciam os processos reais e validam
 a saída após SIGTERM.
+
+## Pacote de teste do Dita Desktop
+
+O lançador do Desktop em Linux e macOS usa `relay/bin/dita-relay` quando
+incluído no pacote. Para gerar um pacote de teste com o binário da arquitetura
+local, execute da raiz do repositório:
+
+```sh
+(cd relay && npm run build:rust)
+install -d relay/bin
+install -m 755 relay/rust/target/release/dita-relay relay/bin/dita-relay
+(cd desktop && npm exec tauri -- build --config src-tauri/tauri.native-relay.conf.json)
+```
+
+O pacote comum usa o relay Node. Remova o binário da pasta configurada ou
+use o pacote comum para retornar ao Node no Desktop. Os instaladores
+remotos do Desktop entregam o pacote Node para instalações novas.

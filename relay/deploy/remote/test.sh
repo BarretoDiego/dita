@@ -70,7 +70,7 @@ bundle "$H"
 OUT="$(run linux "$H" install 3140 'Meu PC; rm -rf /')"
 check "instalou" '[[ "$OUT" == *"DITA_RESULT {\"ok\":true"* ]]'
 check "app copiado" '[ -f "$H/.local/share/dita-server/app/src/server.ts" ]'
-check "env 0600" '[ "$(stat -f %Lp "$H/.config/dita-server/env" 2>/dev/null || stat -c %a "$H/.config/dita-server/env")" = 600 ]'
+check "env 0600" '[ "$(stat -c %a "$H/.config/dita-server/env" 2>/dev/null || stat -f %Lp "$H/.config/dita-server/env")" = 600 ]'
 check "token não aparece na saída" '! grep -q "$(grep VOICE_RELAY_TOKEN "$H/.config/dita-server/env" | cut -d= -f2)" <<<"$OUT"'
 check "nome sanitizado" 'grep -q "^VOICE_RELAY_NAME=\"Meu PC rm -rf \"" "$H/.config/dita-server/env"'
 check "só escuta local" 'grep -q "^VOICE_RELAY_HOST=127.0.0.1$" "$H/.config/dita-server/env"'
@@ -105,12 +105,21 @@ check "detecta voice-relay" '[[ "$OUT" == *"\"layout\":\"voice-relay\""* && "$OU
 bundle "$H"
 OUT="$(run linux "$H" install 3140 X || true)"
 check "instalar por cima recusa" '[[ "$OUT" == *"DITA_ERROR adopt_existing"* ]]'
+VR_OVERRIDE="$H/.config/systemd/user/voice-relay.service.d/zz-dita-rust.conf"
+mkdir -p "$(dirname "$VR_OVERRIDE")"
+printf '[Service]\n' >"$VR_OVERRIDE"
+OUT="$(run linux "$H" update || true)"
+check "instalador remoto reconhece o relay Rust" '[[ "$OUT" == *"DITA_ERROR runtime_native"* ]] && grep -q velho "$H/.local/share/voice-relay/app/src/server.ts"'
+rm -f "$VR_OVERRIDE"
+bundle "$H"
 OUT="$(run linux "$H" update)"
 check "atualiza o código" 'grep -q "\"version\"" "$H/.local/share/voice-relay/app/package.json" && ! grep -q velho "$H/.local/share/voice-relay/app/src/server.ts"'
 check "env e unit intactos" 'grep -q segredo-antigo "$H/.config/voice-relay/env" && grep -q "ExecStart=/x" "$H/.config/systemd/user/voice-relay.service"'
 check "outros node_modules ficam" '[ -d "$H/.local/share/voice-relay/app/node_modules/transcribe-cpp" ]'
 check "reinicia o voice-relay" 'grep -q "systemctl --user restart voice-relay.service" "$WORK/calls"'
+printf '[Service]\n' >"$VR_OVERRIDE"
 run linux "$H" uninstall >/dev/null
+check "desinstalar remove o override do relay Rust" '[ ! -f "$VR_OVERRIDE" ]'
 check "desinstalar mantém a config antiga" '[ -f "$H/.config/voice-relay/env" ] && [ ! -e "$H/.local/share/voice-relay/app" ] && [ -f "$H/.config/outro/arquivo" ]'
 
 echo "macOS: agente do launchd"

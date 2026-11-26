@@ -16,7 +16,7 @@ home="$HOME/.local/share/voice-relay"
 app="$home/app"
 config="$HOME/.config/voice-relay"
 drop_dir="$HOME/.config/systemd/user/$service.d"
-override="$drop_dir/30-dita-rust.conf"
+override="$drop_dir/zz-dita-rust.conf"
 env_file="$config/env"
 manager() { systemctl --user "$@"; }
 
@@ -46,14 +46,21 @@ check_relay() {
       python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("ok") is not True)' 2>/dev/null || return 1
   if [ "$1" = rust ]; then
     curl --noproxy '*' -fsS --max-time 2 "$origin/.well-known/suite-service.json" 2>/dev/null |
-      python3 -c 'import json, sys; m=json.load(sys.stdin); sys.exit((m.get("suite"),m.get("app"),m.get("healthPath")) != ("selfstream","dita","/healthz"))' 2>/dev/null
+      python3 -c 'import json, sys; m=json.load(sys.stdin); sys.exit((m.get("suite"),m.get("app"),m.get("healthPath")) != ("selfstream","dita","/healthz"))' 2>/dev/null || return 1
+    if [ -n "${2:-}" ]; then
+      local pid running
+      pid="$(manager show --property=MainPID --value "$service")"
+      [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+      running="$(readlink -f "/proc/$pid/exe" 2>/dev/null)" || return 1
+      [ "$running" = "$(readlink -f "$2")" ] || return 1
+    fi
   fi
 }
 
 wait_for_relay() {
   local attempt
   for ((attempt = 0; attempt < 20; attempt++)); do
-    check_relay "$1" && return 0
+    check_relay "$@" && return 0
     sleep 0.5
   done
   return 1
@@ -69,11 +76,24 @@ if [ "$action" = rollback ] && [ ! -f "$override" ]; then
 fi
 if [ "$action" = activate ]; then
   check_relay active || fail "O relay atual precisa responder antes da troca."
+  current_exec="$(manager show --property=ExecStart --value "$service")"
+  if [[ "$current_exec" == *" --relay-service "* ]]; then
+    desktop="${current_exec#*path=}"
+    desktop="${desktop%% ;*}"
+    [ -x "$desktop" ] && LC_ALL=C grep -aq -- DITA_RELAY_RUST_BIN "$desktop" ||
+      fail "Atualize o lançador do Dita Desktop para uma versão que aceite DITA_RELAY_RUST_BIN."
+    if grep -qE '^[[:space:]]*DITA_RELAY_RUST_BIN[[:space:]]*=' "$env_file"; then
+      fail "DITA_RELAY_RUST_BIN já está definido no arquivo de ambiente do serviço."
+    fi
+  elif [ ! -f "$override" ] && [[ "$current_exec" != *"src/server.ts ;"* ]]; then
+    fail "O comando atual difere do relay Node padrão."
+  fi
 fi
 
 mkdir -p "$drop_dir"
 staged="$(mktemp -d "$drop_dir/.native-runtime.XXXXXX")"
 changed=false
+restarted=false
 
 finish() {
   local result=$?
@@ -87,7 +107,7 @@ finish() {
     else
       rm -f "$override"
     fi
-    if manager daemon-reload && manager restart "$service" && wait_for_relay "$runtime"; then
+    if manager daemon-reload && { [ "$restarted" = false ] || manager restart "$service"; } && wait_for_relay "$runtime"; then
       printf '%s\n' "O relay anterior voltou a responder." >&2
     else
       printf '%s\n' "O comando anterior foi restaurado. Confira o estado de $service antes de usar o relay." >&2
@@ -113,9 +133,14 @@ if [ "$action" = activate ]; then
   hash="$(sha256sum "$staged/dita-relay")"
   hash="${hash%% *}"
   mkdir -p "$home/runtimes"
-  install -m 700 "$staged/dita-relay" "$home/runtimes/dita-relay-$hash"
-  printf '%s\n' '[Service]' 'ExecStart=' \
-    "ExecStart=\"%h/.local/share/voice-relay/runtimes/dita-relay-$hash\"" >"$staged/next.conf"
+  installed="$home/runtimes/dita-relay-$hash"
+  install -m 700 "$staged/dita-relay" "$installed"
+  specifier="%h/.local/share/voice-relay/runtimes/dita-relay-$hash"
+  if [ -n "${desktop:-}" ]; then
+    printf '%s\n' '[Service]' "Environment=\"DITA_RELAY_RUST_BIN=$specifier\"" >"$staged/next.conf"
+  else
+    printf '%s\n' '[Service]' 'ExecStart=' "ExecStart=\"$specifier\"" >"$staged/next.conf"
+  fi
   changed=true
   mv -f "$staged/next.conf" "$override"
   target=rust
@@ -125,7 +150,19 @@ else
   target=active
 fi
 
-manager daemon-reload && manager restart "$service" && wait_for_relay "$target" ||
+manager daemon-reload || fail "O systemd não recarregou a unidade."
+if [ "$target" = rust ]; then
+  loaded_exec="$(manager show --property=ExecStart --value "$service")"
+  if [ -n "${desktop:-}" ]; then
+    [[ "$loaded_exec" == *"path=$desktop ;"* && "$loaded_exec" == *" --relay-service "* ]] ||
+      fail "Outro drop-in do systemd alterou o lançador do Dita Desktop."
+  else
+    [[ "$loaded_exec" == *"path=$installed ;"* ]] ||
+      fail "Outro drop-in do systemd tem prioridade sobre o comando do relay Rust."
+  fi
+fi
+restarted=true
+manager restart "$service" && wait_for_relay "$target" "${installed:-}" ||
   fail "A troca do relay falhou na verificação local."
 changed=false
 printf '%s\n' "O relay responde em $origin/healthz."

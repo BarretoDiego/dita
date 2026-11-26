@@ -10,6 +10,10 @@ esac
 HTTPS_PORT="${1:-8460}"
 APP="$HOME/.local/share/voice-relay/app"
 CONF="$HOME/.config/voice-relay"
+if [ -f "$HOME/.config/systemd/user/voice-relay.service.d/zz-dita-rust.conf" ]; then
+  echo "O relay Rust está configurado. Use --rust para atualizar ou --rollback-rust para voltar ao Node." >&2
+  exit 1
+fi
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 
 mkdir -p "$APP" "$CONF" "$HOME/.config/systemd/user"

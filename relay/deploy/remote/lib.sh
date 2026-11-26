@@ -26,6 +26,7 @@ DS_CACHE="$HOME/.cache/dita-server"
 BUNDLE="$DS_CACHE/bundle.tgz"
 VR_APP="$HOME/.local/share/voice-relay/app"
 VR_CONF="$HOME/.config/voice-relay"
+VR_RUST_OVERRIDE="$HOME/.config/systemd/user/voice-relay.service.d/zz-dita-rust.conf"
 NODE_MIN_MINOR_22=6
 
 say() { printf '· %s\n' "$*"; }
@@ -50,7 +51,7 @@ safe_rm() {
   [ -n "$HOME" ] && [ "$HOME" != "/" ] || fail unsafe_path "HOME inválido"
   case "$p" in
     "$DS_ROOT" | "$DS_ROOT"/* | "$DS_CONF" | "$DS_CONF"/* | "$DS_CACHE" | "$DS_CACHE"/* | "$VR_APP" | "$VR_APP"/*) ;;
-    "$HOME/.config/systemd/user/dita-server.service" | "$HOME/.config/systemd/user/voice-relay.service") ;;
+    "$HOME/.config/systemd/user/dita-server.service" | "$HOME/.config/systemd/user/voice-relay.service" | "$VR_RUST_OVERRIDE") ;;
     "$HOME/Library/LaunchAgents/dev.barreto.dita.server.plist") ;;
     *) fail unsafe_path "recusei apagar $p (fora das pastas do Dita)" ;;
   esac
@@ -307,6 +308,10 @@ cmd_update() {
   local port old
   detect_layout
   [ "$LAYOUT" != none ] || fail not_installed "não achei o Dita neste computador"
+  if [ "$LAYOUT" = voice-relay ] && [ -f "$VR_RUST_OVERRIDE" ]; then
+    safe_rm "$BUNDLE"
+    fail runtime_native "o relay ativo é Rust; atualize o binário com deploy/install.sh --rust no servidor"
+  fi
   require_node
   extract_bundle
   port="$(relay_port)"
@@ -383,6 +388,7 @@ cmd_uninstall() {
       say "Dita Server removido ($DS_ROOT, $DS_CONF e o serviço)"
       ;;
     voice-relay)
+      safe_rm "$VR_RUST_OVERRIDE"
       svc_remove voice-relay
       safe_rm "$VR_APP"
       say "voice-relay removido ($VR_APP e o serviço); a configuração em $VR_CONF ficou"

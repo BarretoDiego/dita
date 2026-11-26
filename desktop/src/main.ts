@@ -31,7 +31,7 @@ interface ConfigView {
 }
 interface Overview { relay: RelayState; healthy: boolean; version?: string; relayDir?: string; config: ConfigView; configDir: string; os: string }
 interface Check { ok: boolean; found: boolean; detail: string; path?: string; version?: string; hint?: string }
-interface Checks { node: Check; codex: Check; claude: Check; ffmpeg: Check; localModel: Check }
+interface Checks { nativeRelay: boolean; node: Check; codex: Check; claude: Check; ffmpeg: Check; localModel: Check }
 interface TsStatus {
   installed: boolean; cliPath?: string; backendState: string; loggedIn: boolean; running: boolean;
   dnsName?: string; tailnet?: string; httpsEnabled: boolean; authUrl?: string; error?: string;
@@ -511,7 +511,7 @@ screens.inicio = () => {
     `<div class="acct">${icon(!!ch?.ok, !!ch?.found)}<div class="grow"><b>${title}</b><small>${esc(ch?.detail ?? '')}${ch?.version ? ` · ${esc(ch.version)}` : ''}</small>${ch?.path ? `<small class="mono">${esc(ch.path)}</small>` : ''}</div></div>`;
   // "Este computador": uma linha quando está tudo certo; senão, só o que falta, com o jeito de resolver.
   const missing: string[] = [];
-  if (c && !c.node.ok) {
+  if (c && !c.nativeRelay && !c.node.ok) {
     const cmd = cmdIn(c.node.hint);
     missing.push(`<div class="need">
       ${icon(false, c.node.found)}<div class="grow"><b>${c.node.found ? 'O Node.js deste computador é antigo' : 'Falta o Node.js'}</b>
@@ -566,7 +566,7 @@ screens.inicio = () => {
         ${phonesHtml()}
         <div data-no-keep>${toggle('t-always', alwaysOn, 'Manter o Dita sempre ligado', 'Abre junto com o computador e fica pronto para o celular.')}</div>
         <details class="adv" id="adv-inicio"><summary>Avançado</summary>
-          ${c ? `${tech(c.node, 'Node.js')}${tech(c.ffmpeg, 'ffmpeg')}` : ''}
+          ${c ? `${c.nativeRelay ? tech({ ok: true, found: true, detail: 'Relay Rust' }, 'Serviço do Dita') : tech(c.node, 'Node.js')}${tech(c.ffmpeg, 'ffmpeg')}` : ''}
           <label class="field"><span>Modelo de voz local (.gguf)</span><input id="f-model" value="${esc(o?.config.localModelPath)}" placeholder="/caminho/Qwen3-ASR-1.7B-Q8_0.gguf" spellcheck="false"></label>
           <label class="field"><span>Node.js (vazio = achar sozinho)</span><input id="f-node" value="${esc(o?.config.nodePath)}" placeholder="${esc(c?.node.path ?? '')}" spellcheck="false"></label>
           <label class="field"><span>Pasta do serviço do Dita (vazio = a do app)</span><input id="f-relaydir" value="${esc(o?.config.relayDir)}" placeholder="${esc(o?.relayDir ?? '')}" spellcheck="false"></label>

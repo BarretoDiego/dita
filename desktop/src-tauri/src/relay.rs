@@ -1,6 +1,6 @@
-//! Processo do relay (node src/server.ts): iniciar, parar, logs com segredos mascarados.
+//! Processo do relay: iniciar, parar, logs com segredos mascarados.
 
-use crate::secrets::mask_secrets;
+use crate::{detect, secrets::mask_secrets};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
@@ -12,9 +12,50 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const MAX_LOG_LINES: usize = 2000;
 
 #[derive(Clone, Debug)]
+pub enum Runtime {
+    Rust(PathBuf),
+    Node { path: PathBuf, flag: Option<&'static str> },
+}
+
+impl Runtime {
+    pub fn resolve(dir: &Path, node_path: &str, path: &str) -> Result<Self, String> {
+        if let Some(binary) = native_binary(dir) {
+            return Ok(Self::Rust(binary));
+        }
+        let (check, node) = detect::detect_node(node_path, path);
+        let node = node.ok_or_else(|| match check.hint {
+            Some(hint) => format!("{}. {hint}", check.detail),
+            None => check.detail,
+        })?;
+        Ok(Self::Node { path: node.path, flag: node.flag })
+    }
+
+    pub fn command(&self) -> Command {
+        match self {
+            Self::Rust(path) => Command::new(path),
+            Self::Node { path, flag } => {
+                let mut command = Command::new(path);
+                if let Some(flag) = flag {
+                    command.arg(flag);
+                }
+                command.arg("src/server.ts");
+                command
+            }
+        }
+    }
+}
+
+pub fn native_binary(dir: &Path) -> Option<PathBuf> {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return None;
+    }
+    let path = dir.join("bin/dita-relay");
+    path.is_file().then(|| path.canonicalize()).and_then(Result::ok)
+}
+
+#[derive(Clone, Debug)]
 pub struct LaunchSpec {
-    pub node: PathBuf,
-    pub node_flag: Option<&'static str>,
+    pub runtime: Runtime,
     pub relay_dir: PathBuf,
     pub env: Vec<(String, String)>,
     /// Segredos que nunca podem aparecer no log.
@@ -94,12 +135,8 @@ pub fn start(shared: &Shared, spec: LaunchSpec, sink: LogSink) -> Result<(), Str
             return Err("o relay já está rodando".into());
         }
     }
-    let mut cmd = Command::new(&spec.node);
-    if let Some(f) = spec.node_flag {
-        cmd.arg(f);
-    }
-    cmd.arg("src/server.ts")
-        .current_dir(&spec.relay_dir)
+    let mut cmd = spec.runtime.command();
+    cmd.current_dir(&spec.relay_dir)
         .env_clear()
         .envs(base_env())
         .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -108,7 +145,7 @@ pub fn start(shared: &Shared, spec: LaunchSpec, sink: LogSink) -> Result<(), Str
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::detect::no_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("não consegui iniciar o node: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("não consegui iniciar o relay: {e}"))?;
     let pid = child.id();
     let generation = {
         let mut g = shared.lock().unwrap();
@@ -218,6 +255,71 @@ mod tests {
         assert!(resolve_relay_dir("/nao/existe", None).is_none());
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    #[ignore = "requer o binário Rust indicado por DITA_RUST_RELAY_BIN"]
+    fn relay_rust_responde_e_fecha_com_o_desktop() {
+        let release = std::env::var_os("DITA_RUST_RELAY_BIN").expect("binário Rust do relay");
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::create_dir(fixture.path().join("bin")).unwrap();
+        let installed = fixture.path().join("bin/dita-relay");
+        std::fs::copy(release, &installed).unwrap();
+        let runtime = Runtime::resolve(fixture.path(), "/node-inexistente", "/bin:/usr/bin").unwrap();
+        assert!(matches!(runtime, Runtime::Rust(_)));
+
+        let shared: Shared = Arc::new(Mutex::new(Inner::default()));
+        let sink: LogSink = Arc::new(|_| {});
+        start(
+            &shared,
+            LaunchSpec {
+                runtime,
+                relay_dir: fixture.path().into(),
+                env: vec![
+                    ("HOME".into(), fixture.path().display().to_string()),
+                    ("VOICE_RELAY_TOKEN".into(), "dita-desktop-fixture-token".repeat(2)),
+                    ("VOICE_RELAY_PORT".into(), "0".into()),
+                    ("VOICE_CLAUDE_KEYCHAIN".into(), "off".into()),
+                ],
+                secrets: vec![],
+            },
+            sink,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let port = loop {
+            let found = shared.lock().unwrap().logs.iter().find_map(|line| {
+                let message: serde_json::Value = serde_json::from_str(line).ok()?;
+                if message.get("msg")?.as_str()? == "voice-relay ouvindo" {
+                    message.get("port")?.as_u64()
+                } else {
+                    None
+                }
+            });
+            if let Some(port) = found {
+                break port;
+            }
+            if Instant::now() >= deadline {
+                stop(&shared);
+                panic!("relay sem resposta: {:?}", shared.lock().unwrap().logs);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let okay = ureq::get(&format!("http://127.0.0.1:{port}/healthz")).call().is_ok();
+
+        // Fechar o último descritor reproduz o encerramento do processo do Desktop.
+        shared.lock().unwrap().stdin = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.lock().unwrap().state.running && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if shared.lock().unwrap().state.running {
+            stop(&shared);
+            panic!("relay continuou ativo após o stdin fechar");
+        }
+        assert!(okay);
+        assert_eq!(shared.lock().unwrap().state.exit_code, Some(0));
+    }
+
     #[cfg(unix)]
     #[test]
     fn inicia_e_para_um_processo() {
@@ -235,8 +337,7 @@ mod tests {
         start(
             &shared,
             LaunchSpec {
-                node: fake,
-                node_flag: None,
+                runtime: Runtime::Node { path: fake, flag: None },
                 relay_dir: d.path().to_path_buf(),
                 env: vec![("VOICE_RELAY_TOKEN".into(), token.clone()), ("PATH".into(), "/bin:/usr/bin".into())],
                 secrets: vec![token.clone()],
@@ -244,7 +345,7 @@ mod tests {
             sink.clone(),
         )
         .unwrap();
-        assert!(start(&shared, LaunchSpec { node: "x".into(), node_flag: None, relay_dir: d.path().into(), env: vec![], secrets: vec![] }, sink).is_err());
+        assert!(start(&shared, LaunchSpec { runtime: Runtime::Node { path: "x".into(), flag: None }, relay_dir: d.path().into(), env: vec![], secrets: vec![] }, sink).is_err());
         let t = Instant::now();
         while shared.lock().unwrap().logs.len() < 2 && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(20));

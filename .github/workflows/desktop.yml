@@ -31,6 +31,7 @@ jobs:
       - run: cargo build --manifest-path rust/Cargo.toml --locked
       - run: DITA_RUST_RELAY_BIN="$PWD/rust/target/debug/dita-relay" npm test
       - run: bash deploy/test-native-runtime.sh
+      - run: bash deploy/remote/test.sh
 
   build:
     needs: relay-tests
@@ -80,6 +81,13 @@ jobs:
         run: |
           cd src-tauri && cargo test --locked || cargo test
           cd .. && node --test src/theme.test.ts
+
+      - name: Ciclo do relay Rust no Desktop
+        if: startsWith(matrix.platform, 'ubuntu') || startsWith(matrix.platform, 'macos')
+        run: |
+          cargo build --manifest-path relay/rust/Cargo.toml --locked
+          DITA_RUST_RELAY_BIN="$PWD/relay/rust/target/debug/dita-relay" \
+            cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --lib relay_rust_responde_e_fecha_com_o_desktop -- --ignored
 
       - uses: tauri-apps/tauri-action@v0
         with:

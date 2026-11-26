@@ -41,7 +41,7 @@ jobs:
         include:
           - platform: macos-14
             args: --target aarch64-apple-darwin
-          - platform: macos-13
+          - platform: macos-15-intel
             args: --target x86_64-apple-darwin
           - platform: ubuntu-22.04
             args: ''
@@ -65,7 +65,10 @@ jobs:
           targets: ${{ startsWith(matrix.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
-        with: { workspaces: 'desktop/src-tauri -> target' }
+        with:
+          workspaces: |
+            desktop/src-tauri -> target
+            relay/rust -> target
 
       # o app empacota relay/src + relay/node_modules/ws
       - name: Relay (dependências de produção)
@@ -82,17 +85,30 @@ jobs:
           cd src-tauri && cargo test --locked || cargo test
           cd .. && node --test src/theme.test.ts
 
-      - name: Ciclo do relay Rust no Desktop
-        if: startsWith(matrix.platform, 'ubuntu') || startsWith(matrix.platform, 'macos')
-        run: |
-          cargo build --manifest-path relay/rust/Cargo.toml --locked
-          DITA_RUST_RELAY_BIN="$PWD/relay/rust/target/debug/dita-relay" \
-            cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --lib relay_rust_responde_e_fecha_com_o_desktop -- --ignored
-
       - uses: tauri-apps/tauri-action@v0
         with:
           projectPath: desktop
           args: ${{ matrix.args }}
+
+      - name: Ciclo do relay Rust extraído do pacote normal
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        shell: bash
+        run: |
+          bundle="$PWD/desktop/src-tauri/target"
+          if [ "$RUNNER_OS" = Linux ]; then
+            package="$(find "$bundle" -path '*/bundle/deb/*.deb' -print -quit)"
+            test -n "$package"
+            extracted="$(mktemp -d)"
+            trap 'rm -rf "$extracted"' EXIT
+            dpkg-deb --extract "$package" "$extracted"
+            relay="$(find "$extracted" -type f -path '*/relay/bin/dita-relay' -print -quit)"
+          else
+            relay="$(find "$bundle" -type f -path '*/bundle/macos/*.app/Contents/Resources/relay/bin/dita-relay' -print -quit)"
+          fi
+          test -x "$relay"
+          "$relay" --version
+          DITA_RUST_RELAY_BIN="$relay" cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked \
+            --lib relay_rust_responde_e_fecha_com_o_desktop -- --ignored
 
       - uses: actions/upload-artifact@v4
         with:

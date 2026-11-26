@@ -24,7 +24,7 @@ Em **Rede → Reescrita de mensagens**, escolha o provedor e o modelo usados pel
 
 Em **Área de transferência**, escolha o servidor usado por este computador. Para copiar entre clientes de servidores diferentes, ative **Vincular este servidor a outro** em uma ponta. O homelab também atende o cliente de terminal `dita-clip`. [Configuração da área de transferência na rede](../README.md#uma-área-de-transferência-para-a-rede)
 
-- **Início**: "Pronto para o celular" / "Desligado" (Ligar, Desligar, Reiniciar; porta, versão e processo em **Detalhes**); contas de IA: ChatGPT (login do Codex em `~/.codex/auth.json`, só verifica se existe e é válido), Claude (CLI `claude` e login em `~/.claude/.credentials.json` ou no Keychain do macOS, só verifica se existe), Gemini (chave opcional) e o modelo local. "Entrar" abre o login oficial num terminal (`codex login`, `claude auth login`). O cartão **Este computador** mostra uma linha só ("Este computador está pronto") quando Node.js e ffmpeg estão ok; se falta algo, mostra só o que falta, com o comando para copiar e o botão de resolver (baixar o Node.js, como instalar o ffmpeg). Os detalhes técnicos (versões e caminhos) ficam em **Avançado**. Um interruptor só, **Manter o Dita sempre ligado** ("abre junto com o computador e fica pronto para o celular"), liga ou desliga juntas as duas configurações: abrir ao iniciar o sistema (`autostart_set`) e ligar o relay ao abrir o app (`autoStartRelay`); ligar também liga o relay se estiver parado.
+- **Início**: "Pronto para o celular" / "Desligado" (Ligar, Desligar, Reiniciar; porta, versão e processo em **Detalhes**); contas de IA: ChatGPT (login do Codex em `~/.codex/auth.json`, só verifica se existe e é válido), Claude (CLI `claude` e login em `~/.claude/.credentials.json` ou no Keychain do macOS, só verifica se existe), Gemini (chave opcional) e o modelo local. "Entrar" abre o login oficial num terminal (`codex login`, `claude auth login`). O cartão **Este computador** mostra uma linha só ("Este computador está pronto") quando o relay e o ffmpeg estão prontos. No Windows, o diagnóstico também verifica o Node.js. Os detalhes técnicos (versões e caminhos) ficam em **Avançado**. Um interruptor só, **Manter o Dita sempre ligado** ("abre junto com o computador e fica pronto para o celular"), liga ou desliga juntas as duas configurações: abrir ao iniciar o sistema (`autostart_set`) e ligar o relay ao abrir o app (`autoStartRelay`); ligar também liga o relay se estiver parado.
 - **Rede**: jeitos de conectar, que podem ficar ligados ao mesmo tempo (portas, comando do `tailscale serve` e impressão digital ficam em **Detalhes**). O refresh a cada 10 s não apaga o que você está editando: valores, foco e cursor dos campos alterados são mantidos até Salvar. O celular tenta nesta ordem:
   1. **Tailscale HTTPS** (recomendado): `tailscale serve --bg --https=<porta> http://127.0.0.1:<relay>`, URL `https://<máquina>.<tailnet>.ts.net:<porta>`.
   2. **Rede local HTTPS**: o relay escuta com TLS no IP da rede local, com certificado autoassinado gerado na primeira vez (ECDSA P-256, SANs com os IPs da rede local, o nome do computador e localhost). O celular fixa o SHA-256 do certificado.
@@ -43,7 +43,7 @@ Fechar a janela só a esconde: o relay continua rodando e o ícone da bandeja te
 
 ## Como funciona
 
-- O app roda `node src/server.ts` (o relay de `../relay`, que vai empacotado dentro do app). Precisa do Node 22.18 ou mais novo (22.6 a 22.17 funcionam com `--experimental-strip-types`, que o app adiciona sozinho). Apps de janela no macOS não herdam o PATH do terminal; o app junta o PATH do seu shell de login com as pastas comuns (Homebrew, Volta, mise, asdf, npm global).
+- Os pacotes normais do macOS e Linux iniciam o relay Rust incluído, em `relay/bin/dita-relay`. No Windows, o app roda o relay em Node.js 22.18 ou mais novo (22.6 a 22.17 com `--experimental-strip-types`). O app junta o PATH do shell de login com as pastas comuns para localizar o ffmpeg e as ferramentas dos provedores.
 - O HTTP do relay fica sempre em `127.0.0.1` (é onde o `tailscale serve` entrega). Só o modo rede local abre uma porta HTTPS em `0.0.0.0`.
 - Configuração na pasta de config do app (macOS: `~/Library/Application Support/dev.barreto.dita.desktop/`; Linux: `~/.config/dev.barreto.dita.desktop/`; Windows: `%APPDATA%\dev.barreto.dita.desktop\`), pasta 0700 e arquivos 0600:
   - `config.json`: token mestre (32 bytes aleatórios em hex), portas, modos, nome, chave do Gemini.
@@ -130,10 +130,11 @@ Um plugin do `vite.config.ts` injeta `dev/tauri-mock.ts` só no servidor de dev 
 ## Desenvolvimento
 
 ```bash
-cd relay && npm install            # o app empacota relay/src e relay/node_modules/ws
+cd relay && npm install            # recursos para o Windows e para instalação remota
 cd ../desktop && npm install
+npm run relay:bundle               # macOS e Linux: prepara o Rust para usar em dev
 npm run tauri dev                  # janela com recarga
-npm run tauri build                # macOS: .app e .dmg em src-tauri/target/release/bundle/
+npm run tauri build                # prepara e inclui automaticamente o relay Rust no macOS/Linux
 npm test                           # testes Rust (cargo test)
 node --test src/theme.test.ts      # derivação de cores do tema (Oklab, contraste)
 bash ../relay/deploy/remote/test.sh  # scripts remotos (Linux/macOS), local e sem rede

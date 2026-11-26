@@ -1,0 +1,10 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run relay:bundle && npm run build"
+  },
+  "bundle": {
+    "resources": {
+      "../../relay/bin/": "relay/bin/"
+    }
+  }
+}

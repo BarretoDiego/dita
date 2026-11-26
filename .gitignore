@@ -15,4 +15,4 @@ dist/*.deb
 android/.kotlin/
 !dist/.gitkeep
 
-/relay/bin/
+/relay/.bundle-*/

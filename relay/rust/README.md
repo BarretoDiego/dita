@@ -91,19 +91,19 @@ ditado, perfil e clipboard com aparelhos pareados. O teste local
 `systemctl` simulado. Os testes HTTP/TLS iniciam os processos reais e validam
 a saída após SIGTERM.
 
-## Pacote de teste do Dita Desktop
+## Pacote do Dita Desktop
 
-O lançador do Desktop em Linux e macOS usa `relay/bin/dita-relay` quando
-incluído no pacote. Para gerar um pacote de teste com o binário da arquitetura
-local, execute da raiz do repositório:
+No macOS e Linux, o comando normal compila o relay Rust para a arquitetura
+selecionada pelo Tauri e o inclui em `relay/bin/dita-relay`. O Desktop
+seleciona esse binário ao ligar seu relay local.
 
 ```sh
-(cd relay && npm run build:rust)
-install -d relay/bin
-install -m 755 relay/rust/target/release/dita-relay relay/bin/dita-relay
-(cd desktop && npm exec tauri -- build --config src-tauri/tauri.native-relay.conf.json)
+(cd relay && npm ci --omit=dev --omit=optional)
+(cd desktop && npm ci && npm run tauri build)
 ```
 
-O pacote comum usa o relay Node. Remova o binário da pasta configurada ou
-use o pacote comum para retornar ao Node no Desktop. Os instaladores
-remotos do Desktop entregam o pacote Node para instalações novas.
+O Windows mantém o relay Node. O relay Rust ainda depende de sinais e
+controle de grupos de processos POSIX, usados por subprocessos e pelo
+encerramento do servidor. Os recursos do Node também continuam disponíveis para
+instalações remotas pelo Desktop. A troca de um serviço Linux já instalado
+segue o instalador de ativação descrito acima.

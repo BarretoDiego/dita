@@ -126,6 +126,7 @@ impl IntoResponse for ApiError {
 
 fn router(app: Arc<App>, clips_enabled: bool) -> Router {
     let router = Router::new()
+        .route("/healthz", any(health))
         .route("/v1/profile", any(profile))
         .route("/v1/profile/events", any(profile_events));
     let router = if clips_enabled {
@@ -137,6 +138,14 @@ fn router(app: Arc<App>, clips_enabled: bool) -> Router {
         router
     };
     router.with_state(app)
+}
+
+async fn health(method: Method) -> Response {
+    if method == Method::GET {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response()
+    }
 }
 
 #[derive(Serialize)]

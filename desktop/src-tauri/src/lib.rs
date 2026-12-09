@@ -299,6 +299,7 @@ struct ConfigView {
     node_path: String,
     relay_dir: String,
     auto_start_relay: bool,
+    menu_bar_only: bool,
 }
 
 fn view(c: &Config) -> ConfigView {
@@ -321,6 +322,7 @@ fn view(c: &Config) -> ConfigView {
         node_path: c.node_path.clone(),
         relay_dir: c.relay_dir.clone(),
         auto_start_relay: c.auto_start_relay,
+        menu_bar_only: c.menu_bar_only,
     }
 }
 
@@ -461,6 +463,7 @@ struct SettingsInput {
     node_path: Option<String>,
     relay_dir: Option<String>,
     auto_start_relay: Option<bool>,
+    menu_bar_only: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -557,8 +560,16 @@ async fn save_settings(handle: AppHandle, input: SettingsInput) -> Res<SaveResul
         if let Some(v) = input.auto_start_relay {
             c.auto_start_relay = v;
         }
+        if let Some(v) = input.menu_bar_only {
+            c.menu_bar_only = v;
+        }
         c.save(&app.cfg_dir).map_err(|e| format!("não consegui salvar: {e}"))?;
         *app.config.lock().unwrap() = c.clone();
+        if old.menu_bar_only != c.menu_bar_only {
+            if let Err(e) = apply_menu_bar_only(&handle, c.menu_bar_only) {
+                warnings.push(e);
+            }
+        }
 
         // Tailscale: liga/desliga o serve
         let path_env = app.path();
@@ -1595,6 +1606,19 @@ async fn clip_set(handle: AppHandle, enabled: bool) -> Res<clipsync::Status> {
 
 // ---------- janela, bandeja e vigia de pedidos ----------
 
+/// No macOS, esconde o ícone do Dock e deixa o Dita só na barra de menu (Accessory); desligar volta
+/// ao normal (Regular). Nos outros sistemas não muda nada: lá a janela e a bandeja já bastam.
+fn apply_menu_bar_only(handle: &AppHandle, on: bool) -> Res<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if on { tauri::ActivationPolicy::Accessory } else { tauri::ActivationPolicy::Regular };
+        handle.set_activation_policy(policy).map_err(|e| format!("não consegui mudar o ícone do Dock: {e}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (handle, on);
+    Ok(())
+}
+
 fn show_main(handle: &AppHandle) {
     if let Some(w) = handle.get_webview_window("main") {
         let _ = w.show();
@@ -1701,6 +1725,11 @@ pub fn run() {
         .setup(|app| {
             let cfg_dir = app.path().app_config_dir()?;
             let cfg = Config::load_or_init(&cfg_dir, &default_device_name())?;
+            // Só na barra de menu (Início › Este computador): aplique antes de qualquer janela aparecer.
+            #[cfg(target_os = "macos")]
+            if cfg.menu_bar_only {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             let path_env = detect::augmented_path();
             app.manage(App {
                 cfg_dir,

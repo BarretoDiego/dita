@@ -25,7 +25,7 @@ interface ConfigView {
   clipHub: string; clipPeer: string; clipHubs: string[];
   deviceName: string; relayPort: number; tailscaleEnabled: boolean; tailscaleHttpsPort: number;
   lanEnabled: boolean; lanPort: number; customUrls: string[]; hasGeminiKey: boolean; localModelPath: string;
-  nodePath: string; relayDir: string; autoStartRelay: boolean;
+  nodePath: string; relayDir: string; autoStartRelay: boolean; menuBarOnly: boolean;
   writing: { enabled: boolean; defaultAgent?: string; models?: Record<string,string>; ollamaUrl: string; ollamaModel: string; apiBase: string; apiModel: string };
   hasWritingApiKey: boolean; writingKeyAgents?: string[];
 }
@@ -565,6 +565,7 @@ screens.inicio = () => {
         ${!c ? skel(1) : missing.length ? missing.join('') : `<div class="ready-line">${icon(true)}<div class="grow"><b>Este computador está pronto</b><small>Tem tudo o que o Dita precisa.</small></div></div>`}
         ${phonesHtml()}
         <div data-no-keep>${toggle('t-always', alwaysOn, 'Manter o Dita sempre ligado', 'Abre junto com o computador e fica pronto para o celular.')}</div>
+        ${o?.os === 'macos' ? `<div data-no-keep>${toggle('t-menubar', !!o.config.menuBarOnly, 'Só na barra de menu do Mac', 'Sem ícone no Dock: para abrir, clique no ícone do Dita na barra de menu.')}</div>` : ''}
         <details class="adv" id="adv-inicio"><summary>Avançado</summary>
           ${c ? `${c.nativeRelay ? tech({ ok: true, found: true, detail: 'Relay Rust' }, 'Serviço do Dita') : tech(c.node, 'Node.js')}${tech(c.ffmpeg, 'ffmpeg')}` : ''}
           <label class="field"><span>Modelo de voz local (.gguf)</span><input id="f-model" value="${esc(o?.config.localModelPath)}" placeholder="/caminho/Qwen3-ASR-1.7B-Q8_0.gguf" spellcheck="false"></label>
@@ -603,6 +604,20 @@ screens.inicio = () => {
         await save({ autoStartRelay: v });
         if (v && !state.overview?.relay.running) { await call('relay_start'); await afterRelayChange(); }
         toast(v ? 'O Dita vai ficar sempre ligado' : 'O Dita só liga quando você abrir');
+      } catch (err) {
+        input.checked = !v;
+        throw err;
+      }
+    });
+  });
+  $('#t-menubar')?.addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    const v = input.checked;
+    void run(null, async () => {
+      try {
+        await save({ menuBarOnly: v });
+        render('inicio');
+        toast(v ? 'O Dita agora fica só na barra de menu' : 'O Dita voltou para o Dock');
       } catch (err) {
         input.checked = !v;
         throw err;

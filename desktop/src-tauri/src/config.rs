@@ -41,6 +41,8 @@ pub struct Config {
     pub relay_dir: String,
     /// Sobe o relay quando o app abre.
     pub auto_start_relay: bool,
+    /// No macOS, fica só na barra de menu (sem ícone no Dock). Nos outros sistemas não muda nada.
+    pub menu_bar_only: bool,
     /// Serviço de usuário voice-relay.service provisionado no Linux.
     pub linux_user_service: bool,
     /// Aparelhos da tailnet (tela Aparelhos).
@@ -130,6 +132,7 @@ impl Default for Config {
             node_path: String::new(),
             relay_dir: String::new(),
             auto_start_relay: true,
+            menu_bar_only: false,
             linux_user_service: false,
             fleet: FleetConfig::default(),
             clip_sync: true,
@@ -265,12 +268,16 @@ mod tests {
     fn cria_com_token_e_permissao() {
         let dir = tempfile::tempdir().unwrap();
         let cfg_dir = dir.path().join("dita");
-        let cfg = Config::load_or_init(&cfg_dir, "Mac do Teste").unwrap();
+        let mut cfg = Config::load_or_init(&cfg_dir, "Mac do Teste").unwrap();
         assert_eq!(cfg.token.len(), 64);
         assert_eq!(cfg.device_name, "Mac do Teste");
         assert_eq!(cfg.relay_port, 3140);
+        assert!(!cfg.menu_bar_only, "o padrão é ficar no Dock");
+        cfg.menu_bar_only = true;
+        cfg.save(&cfg_dir).unwrap();
         let again = Config::load_or_init(&cfg_dir, "Outro").unwrap();
         assert_eq!(again, cfg, "segunda leitura mantém token e nome");
+        assert!(again.menu_bar_only, "a escolha de ficar só na barra de menu fica salva");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -291,6 +298,7 @@ mod tests {
         assert!(cfg.lan_enabled, "campos válidos ficam");
         assert_eq!(cfg.tailscale_https_port, 8460, "campos ausentes viram o padrão");
         assert!(cfg.clip_sync, "área de transferência ligada por padrão (config antiga também)");
+        assert!(!cfg.menu_bar_only, "config antiga continua mostrando o ícone no Dock");
         assert!(cfg.clip_tokens.is_empty());
     }
 

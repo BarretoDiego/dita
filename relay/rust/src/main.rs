@@ -4,6 +4,7 @@ mod acp;
 mod audio;
 mod clip_network;
 mod clips;
+mod complete;
 mod core;
 mod credentials;
 mod dictionary;
@@ -140,6 +141,8 @@ async fn main() {
             claude_keychain: var("VOICE_CLAUDE_KEYCHAIN").as_deref() != Some("off"),
             gemini_api_key: var("GEMINI_API_KEY"),
             gemini_model: var("GEMINI_MODEL"),
+            complete_gemini_model: var("DITA_COMPLETE_GEMINI_MODEL"),
+            complete_local_model: var("DITA_COMPLETE_LOCAL_MODEL"),
             local_model_path: var("LOCAL_MODEL_PATH"),
             ffmpeg_bin: var("VOICE_FFMPEG_BIN"),
             default_language: var("VOICE_DEFAULT_LANGUAGE").unwrap_or_else(|| "pt-BR".into()),

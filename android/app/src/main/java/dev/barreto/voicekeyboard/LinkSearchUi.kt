@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -307,36 +308,40 @@ private fun TabsBar(ime: VoiceImeService) {
     }
 }
 
-/** Para onde vai o link da música: chips com a cor do serviço. */
+/** Para onde vai o link da música: chips com a cor do serviço; rola se a fonte for grande. */
 @Composable
 private fun TargetsRow(ime: VoiceImeService) {
     val kc = LocalKeyColors.current
     val c = MaterialTheme.colorScheme
-    // Os cinco lado a lado, sem rolar: todos à vista.
-    Row(
-        Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        MusicTarget.entries.forEach { m ->
-            val sel = m == ime.musicTarget
-            val bg by animateColorAsState(if (sel) m.color().copy(alpha = 0.22f) else kc.key.copy(alpha = 0.55f), tween(160), label = "chipBg")
-            val dot by animateDpAsState(if (sel) 8.dp else 6.dp, spring(dampingRatio = 0.5f, stiffness = 700f), label = "dot")
-            Row(
-                // Largura proporcional ao nome: os cinco cabem inteiros numa linha.
-                Modifier.weight(m.short.length + 4f).height(30.dp).clip(CircleShape).background(bg)
-                    .then(if (sel) Modifier.drawBehind {
-                        drawRoundRect(m.color().copy(alpha = 0.8f), cornerRadius = CornerRadius(size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(1.2.dp.toPx()))
-                    } else Modifier)
-                    .pressable("Link do ${m.label}", Motion.PILL) { ime.chooseMusicTarget(m) }
-                    .semantics { selected = sel }
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Box(Modifier.size(dot).clip(CircleShape).background(m.color()))
-                Spacer(Modifier.width(4.dp))
-                Text(m.short, fontSize = 11.sp, letterSpacing = 0.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, color = if (sel) c.onSurface else kc.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val scroll = rememberScrollState()
+    BoxWithConstraints(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 10.dp).horizontalFadingEdges(scroll, kc.board)) {
+        Row(
+            Modifier
+                .fillMaxHeight()
+                .horizontalScroll(scroll)
+                .widthIn(min = maxWidth),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        ) {
+            MusicTarget.entries.forEach { m ->
+                val sel = m == ime.musicTarget
+                val bg by animateColorAsState(if (sel) m.color().copy(alpha = 0.22f) else kc.key.copy(alpha = 0.55f), tween(160), label = "chipBg")
+                val dot by animateDpAsState(if (sel) 8.dp else 6.dp, spring(dampingRatio = 0.5f, stiffness = 700f), label = "dot")
+                Row(
+                    Modifier.height(30.dp).clip(CircleShape).background(bg)
+                        .then(if (sel) Modifier.drawBehind {
+                            drawRoundRect(m.color().copy(alpha = 0.8f), cornerRadius = CornerRadius(size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(1.2.dp.toPx()))
+                        } else Modifier)
+                        .pressable("Link do ${m.label}", Motion.PILL) { ime.chooseMusicTarget(m) }
+                        .semantics { selected = sel }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Box(Modifier.size(dot).clip(CircleShape).background(m.color()))
+                    Spacer(Modifier.width(4.dp))
+                    Text(m.short, fontSize = 11.sp, letterSpacing = 0.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, color = if (sel) c.onSurface else kc.label, maxLines = 1, softWrap = false)
+                }
             }
         }
     }

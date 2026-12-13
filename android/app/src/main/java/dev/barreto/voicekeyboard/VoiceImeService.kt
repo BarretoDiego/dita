@@ -61,6 +61,15 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = Recorder()
+    private lateinit var audioStore: PendingAudio
+
+    /** Ditados que ainda não viraram texto (mais antigo primeiro); ficam no disco até o texto entrar no campo. */
+    var pending by mutableStateOf<List<PendingAudio.Entry>>(emptyList())
+        private set
+    /** Primeiro toque em "descartar": o segundo, em até 3 s, apaga de verdade. */
+    var discardArmed by mutableStateOf(false)
+        private set
+    private var discardJob: Job? = null
     private lateinit var prefs: Prefs
 
     var settings by mutableStateOf(AppSettings())
@@ -82,6 +91,26 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         private set
     var suggestions by mutableStateOf<List<String>>(emptyList())
         private set
+    /** Até 3 sugestões de continuação de frase (ghost text) via relay/micro-modelo. */
+    var phraseSuggestions by mutableStateOf<List<String>>(emptyList())
+        private set
+    private var phraseBaseBefore: String = ""
+    private var phraseTrimmed: Boolean = false
+    private var inlineGhostActive: Boolean = false
+    private var completeJob: Job? = null
+    private var completeGen = 0L
+    private val sessionMemory = SessionMemory()
+    private val appLabels = HashMap<String, String>()
+
+    private fun appDisplayName(pkg: String): String {
+        if (pkg.isBlank()) return ""
+        return appLabels.getOrPut(pkg) {
+            runCatching {
+                val ai = packageManager.getApplicationInfo(pkg, 0)
+                packageManager.getApplicationLabel(ai)?.toString()?.trim().orEmpty()
+            }.getOrDefault("")
+        }
+    }
     /** Há uma palavra sendo digitada (a faixa mostra sugestões, não os atalhos). */
     var typingWord by mutableStateOf(false)
         private set
@@ -120,6 +149,13 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         private set
     /** Não nulo = atalho "Buscar" aberto: as teclas escrevem a busca (Google, YouTube, música). */
     var linkQuery by mutableStateOf<String?>(null)
+        private set
+    /** Não nulo = buscando imagens na aba Figurinhas (enviar como imagem ou figurinha). */
+    var imageQuery by mutableStateOf<String?>(null)
+        private set
+    var imageSubmit by mutableStateOf(0)
+        private set
+    var imageBusy by mutableStateOf<String?>(null)
         private set
     var linkTab by mutableStateOf(LinkTab.GOOGLE)
     /** Serviço do link das músicas (o último escolhido fica guardado). */
@@ -263,6 +299,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         savedStateController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         prefs = Prefs(this)
+        audioStore = PendingAudio(java.io.File(filesDir, "pending-audio"))
+        refreshPending()
         settings = prefs.load()
         mode = settings.startMode
         recentEmojis = prefs.recentEmojis()
@@ -304,10 +342,11 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     // ---- Aprendizado ----
 
-    private fun learn(word: String, delta: Int = 1) {
+    private fun learn(word: String, delta: Int = 1, prevWord: String? = null) {
         val lex = lexicon ?: return
         if (!settings.learn || !field.learn) return
         lex.learn(word, delta)
+        if (delta > 0 && !prevWord.isNullOrBlank()) lex.learnPair(prevWord, word)
         saveJob?.cancel()
         saveJob = scope.launch {
             delay(3000)
@@ -327,9 +366,11 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         typedLetters = ""
         undoCorrection = null
         if (lastGlide != null || autoSpaced) return
-        val word = currentWord()
+        val ctx = SmartComplete.cursorContext(before(120))
+        val word = ctx.current
+        val prevWord = ctx.prev1
         if (word.isEmpty()) return
-        val newWord = if (settings.autoCorrect && field.canCorrect && word == typed) lexicon?.correction(word) else null
+        val newWord = if (settings.autoCorrect && field.canCorrect && word == typed) lexicon?.correction(word, prevWord) else null
         val ic = currentInputConnection
         if (newWord != null && ic != null) {
             val around = ic.getSurroundingText(word.length + 1, 1, 0)
@@ -344,14 +385,14 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 if (atStart && atEnd && left.endsWith(word) && ic.setSelection(start, start + word.length)) {
                     if (ic.commitText(newWord, 1)) {
                         if (separator.isNotEmpty()) undoCorrection = Correction(start, typed, newWord + separator)
-                        learn(newWord)
+                        learn(newWord, prevWord = prevWord)
                         return
                     }
                     ic.setSelection(start + word.length, start + word.length)
                 }
             }
         }
-        learn(word)
+        learn(word, prevWord = prevWord)
     }
 
     private fun undoWordCorrection(ic: android.view.inputmethod.InputConnection): Boolean {
@@ -435,7 +476,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Para gravação e transcrição sem inserir nada (troca de campo, campo de senha). */
     private fun abortDictation() {
         val p = phase
-        if (p is Phase.Recording) recorder.cancel()
+        if (p is Phase.Recording) shelveRecording()
         transcribeJob?.cancel()
         transcribeJob = null
         dictationGen = -1L
@@ -465,6 +506,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             mode = if (currentInputMethodSubtypeIsVoice()) KbMode.VOICE else settings.startMode
         }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        refreshPending()
         if (phase is Phase.Message || phase is Phase.Done) phase = Phase.Idle
         if (!settings.isConfigured) {
             phase = Phase.Message("Conecte o Dita ao computador: toque aqui", isError = true, openSettings = true)
@@ -734,9 +776,11 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        clearInlineGhost()
+        dismissPhrases()
         super.onFinishInputView(finishingInput)
         if (phase is Phase.Recording) {
-            recorder.cancel()
+            shelveRecording() // trocou de app falando: o áudio fica guardado para reenviar
             phase = Phase.Idle
         }
         level = 0f
@@ -750,7 +794,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         pendingClip.close()
         clipListener?.let { getSystemService(android.content.ClipboardManager::class.java)?.removePrimaryClipChangedListener(it) }
         clipLink.stop()
-        recorder.cancel()
+        recorder.abandon()
         scope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
@@ -760,12 +804,14 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun showKeys() {
         haptic()
-        if (phase is Phase.Recording) recorder.cancel()
+        if (phase is Phase.Recording) shelveRecording()
         // Transcrevendo: deixa terminar, o texto entra mesmo no modo teclas.
         if (phase !is Phase.Transcribing) phase = Phase.Idle
         level = 0f
         emojiQuery = null
         linkQuery = null
+        imageQuery = null
+        imageBusy = null
         panel = KbPanel.NONE
         setModeInternal(KbMode.KEYS)
     }
@@ -776,10 +822,14 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun showEmoji() {
         if (!field.emoji) return
         haptic()
+        clearInlineGhost()
+        dismissPhrases()
         emojiQuery = null
         linkQuery = null
+        imageQuery = null
+        imageBusy = null
         panel = KbPanel.NONE
-        if (phase is Phase.Recording) recorder.cancel()
+        if (phase is Phase.Recording) shelveRecording()
         if (phase !is Phase.Transcribing) phase = Phase.Idle
         mode = KbMode.EMOJI
         suggestions = emptyList()
@@ -812,6 +862,9 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun startEmojiSearch() {
         haptic()
+        clearInlineGhost()
+        dismissPhrases()
+        imageQuery = null
         emojiQuery = ""
         page = Page.LETTERS
         shift = Shift.OFF
@@ -822,6 +875,174 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         haptic()
         emojiQuery = null
         showEmoji()
+    }
+
+    /** Busca de imagens (Google/Bing/Wikimedia) direto na aba Figurinhas: enviar como imagem ou figurinha. */
+    fun startImageSearch() {
+        haptic()
+        clearInlineGhost()
+        dismissPhrases()
+        emojiQuery = null
+        linkQuery = null
+        panel = KbPanel.NONE
+        selecting = false
+        imageBusy = null
+        page = Page.LETTERS
+        shift = Shift.OFF
+        mode = KbMode.KEYS
+        imageQuery = ""
+    }
+
+    fun closeImageSearch() {
+        haptic()
+        imageQuery = null
+        imageBusy = null
+        emojiTab = 1
+        showEmoji()
+    }
+
+    fun clearImageQuery() {
+        haptic()
+        imageQuery = ""
+    }
+
+    fun sendWebImage(img: WebImage) {
+        if (imageBusy != null) return
+        haptic()
+        imageBusy = "Enviando imagem…"
+        val info = currentInputEditorInfo
+        scope.launch {
+            try {
+                val (bytes, mime) = ImageSearch.download(img)
+                val err = ImageSearch.sendAsImage(this@VoiceImeService, currentInputConnection, info, bytes, mime)
+                if (err != null) {
+                    feel(Haptic.REJECT)
+                    toast(err)
+                } else {
+                    feel(Haptic.CONFIRM)
+                    imageQuery = null
+                }
+            } catch (e: Exception) {
+                feel(Haptic.REJECT)
+                toast(e.message ?: "Não consegui enviar a imagem")
+            } finally {
+                imageBusy = null
+            }
+        }
+    }
+
+    /** Modo rápido 1-toque: remove o fundo no aparelho (ML Kit) + aplica borda branca de destaque e envia. */
+    fun sendWebImageAsCutoutSticker(img: WebImage) {
+        if (imageBusy != null) return
+        haptic()
+        imageBusy = "Recortando fundo e aplicando borda…"
+        val info = currentInputEditorInfo
+        scope.launch {
+            try {
+                val (bytes, _) = ImageSearch.download(img)
+                val orig = withContext(Dispatchers.Default) {
+                    StickerImages.decode(bytes, 1024)
+                        ?: throw IllegalArgumentException("Não consegui abrir essa imagem")
+                }
+                val subject = runCatching {
+                    cutoutStickerSubject(this@VoiceImeService, orig) { imageBusy = "Baixando recorte de fundo…" }
+                }.getOrNull()
+                val cutOk = subject != null
+                val style = StickerStyle(
+                    outlineColor = 0xFFFFFFFF.toInt(),
+                    outlineWidth = 15f,
+                    roundedCorners = !cutOk,
+                )
+                val webp = withContext(Dispatchers.Default) {
+                    StickerImporter.fromBitmap(subject ?: orig, null, style)
+                }
+                val pack = stickers.mine(false)
+                val updated = stickers.add(pack.id, webp, emptyList())
+                val item = updated.stickers.last()
+                stickerTick++
+                val err = StickerSender.send(this@VoiceImeService, currentInputConnection, info, stickers.file(pack.id, item.file))
+                if (err != null) {
+                    feel(Haptic.REJECT)
+                    toast(err)
+                } else {
+                    feel(Haptic.CONFIRM)
+                    stickers.markRecent("${pack.id}/${item.file}")
+                    imageQuery = null
+                }
+            } catch (e: Exception) {
+                feel(Haptic.REJECT)
+                toast(e.message ?: "Não consegui criar a figurinha recortada")
+            } finally {
+                imageBusy = null
+            }
+        }
+    }
+
+    /** Abre a imagem da busca direto no editor completo de figurinhas (recorte, cor da borda, balões e texto). */
+    fun editWebImageAsSticker(img: WebImage) {
+        if (imageBusy != null) return
+        haptic()
+        imageBusy = "Abrindo editor…"
+        scope.launch {
+            try {
+                val (bytes, _) = ImageSearch.download(img)
+                val file = withContext(Dispatchers.IO) {
+                    val dir = java.io.File(cacheDir, "share").apply { mkdirs() }
+                    java.io.File(dir, "edit_${System.currentTimeMillis()}.img").apply { writeBytes(bytes) }
+                }
+                imageQuery = null
+                val intent = Intent(this@VoiceImeService, StickersActivity::class.java)
+                    .putExtra(StickersActivity.EXTRA_EDIT_IMAGE_PATH, file.absolutePath)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+            } catch (e: Exception) {
+                feel(Haptic.REJECT)
+                toast(e.message ?: "Não consegui abrir a imagem no editor")
+            } finally {
+                imageBusy = null
+            }
+        }
+    }
+
+    fun sendWebImageAsSticker(img: WebImage) {
+        if (imageBusy != null) return
+        haptic()
+        imageBusy = "Criando figurinha…"
+        val info = currentInputEditorInfo
+        val s = settings
+        scope.launch {
+            try {
+                val (bytes, mime) = ImageSearch.download(img)
+                val animated = mime == "image/gif" || StickerImages.isAnimated(bytes, mime)
+                val webp = if (animated && s.isConfigured) {
+                    RelayClient.sticker(s, bytes, mime)
+                } else {
+                    withContext(Dispatchers.Default) {
+                        val bmp = StickerImages.decode(bytes, 1024)
+                            ?: throw IllegalArgumentException("Não consegui abrir essa imagem")
+                        StickerImporter.fromBitmap(bmp, null)
+                    }
+                }
+                val pack = stickers.mine(animated)
+                val updated = stickers.add(pack.id, webp, emptyList())
+                val item = updated.stickers.last()
+                stickerTick++
+                val err = StickerSender.send(this@VoiceImeService, currentInputConnection, info, stickers.file(pack.id, item.file))
+                if (err != null) {
+                    feel(Haptic.REJECT)
+                    toast(err)
+                } else {
+                    feel(Haptic.CONFIRM)
+                    stickers.markRecent("${pack.id}/${item.file}")
+                    imageQuery = null
+                }
+            } catch (e: Exception) {
+                feel(Haptic.REJECT)
+                toast(e.message ?: "Não consegui criar a figurinha")
+            } finally {
+                imageBusy = null
+            }
+        }
     }
 
     /** Pede a busca já (Enter nos resultados que vêm da rede). */
@@ -1012,7 +1233,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         if (ignoring) return
         // Segurando (falar e soltar) ou o 2º toque do modo "tocar": o gesto não terminou no mic, então nada é enviado.
         if (phase !is Phase.Recording) return
-        recorder.cancel()
+        shelveRecording() // gesto perdido, não vontade de apagar: o áudio fica guardado
         level = 0f
         dictationGen = -1L
         phase = Phase.Idle
@@ -1040,7 +1261,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             return
         }
         try {
-            recorder.start(scope) { l -> scope.launch { level = l } }
+            recorder.start(scope, audioStore.newFile()) { l -> scope.launch { level = l } }
         } catch (e: Exception) {
             phase = Phase.Message(e.message ?: "Microfone indisponível", isError = true)
             return
@@ -1048,47 +1269,191 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         pressAt = SystemClock.elapsedRealtime()
         dictationGen = sessionGen
         phase = Phase.Recording(provider, tapMode = tapMode, startedAt = pressAt)
+        // Enquanto fala: descobre qual computador pareado está no ar e com login, para enviar direto ao certo.
+        scope.launch { runCatching { RelayClient.probe(settings, provider) } }
     }
 
     private fun stopAndSend(provider: ProviderId) {
         val gen = dictationGen
         transcribeJob = scope.launch {
-            val wav = recorder.stop()
+            val file = recorder.stop()
             level = 0f
-            if (wav == null || Recorder.durationMs(wav) < MIN_AUDIO_MS) {
+            if (file == null || Recorder.durationMs(file) < MIN_AUDIO_MS) {
+                file?.delete()
                 phase = Phase.Message("Áudio curto demais", isError = false)
                 return@launch
             }
-            phase = Phase.Transcribing(provider)
-            try {
-                val result = RelayClient.transcribe(settings, provider, wav)
-                if (gen != sessionGen || !field.voice) {
-                    // O campo mudou (ou virou senha) enquanto transcrevia: o texto não entra em outro lugar.
-                    phase = Phase.Idle
-                    return@launch
-                }
-                if (result.text.isBlank()) {
-                    phase = Phase.Message("Nada reconhecido. Tente falar mais perto.", isError = false)
-                } else {
-                    insertDictation(result.text)
-                    feel(Haptic.CONFIRM)
-                    phase = Phase.Done(result.text, provider, result.elapsedMs)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                feel(Haptic.REJECT)
-                phase = Phase.Message(e.message ?: "Falha ao transcrever", isError = true)
-            }
+            // Já está no disco: só sai da lista quando o texto entrar no campo.
+            pending = pending + audioStore.entry(file)
+            transcribeAudio(file, provider, gen)
         }
+    }
+
+    /**
+     * Envia um áudio guardado e insere o texto. O arquivo só é apagado depois da inserção; em qualquer
+     * falha (rede, relay, campo que mudou, nada reconhecido) ele continua guardado para reenviar.
+     * Devolve true se o texto entrou.
+     */
+    private suspend fun transcribeAudio(file: java.io.File, provider: ProviderId, gen: Long): Boolean {
+        phase = Phase.Transcribing(provider)
+        try {
+            val wav = withContext(Dispatchers.IO) { file.readBytes() }
+            val result = RelayClient.transcribe(settings, provider, wav)
+            if (gen != sessionGen || !field.voice) {
+                // O campo mudou (ou virou senha) enquanto transcrevia: o texto não entra em outro lugar.
+                phase = Phase.Idle
+                return false
+            }
+            if (result.text.isBlank()) {
+                feel(Haptic.REJECT)
+                phase = Phase.Message("Nada reconhecido. O áudio está salvo: toque para reenviar.", isError = false)
+                return false
+            }
+            if (!insertDictation(result.text)) {
+                feel(Haptic.REJECT)
+                phase = Phase.Message("Não consegui escrever aqui. O áudio está salvo: toque para reenviar.", isError = true)
+                return false
+            }
+            discardAudio(file)
+            feel(Haptic.CONFIRM)
+            phase = Phase.Done(result.text, provider, result.elapsedMs)
+            return true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            feel(Haptic.REJECT)
+            val why = if (e is RelayException) e.message ?: "Falha ao transcrever" else "Sem conexão com o computador"
+            phase = Phase.Message("$why. O áudio está salvo: toque para reenviar.", isError = true)
+            return false
+        }
+    }
+
+    private fun discardAudio(file: java.io.File) {
+        pending = pending.filter { it.file != file }
+        audioStore.delete(file)
+    }
+
+    /** Para a gravação sem enviar e mantém o áudio no disco (troca de app, de teclado ou de campo). */
+    private fun shelveRecording() {
+        stopOnRelease = false
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val file = recorder.stop() ?: return@launch
+            if (Recorder.durationMs(file) < MIN_AUDIO_MS) file.delete() else pending = pending + audioStore.entry(file)
+        }
+    }
+
+    private fun refreshPending() {
+        scope.launch {
+            val list = withContext(Dispatchers.IO) { audioStore.list(recorder.activeFile) }
+            // Um áudio recém-parado pode ainda não ter sido listado; um recém-apagado pode ainda estar na lista.
+            pending = (list + pending.filter { k -> list.none { it.file == k.file } }).filter { it.file.exists() }.sortedBy { it.file.name }
+        }
+    }
+
+    /** Reenvia, do mais antigo para o mais novo, os áudios guardados. Para no primeiro que falhar. */
+    fun resendPending() {
+        if (phase is Phase.Recording || phase is Phase.Transcribing || !field.voice) return
+        val list = pending
+        if (list.isEmpty()) return
+        haptic()
+        disarmDiscard()
+        val gen = sessionGen
+        val provider = settings.defaultProvider
+        transcribeJob = scope.launch {
+            for (e in list) if (!transcribeAudio(e.file, provider, gen)) break
+        }
+    }
+
+    /** Descartar áudios não enviados exige dois toques: é o único jeito de perdê-los de propósito. */
+    fun discardPending() {
+        haptic()
+        if (!discardArmed) {
+            discardArmed = true
+            discardJob?.cancel()
+            discardJob = scope.launch { delay(3_000); discardArmed = false }
+            return
+        }
+        disarmDiscard()
+        val gone = pending
+        pending = emptyList()
+        phase = Phase.Idle
+        audioStore.deleteAll(gone)
+    }
+
+    private fun disarmDiscard() {
+        discardJob?.cancel()
+        discardArmed = false
     }
 
     // ---- Edição ----
 
     private fun before(n: Int): String = currentInputConnection?.getTextBeforeCursor(n, 0)?.toString() ?: ""
 
-    private fun insertDictation(raw: String) {
+    private fun after(n: Int): String = currentInputConnection?.getTextAfterCursor(n, 0)?.toString() ?: ""
+
+    private fun clearInlineGhost() {
+        if (!inlineGhostActive) return
+        inlineGhostActive = false
+        currentInputConnection?.let { ic ->
+            ic.setComposingText("", 1)
+            ic.finishComposingText()
+        }
+    }
+
+    private fun applyInlineGhost(text: String) {
+        clearInlineGhost()
+        if (!settings.inlineGhostText || field.isSecret || plainField || mode != KbMode.KEYS) return
+        if (text.isBlank() || after(1).isNotEmpty()) return
         val ic = currentInputConnection ?: return
+        val span = android.text.SpannableString(text).apply {
+            setSpan(
+                android.text.style.ForegroundColorSpan(0x66888888),
+                0,
+                length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        // newCursorPosition = 0 mantém o cursor antes do texto fantasma.
+        if (ic.setComposingText(span, 0)) inlineGhostActive = true
+    }
+
+    fun dismissPhrases() {
+        completeJob?.cancel()
+        completeGen++
+        phraseSuggestions = emptyList()
+        phraseBaseBefore = ""
+        phraseTrimmed = false
+        clearInlineGhost()
+    }
+
+    /** Aceita uma das 3 sugestões de frase (ou a sugestão fantasma principal pelo botão ⇥). */
+    fun acceptPhrase(phrase: String) {
+        val ic = currentInputConnection ?: return
+        feel(Haptic.CONFIRM)
+        clearInlineGhost()
+        val beforeText = before(120)
+        val insert = SmartComplete.textToInsert(beforeText, phrase, isTrimmed = phraseTrimmed)
+        if (insert.isEmpty()) { dismissPhrases(); return }
+        val trailing = if (field.autoSpace && !insert.last().isWhitespace()) " " else ""
+        ic.beginBatchEdit()
+        ic.commitText(insert + trailing, 1)
+        ic.endBatchEdit()
+        // Aprende os bigramas da frase aceita para melhorar ainda mais o modo offline.
+        val tokens = (beforeText.takeLast(40) + insert).split(Regex("[^\\p{L}']+")).filter { it.length >= 2 }
+        for (i in 1 until tokens.size) learn(tokens[i], prevWord = tokens[i - 1])
+        lastInserted = null
+        lastGlide = null
+        typedLetters = ""
+        undoCorrection = null
+        autoSpaced = trailing.isNotEmpty()
+        dismissPhrases()
+        if (shift == Shift.ONCE) shift = Shift.OFF
+        autoShift()
+        refreshSuggestions()
+    }
+
+    private fun insertDictation(raw: String): Boolean {
+        val ic = currentInputConnection ?: return false
         val before = before(2)
         var text = raw.trim()
         val prev = before.trimEnd()
@@ -1104,6 +1469,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         lastGlide = null
         autoSpaced = false
         text.split(Regex("[^\\p{L}'-]+")).forEach { learn(it) }
+        return true
     }
 
     fun undoLast() {
@@ -1118,6 +1484,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun backspace() {
         emojiQuery?.let { emojiQuery = it.dropLast(1); return }
         linkQuery?.let { linkQuery = it.dropLast(1); return }
+        imageQuery?.let { imageQuery = it.dropLast(1); return }
+        clearInlineGhost()
         lastInserted = null
         lastGlide = null
         autoSpaced = false
@@ -1138,6 +1506,13 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
     fun enter() {
         haptic()
+        clearInlineGhost()
+        val pkg = currentInputEditorInfo?.packageName.orEmpty()
+        if (!field.isSecret && !plainField && pkg.isNotBlank()) {
+            val draft = before(220)
+            if (draft.isNotBlank()) sessionMemory.remember(pkg, draft)
+        }
+        dismissPhrases()
         finishTypedWord("")
         lastGlide = null
         autoSpaced = false
@@ -1155,6 +1530,24 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun keyDown() = haptic()
 
     fun onKeyTap(key: Key) {
+        val iq = imageQuery
+        if (iq != null) {
+            when (key.kind) {
+                KeyKind.CHAR -> imageQuery = (iq + if (shift != Shift.OFF && key.isLetter) key.label.uppercase() else key.label).take(LINK_QUERY_MAX)
+                KeyKind.SPACE -> imageQuery = "$iq ".take(LINK_QUERY_MAX)
+                KeyKind.BACKSPACE -> imageQuery = iq.dropLast(1)
+                KeyKind.ENTER -> imageSubmit++
+                KeyKind.EMOJI -> closeImageSearch()
+                KeyKind.SHIFT -> shift = if (shift == Shift.OFF) Shift.ONCE else Shift.OFF
+                KeyKind.TO_SYMBOLS -> page = Page.SYMBOLS
+                KeyKind.TO_SYMBOLS2 -> page = Page.SYMBOLS2
+                KeyKind.TO_NUMBERS -> page = Page.NUMBERS
+                KeyKind.TO_LETTERS -> page = Page.LETTERS
+                KeyKind.NONE -> Unit
+            }
+            if (key.kind == KeyKind.CHAR && shift == Shift.ONCE) shift = Shift.OFF
+            return
+        }
         val lq = linkQuery
         if (lq != null) {
             when (key.kind) {
@@ -1218,6 +1611,8 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     fun typeText(s: String) {
         emojiQuery?.let { emojiQuery = it + s; return }
         linkQuery?.let { linkQuery = (it + s).take(LINK_QUERY_MAX); return }
+        imageQuery?.let { imageQuery = (it + s).take(LINK_QUERY_MAX); return }
+        clearInlineGhost()
         val ic = currentInputConnection ?: return
         if (field.kind == FieldKind.RAW && s.length == 1) {
             // Terminal e afins: manda como tecla, não como texto.
@@ -1248,6 +1643,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     private fun typeSpace() {
+        clearInlineGhost()
         val ic = currentInputConnection ?: return
         val now = SystemClock.uptimeMillis()
         val b = before(2)
@@ -1314,6 +1710,7 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     fun pickSuggestion(word: String) {
+        clearInlineGhost()
         typedLetters = ""
         undoCorrection = null
         haptic()
@@ -1332,11 +1729,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             ic.endBatchEdit()
             return
         }
-        val current = currentWord()
+        val ctx = SmartComplete.cursorContext(before(120))
+        val current = ctx.current
         val cased = if (current.firstOrNull()?.isUpperCase() == true) word.replaceFirstChar { it.uppercaseChar() } else word
-        ic.deleteSurroundingText(current.length, 0)
+        if (current.isNotEmpty()) ic.deleteSurroundingText(current.length, 0)
         ic.commitText(if (field.autoSpace) "$cased " else cased, 1)
-        learn(cased)
+        learn(cased, prevWord = ctx.prev1)
         ic.endBatchEdit()
         autoSpaced = field.autoSpace
         lastGlide = null
@@ -1353,26 +1751,106 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     }
 
     private fun refreshSuggestions() {
-        typingWord = lastGlide != null || currentWord().isNotEmpty()
+        val fullBefore = before(1400)
+        val ctx = SmartComplete.cursorContext(fullBefore)
+        val w = ctx.current
+        typingWord = lastGlide != null || w.isNotEmpty()
         emojiSuggestion = if (plainField || mode != KbMode.KEYS) null else {
-            val w = if (lastGlide != null) lastGlide!!.trim() else currentWord()
-            if (w.length >= 3) emojiData?.forWord(w, 1)?.firstOrNull()?.char else null
+            val ew = if (lastGlide != null) lastGlide!!.trim() else w
+            if (ew.length >= 3) emojiData?.forWord(ew, 1)?.firstOrNull()?.char else null
         }
         if (lastGlide != null) return
         val lex = lexicon
-        if (lex == null || plainField || mode != KbMode.KEYS) {
+        if (lex == null || plainField || mode != KbMode.KEYS || field.isSecret) {
             suggestions = emptyList()
+            dismissPhrases()
             return
         }
-        val w = currentWord()
-        if (w.isEmpty()) {
-            suggestions = emptyList()
-            return
+        // Camada 1 (< 2 ms, offline): autocorretor QWERTY + acentos + bigramas/trigramas locais.
+        val localList = lex.suggest(w, ctx.prev1, ctx.prev2, limit = 3)
+        suggestions = localList
+
+        // Se já temos frases em cache que batem com o que o usuário continuou digitando, apara em 0 ms.
+        if (phraseSuggestions.isNotEmpty()) {
+            val trimmed = SmartComplete.trimForTyped(phraseSuggestions, phraseBaseBefore, fullBefore)
+            if (trimmed.isNotEmpty()) {
+                val moved = fullBefore.length > phraseBaseBefore.length
+                phraseSuggestions = trimmed
+                phraseBaseBefore = fullBefore
+                if (moved) phraseTrimmed = true
+                if (settings.inlineGhostText) applyInlineGhost(SmartComplete.textToInsert(fullBefore, trimmed.first(), isTrimmed = phraseTrimmed))
+                return
+            } else {
+                phraseSuggestions = emptyList()
+                phraseBaseBefore = ""
+                phraseTrimmed = false
+                clearInlineGhost()
+            }
         }
-        val upper = w.first().isUpperCase()
-        val correction = if (field.canCorrect) lex.correction(w) else null
-        val list = (listOfNotNull(correction) + lex.complete(w, 3)).map { lex.display(it) }.map { if (upper) it.replaceFirstChar { c -> c.uppercaseChar() } else it }
-        suggestions = list.distinct().take(3)
+
+        // Camada 2 (micro-modelo / IA via relay com 3 níveis de fallback + failover de nós): dispara em pausa curta.
+        completeJob?.cancel()
+        val s = settings
+        if (!s.smartComplete || s.completeEngine == CompleteEngine.OFF || !s.isConfigured ||
+            emojiQuery != null || linkQuery != null || imageQuery != null || panel != KbPanel.NONE ||
+            fullBefore.trim().length < 3
+        ) return
+
+        val gen = ++completeGen
+        val info = currentInputEditorInfo
+        val pkg = info?.packageName.orEmpty()
+        val appName = appDisplayName(pkg)
+        val fieldLabel = info?.label?.toString().orEmpty()
+        val hint = info?.hintText?.toString().orEmpty()
+        val fieldAction = when (enterAction) {
+            EnterAction.SEARCH -> "buscar"
+            EnterAction.SEND -> "enviar mensagem"
+            EnterAction.GO -> "abrir / navegar"
+            EnterAction.NEXT, EnterAction.PREVIOUS, EnterAction.DONE -> "preencher campo"
+            EnterAction.RETURN -> if (field.multiLine) "escrever texto ou prompt" else "enviar"
+        }
+        val vocab = s.dictionaryWords.take(20)
+        val afterText = after(160)
+        completeJob = scope.launch {
+            delay(260)
+            if (gen != completeGen || mode != KbMode.KEYS || panel != KbPanel.NONE) return@launch
+            val req = CompleteRequest(
+                before = fullBefore,
+                after = afterText,
+                word = w,
+                recent = sessionMemory.recentFor(pkg),
+                app = pkg,
+                appName = appName,
+                fieldAction = fieldAction,
+                fieldLabel = fieldLabel,
+                hint = hint,
+                vocab = vocab,
+                language = s.language,
+                mode = s.completeEngine.wire,
+            )
+            val res = runCatching { RelayClient.complete(s, req) }.getOrNull() ?: return@launch
+            if (gen != completeGen || mode != KbMode.KEYS || panel != KbPanel.NONE) return@launch
+            val nowBefore = before(1400)
+            val matchedPhrases = if (nowBefore == fullBefore) {
+                phraseTrimmed = false
+                res.phrases.take(3)
+            } else {
+                phraseTrimmed = true
+                SmartComplete.trimForTyped(res.phrases, fullBefore, nowBefore).take(3)
+            }
+            if (matchedPhrases.isNotEmpty()) {
+                phraseSuggestions = matchedPhrases
+                phraseBaseBefore = nowBefore
+                if (s.inlineGhostText) applyInlineGhost(SmartComplete.textToInsert(nowBefore, matchedPhrases.first(), isTrimmed = phraseTrimmed))
+            }
+            if (nowBefore == fullBefore) {
+                val aiWords = (listOfNotNull(res.fix.takeIf { it.isNotBlank() && w.isNotBlank() }) + res.words)
+                    .map { if (w.firstOrNull()?.isUpperCase() == true) it.replaceFirstChar(Char::uppercaseChar) else it }
+                if (aiWords.isNotEmpty()) {
+                    suggestions = (aiWords + localList).distinctBy { it.lowercase() }.take(3)
+                }
+            }
+        }
     }
 
     private fun autoShift() {
@@ -1414,8 +1892,12 @@ class VoiceImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     /** Botão de atalhos da barra: abre o painel; com um painel aberto, volta às teclas (ou aos emojis). */
     fun togglePanel() {
         haptic()
+        clearInlineGhost()
+        dismissPhrases()
         emojiQuery = null
         linkQuery = null
+        imageQuery = null
+        imageBusy = null
         selecting = false
         panel = if (panel == KbPanel.NONE) KbPanel.SHORTCUTS else KbPanel.NONE
     }

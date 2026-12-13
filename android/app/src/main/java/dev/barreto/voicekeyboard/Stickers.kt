@@ -6,6 +6,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -183,37 +186,136 @@ object StickerImages {
         return false
     }
 
-    /** Encaixa no quadrado 512 com margem transparente; legenda opcional embaixo. */
-    fun compose(src: Bitmap, caption: String? = null): Bitmap {
+    /** Encaixa no quadrado 512 com margem transparente; suporta borda/outline colorido e balões de texto. */
+    fun compose(src: Bitmap, caption: String? = null, style: StickerStyle = StickerStyle()): Bitmap {
         val out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
-        val margin = 16f
-        val box = SIZE - 2 * margin
-        val scale = minOf(box / src.width, box / src.height)
+        val hasOutline = style.outlineColor != null && style.outlineWidth > 0f
+        val outlinePx = if (hasOutline) style.outlineWidth.coerceIn(4f, 28f) else 0f
+        val margin = 16f + outlinePx
+        val hasCaption = !caption.isNullOrBlank()
+        val topExtra = if (hasCaption && style.captionStyle == CaptionStyle.BUBBLE_TOP) 104f else 0f
+        val bottomExtra = if (hasCaption && (style.captionStyle == CaptionStyle.BUBBLE_BOTTOM || style.captionStyle == CaptionStyle.BUBBLE_DARK)) 92f else 0f
+        val availW = (SIZE - 2f * margin).coerceAtLeast(120f)
+        val availH = (SIZE - 2f * margin - topExtra - bottomExtra).coerceAtLeast(120f)
+        val scale = minOf(availW / src.width, availH / src.height)
         val w = src.width * scale
         val h = src.height * scale
-        val dst = RectF((SIZE - w) / 2, (SIZE - h) / 2, (SIZE + w) / 2, (SIZE + h) / 2)
-        c.drawBitmap(src, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
-        if (!caption.isNullOrBlank()) drawCaption(c, caption.trim())
+        val left = (SIZE - w) / 2f
+        val top = margin + topExtra + (availH - h) / 2f
+        val dst = RectF(left, top, left + w, top + h)
+
+        val subject = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val sc = Canvas(subject)
+        if (style.roundedCorners) {
+            val clipPath = Path().apply { addRoundRect(dst, 34f, 34f, Path.Direction.CW) }
+            sc.save()
+            sc.clipPath(clipPath)
+            sc.drawBitmap(src, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            sc.restore()
+        } else {
+            sc.drawBitmap(src, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        }
+
+        if (hasOutline) {
+            val mask = subject.extractAlpha()
+            val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = PorterDuffColorFilter(style.outlineColor!!, PorterDuff.Mode.SRC_IN)
+            }
+            val steps = 24
+            for (ring in floatArrayOf(outlinePx * 0.55f, outlinePx)) {
+                for (i in 0 until steps) {
+                    val angle = (2.0 * Math.PI * i) / steps
+                    val dx = (kotlin.math.cos(angle) * ring).toFloat()
+                    val dy = (kotlin.math.sin(angle) * ring).toFloat()
+                    c.drawBitmap(mask, dx, dy, outlinePaint)
+                }
+            }
+            mask.recycle()
+        }
+        c.drawBitmap(subject, 0f, 0f, null)
+        subject.recycle()
+
+        if (hasCaption) {
+            val clean = caption!!.trim()
+            when (style.captionStyle) {
+                CaptionStyle.MEME -> drawCaption(c, clean, style.captionColor)
+                CaptionStyle.BUBBLE_TOP -> drawSpeechBubble(c, clean, top = true, dark = false)
+                CaptionStyle.BUBBLE_BOTTOM -> drawSpeechBubble(c, clean, top = false, dark = false)
+                CaptionStyle.BUBBLE_DARK -> drawSpeechBubble(c, clean, top = false, dark = true)
+            }
+        }
         return out
     }
 
-    private fun drawCaption(c: Canvas, text: String) {
+    private fun drawCaption(c: Canvas, text: String, fillColor: Int = android.graphics.Color.WHITE) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.DEFAULT, 900, false)
             textAlign = Paint.Align.CENTER
             textSize = 64f
         }
-        while (p.measureText(text) > SIZE - 40 && p.textSize > 28f) p.textSize -= 2f
-        val y = SIZE - 36f
+        while (p.measureText(text) > SIZE - 44 && p.textSize > 26f) p.textSize -= 2f
+        val y = SIZE - 34f
         p.style = Paint.Style.STROKE
-        p.strokeWidth = p.textSize / 6
+        p.strokeWidth = p.textSize / 5.5f
         p.strokeJoin = Paint.Join.ROUND
         p.color = android.graphics.Color.BLACK
         c.drawText(text, SIZE / 2f, y, p)
         p.style = Paint.Style.FILL
-        p.color = android.graphics.Color.WHITE
+        p.color = fillColor
         c.drawText(text, SIZE / 2f, y, p)
+    }
+
+    private fun drawSpeechBubble(c: Canvas, text: String, top: Boolean, dark: Boolean) {
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, 700, false)
+            textAlign = Paint.Align.CENTER
+            textSize = 44f
+            color = if (dark) android.graphics.Color.WHITE else 0xFF18181B.toInt()
+        }
+        val maxTextW = SIZE - 96f
+        while (textPaint.measureText(text) > maxTextW && textPaint.textSize > 22f) textPaint.textSize -= 2f
+        val textW = textPaint.measureText(text)
+        val padX = 30f
+        val bubbleW = (textW + padX * 2f).coerceIn(136f, SIZE - 36f)
+        val bubbleH = (textPaint.textSize * 1.85f).coerceIn(66f, 92f)
+        val left = (SIZE - bubbleW) / 2f
+        val yTop = if (top) 16f else (SIZE - bubbleH - 18f)
+        val rect = RectF(left, yTop, left + bubbleW, yTop + bubbleH)
+        val radius = bubbleH / 2f
+
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = if (dark) 0xEE18181B.toInt() else 0xF7FFFFFF.toInt()
+        }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            strokeJoin = Paint.Join.ROUND
+            color = if (dark) 0xCCFFFFFF.toInt() else 0xFF18181B.toInt()
+        }
+
+        val tail = Path().apply {
+            val cx = SIZE / 2f
+            if (top) {
+                moveTo(cx - 16f, rect.bottom - 4f)
+                lineTo(cx, rect.bottom + 20f)
+                lineTo(cx + 16f, rect.bottom - 4f)
+            } else {
+                moveTo(cx - 16f, rect.top + 4f)
+                lineTo(cx, rect.top - 20f)
+                lineTo(cx + 16f, rect.top + 4f)
+            }
+            close()
+        }
+        c.drawPath(tail, stroke)
+        c.drawRoundRect(rect, radius, radius, stroke)
+        c.drawRoundRect(rect, radius, radius, fill)
+        c.drawPath(tail, fill)
+
+        val fm = textPaint.fontMetrics
+        val baseline = rect.centerY() - (fm.ascent + fm.descent) / 2f
+        c.drawText(text, rect.centerX(), baseline, textPaint)
     }
 
     /** WebP estático abaixo de 100 KB (limite do WhatsApp). */
@@ -228,6 +330,21 @@ object StickerImages {
         }
     }
 }
+
+enum class CaptionStyle(val label: String) {
+    MEME("Contorno"),
+    BUBBLE_TOP("Balão em cima"),
+    BUBBLE_BOTTOM("Balão embaixo"),
+    BUBBLE_DARK("Balão escuro"),
+}
+
+data class StickerStyle(
+    val outlineColor: Int? = null,
+    val outlineWidth: Float = 14f,
+    val captionStyle: CaptionStyle = CaptionStyle.MEME,
+    val captionColor: Int = android.graphics.Color.WHITE,
+    val roundedCorners: Boolean = false,
+)
 
 /** Manda a figurinha para o app aberto (WhatsApp recebe como figurinha de verdade). */
 object StickerSender {

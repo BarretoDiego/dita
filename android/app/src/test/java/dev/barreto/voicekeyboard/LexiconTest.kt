@@ -30,6 +30,44 @@ class LexiconTest {
         assertTrue(lex.contains("tailscale"))
     }
 
+    @Test fun correctsAccentsShortWordsAndQwertyTypos() {
+        assertEquals("código", lex.correction("codigo"))
+        assertEquals("horário", lex.correction("horario"))
+        assertEquals("próximo", lex.correction("proximo"))
+        assertEquals("já", lex.correction("ja"))
+        assertEquals("só", lex.correction("so"))
+        assertEquals("é", lex.correction("eh"))
+        assertEquals("que", lex.correction("qeu"))
+        assertEquals("com", lex.correction("cmo"))
+        assertEquals("como", lex.correction("comoo"))
+        assertEquals("problema", lex.correction("problmea"))
+        assertEquals("trabalhando", lex.correction("trabalhndo"))
+        // Ambiguous without context stays untouched, with verb context corrects to "está"
+        assertEquals(null, lex.correction("esta"))
+        assertEquals("está", lex.correction("esta", prevWord = "ele"))
+        assertEquals("está", lex.correction("esta", prevWord = "tudo"))
+    }
+
+    @Test fun suggestsNextWordsAndFuzzyPrefixes() {
+        val afterBom = lex.suggest("", prevWord = "bom", limit = 3)
+        assertTrue("afterBom=$afterBom", afterBom.firstOrNull() == "dia")
+        val afterAGente = lex.suggest("", prevWord = "gente", prev2Word = "a", limit = 3)
+        assertTrue("afterAGente=$afterAGente", "pode" in afterAGente && "vai" in afterAGente)
+        val fuzzyPrefix = lex.suggest("obrg", limit = 3)
+        assertTrue("fuzzyPrefix=$fuzzyPrefix", "obrigado" in fuzzyPrefix)
+        val slang = lex.suggest("vc", limit = 3)
+        assertEquals("você", slang.firstOrNull())
+    }
+
+    @Test fun learnsAndPersistsBigrams() {
+        val l = File("src/main/assets/lexicon.txt").inputStream().use { Lexicon.load(it) }
+        repeat(4) { l.learnPair("subir", "homelab") }
+        val exported = l.exportLearned()
+        val l2 = File("src/main/assets/lexicon.txt").inputStream().use { Lexicon.load(it) }
+        l2.importLearned(exported)
+        assertTrue("next=${l2.nextWords("subir")}", "homelab" in l2.nextWords("subir"))
+    }
+
     @Test fun decodesCommonWords() {
         val words = listOf(
             "você", "obrigado", "hoje", "trabalho", "teclado", "amanhã", "projeto", "fazer", "tudo", "bem",

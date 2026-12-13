@@ -9,8 +9,9 @@ import kotlinx.coroutines.withContext
 object StickerImporter {
     data class Converted(val webp: ByteArray, val animated: Boolean)
 
-    /** Foto (ou primeiro quadro) -> figurinha estática. [cutout] já vem com o fundo removido, se pedido. */
-    fun fromBitmap(src: Bitmap, caption: String?): ByteArray = StickerImages.toStaticWebp(StickerImages.compose(src, caption))
+    /** Foto (ou primeiro quadro) -> figurinha estática com borda/balão/legenda opcionais. */
+    fun fromBitmap(src: Bitmap, caption: String?, style: StickerStyle = StickerStyle()): ByteArray =
+        StickerImages.toStaticWebp(StickerImages.compose(src, caption, style))
 
     /** Qualquer arquivo -> figurinha. Animado passa pelo relay (ffmpeg no homelab). */
     suspend fun convert(settings: AppSettings, bytes: ByteArray, mime: String?): Converted = withContext(Dispatchers.Default) {

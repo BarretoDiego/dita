@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     acp, audio,
+    complete::{CompleteInput, CompleteResult, Completer},
     credentials::{ClaudeAuth, CodexAuth},
     dictionary::{self, Dictionary},
     error::{RelayError, Result},
@@ -33,6 +34,8 @@ pub struct Config {
     pub claude_keychain: bool,
     pub gemini_api_key: Option<String>,
     pub gemini_model: Option<String>,
+    pub complete_gemini_model: Option<String>,
+    pub complete_local_model: Option<String>,
     pub local_model_path: Option<String>,
     pub ffmpeg_bin: Option<String>,
     pub default_language: String,
@@ -49,6 +52,7 @@ pub struct Core {
     pub codex: Arc<CodexAuth>,
     claude: Arc<ClaudeAuth>,
     gemini: Gemini,
+    completer: Completer,
     local: Arc<Local>,
     writer: PostProcessor,
     server_dict: Dictionary,
@@ -93,7 +97,13 @@ impl Core {
                 cfg.claude_config_dir.clone(),
                 cfg.claude_keychain,
             )),
-            gemini: Gemini::new(cfg.gemini_api_key, cfg.gemini_model),
+            gemini: Gemini::new(cfg.gemini_api_key.clone(), cfg.gemini_model),
+            completer: Completer::new(
+                cfg.gemini_api_key,
+                cfg.complete_gemini_model,
+                cfg.writing.ollama_url.clone(),
+                cfg.complete_local_model,
+            ),
             local: Arc::new(Local::new(cfg.local_model_path)),
             writer: PostProcessor {
                 model: cfg
@@ -357,6 +367,12 @@ impl Core {
                 503,
             )),
         }
+    }
+
+    pub async fn complete(&self, input: &CompleteInput) -> Result<CompleteResult> {
+        self.completer
+            .complete(&self.http, &self.codex, &self.writer, input)
+            .await
     }
 
     pub async fn dispose(&self) {

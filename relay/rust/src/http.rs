@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::{
     clips::{self, ClipBox},
+    complete,
     core::{Core, PROVIDERS, TranscribeInput},
     error::{RelayError, Result},
     js,
@@ -35,7 +36,8 @@ pub const PAIR_CONTRACT_VERSION: &str = "3";
 const MAX_AUDIO: usize = 25 * 1024 * 1024;
 const MAX_STICKER: usize = 25 * 1024 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
-const ROUTES: [&str; 12] = [
+const ROUTES: [&str; 13] = [
+    "/v1/complete",
     "/v1/rewrite",
     "/v1/rewrite/models",
     "/v1/providers",
@@ -642,6 +644,12 @@ async fn route(
             401,
             json!({ "error": "unauthorized", "message": "Token inválido" }),
         );
+    }
+    if path == "/v1/complete" && method == Method::POST {
+        let payload = read_json(body, complete::MAX_BODY_BYTES, deadline).await?;
+        let input = complete::parse_request(&payload)?;
+        let out = app.core.complete(&input).await?;
+        return ok_json(out.to_json());
     }
     if path == "/v1/rewrite/models" && method == Method::GET {
         let agent = query_get(url, "agent")

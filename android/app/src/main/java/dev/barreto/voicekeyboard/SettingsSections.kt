@@ -134,7 +134,28 @@ internal fun KeyboardPane(s: AppSettings, onChange: (AppSettings) -> Unit, resum
             }
         }
         Group("Digitação") {
-            SwitchRow(Icons.Outlined.AutoFixHigh, "Correção automática", "Corrige a palavra ao tocar espaço, pontuação ou Enter.", s.autoCorrect) { onChange(s.copy(autoCorrect = it)) }
+            SwitchRow(Icons.Outlined.AutoFixHigh, "Correção automática", "Corrige acentos, teclas vizinhas e transposições ao tocar espaço, pontuação ou Enter.", s.autoCorrect) { onChange(s.copy(autoCorrect = it)) }
+            RowDivider()
+            SwitchRow(Icons.Outlined.Psychology, "Autocomplete de frases", "Sugere até 3 continuações enquanto você pausa, usando o contexto da conversa.", s.smartComplete) { onChange(s.copy(smartComplete = it)) }
+            if (s.smartComplete) {
+                RowDivider()
+                LabeledRow(Icons.Outlined.AutoFixHigh, "Motor de autocomplete", s.completeEngine.detail) {
+                    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { open = true }) { Text(s.completeEngine.label) }
+                        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            CompleteEngine.entries.forEach { eng ->
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("${eng.label} · ${eng.detail}") },
+                                    onClick = { open = false; onChange(s.copy(completeEngine = eng)) },
+                                )
+                            }
+                        }
+                    }
+                }
+                RowDivider()
+                SwitchRow(Icons.Outlined.Edit, "Texto fantasma no campo (experimental)", "Mostra a continuação transparente direto no campo além da faixa acima do teclado.", s.inlineGhostText) { onChange(s.copy(inlineGhostText = it)) }
+            }
             RowDivider()
             SwitchRow(Icons.Outlined.Gesture, "Deslizar para digitar", "Passe o dedo pelas letras.", s.glide) { onChange(s.copy(glide = it)) }
             RowDivider()
@@ -317,6 +338,11 @@ internal fun ServerPane(
                 s.availableComputers.forEach { pc ->
                     ServerChoice(pc.label, pc.url == s.computer.url) { onChange(s.useComputer(pc)) }
                 }
+                if (s.availableComputers.size > 1) SwitchRow(
+                    Icons.Outlined.SwapHoriz, "Trocar de computador se falhar",
+                    "Se o escolhido estiver desligado, fora da rede ou sem login do Codex, o ditado tenta os outros pareados, na ordem da lista.",
+                    s.computerFailover,
+                ) { onChange(s.copy(computerFailover = it)) }
             }
         }
         // Por aparelho (fora do perfil): cada celular decide se recebe o que o computador copia.

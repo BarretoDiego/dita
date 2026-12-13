@@ -25,6 +25,8 @@ data class AppSettings(
     val pairedName: String = "",
     val token: String = BuildConfig.RELAY_TOKEN,
     val savedComputers: List<SavedComputer> = emptyList(),
+    /** Se o computador escolhido não responder (ou não conseguir transcrever), tenta os outros pareados. */
+    val computerFailover: Boolean = true,
     val clipServer: String = SavedComputer.bundled().takeIf { it.configured }?.url.orEmpty(),
     val defaultProvider: ProviderId = ProviderId.CHATGPT,
     val language: String = "pt-BR",
@@ -38,6 +40,11 @@ data class AppSettings(
     val rewriteEnabled: Boolean = true,
     val rewriteAgent: WritingAgent = WritingAgent.SERVER,
     val autoCorrect: Boolean = true,
+    /** Autocomplete inteligente de frases (3 sugestões + ghost text) via relay com fallback automático. */
+    val smartComplete: Boolean = true,
+    val completeEngine: CompleteEngine = CompleteEngine.AUTO,
+    /** Espelha a sugestão principal como texto fantasma transparente dentro do campo (experimental). */
+    val inlineGhostText: Boolean = false,
     val haptics: Boolean = true,
     val learn: Boolean = true,
     /** Logins do serviço de preenchimento (Bitwarden) na barra do teclado. */
@@ -125,7 +132,7 @@ fun colorLong(c: androidx.compose.ui.graphics.Color): Long = (c.toArgb().toLong(
 
 /** Quantas palavras o teclado já aprendeu (linhas do arquivo). */
 fun learnedWordCount(filesDir: java.io.File): Int =
-    java.io.File(filesDir, LEARNED_FILE).takeIf { it.exists() }?.readLines()?.count { it.isNotBlank() } ?: 0
+    java.io.File(filesDir, LEARNED_FILE).takeIf { it.exists() }?.readLines()?.count { it.isNotBlank() && !it.startsWith("#B\t") } ?: 0
 
 enum class KbMode { KEYS, VOICE, EMOJI }
 enum class OpenIn { KEYS, VOICE, LAST }
@@ -156,6 +163,7 @@ class Prefs(context: Context) {
             pairedName = sp.getString("pairedName", "") ?: "",
             token = sp.getString("token", null)?.takeIf { it.isNotBlank() } ?: d.token.takeIf { url.trimEnd('/') == d.relayUrl.trimEnd('/') }.orEmpty(),
             savedComputers = SavedComputer.decode(sp.getString("computers", "[]") ?: "[]"),
+            computerFailover = sp.getBoolean("failover", d.computerFailover),
             clipServer = sp.getString("clipServer", d.clipServer) ?: d.clipServer,
             defaultProvider = ProviderId.fromWire(sp.getString("default", null)) ?: d.defaultProvider,
             language = sp.getString("language", d.language) ?: d.language,
@@ -167,6 +175,9 @@ class Prefs(context: Context) {
             rewriteEnabled = sp.getBoolean("rewriteEnabled", d.rewriteEnabled),
             rewriteAgent = WritingAgent.fromWire(sp.getString("rewriteAgent", null)),
             autoCorrect = sp.getBoolean("autoCorrect", d.autoCorrect),
+            smartComplete = sp.getBoolean("smartComplete", d.smartComplete),
+            completeEngine = CompleteEngine.fromWire(sp.getString("completeEngine", d.completeEngine.wire)),
+            inlineGhostText = sp.getBoolean("inlineGhostText", d.inlineGhostText),
             glide = sp.getBoolean("glide", d.glide),
             haptics = sp.getBoolean("haptics", d.haptics),
             learn = sp.getBoolean("learn", d.learn),
@@ -242,7 +253,8 @@ class Prefs(context: Context) {
             putString("pinFp", s.pinFp)
             putString("pairedName", s.pairedName)
             putString("token", s.token.trim())
-            putString("computers", SavedComputer.encode(s.availableComputers))
+            putString("computers", SavedComputer.encode(s.knownComputers))
+            putBoolean("failover", s.computerFailover)
             putString("clipServer", s.clipServer)
             putString("default", s.defaultProvider.wire)
             putString("language", s.language.trim().ifBlank { "pt-BR" })
@@ -253,6 +265,9 @@ class Prefs(context: Context) {
             putBoolean("rewriteEnabled", s.rewriteEnabled)
             putString("rewriteAgent", s.rewriteAgent.wire)
             putBoolean("autoCorrect", s.autoCorrect)
+            putBoolean("smartComplete", s.smartComplete)
+            putString("completeEngine", s.completeEngine.wire)
+            putBoolean("inlineGhostText", s.inlineGhostText)
             putBoolean("glide", s.glide)
             putBoolean("haptics", s.haptics)
             putBoolean("learn", s.learn)

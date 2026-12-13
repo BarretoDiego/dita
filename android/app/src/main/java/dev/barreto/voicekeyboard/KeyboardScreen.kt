@@ -28,6 +28,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -37,6 +38,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -48,13 +50,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import androidx.compose.material.icons.automirrored.filled.KeyboardTab
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.graphics.graphicsLayer
@@ -79,7 +84,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -178,10 +187,29 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
             exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 600f), shrinkTowards = Alignment.Bottom) +
                 androidx.compose.animation.fadeOut(tween(120)),
         ) { LinkResultsBand(ime) }
+        // Busca de imagens na aba Figurinhas: grade acima do teclado para enviar como imagem ou figurinha.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = ime.imageQuery != null,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 480f), expandFrom = Alignment.Bottom) +
+                androidx.compose.animation.fadeIn(tween(180)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 600f), shrinkTowards = Alignment.Bottom) +
+                androidx.compose.animation.fadeOut(tween(120)),
+        ) { ImageResultsBand(ime) }
+        // Autocomplete inteligente de frases (até 3 continuações com aspecto fantasma + botão ⇥ aceitar).
+        androidx.compose.animation.AnimatedVisibility(
+            visible = ime.phraseSuggestions.isNotEmpty() && ime.panel == KbPanel.NONE && ime.mode == KbMode.KEYS &&
+                ime.emojiQuery == null && ime.linkQuery == null && ime.imageQuery == null,
+            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.spring(dampingRatio = 0.88f, stiffness = 540f), expandFrom = Alignment.Bottom) +
+                androidx.compose.animation.fadeIn(tween(140)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(dampingRatio = 0.92f, stiffness = 640f), shrinkTowards = Alignment.Bottom) +
+                androidx.compose.animation.fadeOut(tween(90)),
+        ) { PhraseCompletionBand(ime) }
         if (ime.emojiQuery != null) {
             EmojiSearchStrip(ime)
         } else if (ime.linkQuery != null) {
             LinkSearchStrip(ime)
+        } else if (ime.imageQuery != null) {
+            ImageSearchStrip(ime)
         } else {
             Row(Modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val mic: @Composable () -> Unit = {
@@ -281,7 +309,80 @@ private fun KeysMode(ime: VoiceImeService, shared: SharedTransitionScope, anim: 
     }
 }
 
-/** Aviso curto no lugar das sugestões (some sozinho): o que não deu certo e o que fazer. */
+/**
+ * Faixa de autocomplete de frases acima das sugestões: mostra a sugestão principal em aspecto
+ * fantasma (opacidade suave) + botão ⇥ para aceitar, mais até 2 alternativas roláveis.
+ */
+@Composable
+private fun PhraseCompletionBand(ime: VoiceImeService) {
+    val phrases = ime.phraseSuggestions
+    if (phrases.isEmpty()) return
+    val kc = LocalKeyColors.current
+    val c = MaterialTheme.colorScheme
+    val scroll = rememberScrollState()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Botão rápido ⇥ para aceitar a frase fantasma principal com 1 toque.
+        Box(
+            Modifier
+                .height(30.dp)
+                .clip(CircleShape)
+                .background(c.secondary)
+                .pressable("Aceitar frase: ${phrases.first()}", Motion.PILL) { ime.acceptPhrase(phrases.first()) }
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardTab, null, tint = c.onSecondary, modifier = Modifier.size(16.dp))
+        }
+        Spacer(Modifier.width(6.dp))
+        Row(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .horizontalFadingEdges(scroll, kc.board)
+                .horizontalScroll(scroll),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            phrases.forEachIndexed { idx, phrase ->
+                val isPrimary = idx == 0
+                Row(
+                    Modifier
+                        .height(30.dp)
+                        .clip(CircleShape)
+                        .background(if (isPrimary) kc.key.copy(alpha = 0.72f) else kc.key.copy(alpha = 0.42f))
+                        .pressable("Inserir frase: $phrase", Motion.PILL) { ime.acceptPhrase(phrase) }
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "…$phrase",
+                        fontSize = 13.sp,
+                        fontFamily = LocalKeyFont.current,
+                        color = kc.label.copy(alpha = if (isPrimary) 0.76f else 0.58f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .pressable("Dispensar sugestões de frase", Motion.ICON, onClick = ime::dismissPhrases),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Close, null, tint = kc.onBoardHint, modifier = Modifier.size(15.dp))
+        }
+    }
+}
+
 @Composable
 private fun StripNotice(text: String, modifier: Modifier) {
     val kc = LocalKeyColors.current
@@ -454,21 +555,44 @@ private fun VoiceMode(ime: VoiceImeService, shared: SharedTransitionScope, anim:
     val hintH = if (dims.body < 200.dp) 40.dp else 56.dp
     val micBox = (dims.body - hintH).coerceAtMost(150.dp)
     Column(Modifier.fillMaxWidth()) {
-        // Barra: voltar às teclas · motores · configurações
-        Box(Modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp)) {
-            val right = ime.settings.toggleRight
-            StripIcon(
-                Icons.Outlined.Keyboard, "Voltar às teclas",
-                Modifier.align(if (right) Alignment.CenterEnd else Alignment.CenterStart),
-                onLongClick = ime::showPicker,
-                onClick = ime::showKeys,
-            )
-            Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ime.settings.keyboardProviders.forEach { p ->
-                    ProviderChip(p, selected = p == ime.settings.defaultProvider) { ime.selectProvider(p) }
+        // Barra: voltar às teclas · motores · configurações (motores rolam se a tela for estreita ou fonte grande).
+        val kc = LocalKeyColors.current
+        val right = ime.settings.toggleRight
+        Row(
+            Modifier.fillMaxWidth().height(LocalKbDims.current.strip).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val keysBtn: @Composable () -> Unit = {
+                StripIcon(
+                    Icons.Outlined.Keyboard, "Voltar às teclas",
+                    onLongClick = ime::showPicker,
+                    onClick = ime::showKeys,
+                )
+            }
+            val gearBtn: @Composable () -> Unit = {
+                StripIcon(Icons.Outlined.Settings, "Configurações do Dita", onClick = ime::openSettings)
+            }
+            if (right) gearBtn() else keysBtn()
+            val scroll = rememberScrollState()
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxHeight().horizontalFadingEdges(scroll, kc.board),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxHeight()
+                        .horizontalScroll(scroll)
+                        .widthIn(min = maxWidth)
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ime.settings.keyboardProviders.forEach { p ->
+                        ProviderChip(p, selected = p == ime.settings.defaultProvider) { ime.selectProvider(p) }
+                    }
                 }
             }
-            StripIcon(Icons.Outlined.Settings, "Configurações do Dita", Modifier.align(if (right) Alignment.CenterStart else Alignment.CenterEnd), onClick = ime::openSettings)
+            if (right) keysBtn() else gearBtn()
         }
         Column(body, horizontalAlignment = Alignment.CenterHorizontally) {
             with(anim) {
@@ -500,11 +624,39 @@ private fun ProviderChip(p: ProviderId, selected: Boolean, onClick: () -> Unit) 
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.height(32.dp).clip(CircleShape).background(bg).padding(horizontal = 14.dp),
+            Modifier.height(32.dp).clip(CircleShape).background(bg).padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(p.short, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = fg)
+            Text(
+                p.short, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg, maxLines = 1, softWrap = false,
+            )
         }
+    }
+}
+
+/** Suaviza as bordas de uma faixa rolável quando há mais opções para o lado. */
+internal fun Modifier.horizontalFadingEdges(
+    scroll: ScrollState,
+    edgeColor: Color,
+    edgeWidth: androidx.compose.ui.unit.Dp = 14.dp,
+): Modifier = drawWithContent {
+    drawContent()
+    val w = edgeWidth.toPx().coerceAtMost(size.width / 3f)
+    if (w <= 0f) return@drawWithContent
+    if (scroll.canScrollBackward) {
+        drawRect(
+            brush = Brush.horizontalGradient(listOf(edgeColor, Color.Transparent), startX = 0f, endX = w),
+            topLeft = Offset.Zero,
+            size = Size(w, size.height),
+        )
+    }
+    if (scroll.canScrollForward) {
+        drawRect(
+            brush = Brush.horizontalGradient(listOf(Color.Transparent, edgeColor), startX = size.width - w, endX = size.width),
+            topLeft = Offset(size.width - w, 0f),
+            size = Size(w, size.height),
+        )
     }
 }
 
@@ -513,6 +665,9 @@ private fun ProviderChip(p: ProviderId, selected: Boolean, onClick: () -> Unit) 
 @Composable
 private fun Hint(ime: VoiceImeService, height: androidx.compose.ui.unit.Dp, modifier: Modifier) {
     val phase = ime.phase
+    val pending = ime.pending
+    // Áudio guardado que não virou texto: tocar no aviso reenvia; a lixeira descarta (dois toques).
+    val canResend = pending.isNotEmpty() && (phase is Phase.Idle || (phase is Phase.Message && !phase.openSettings))
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(phase) {
         while (phase is Phase.Recording) {
@@ -531,18 +686,19 @@ private fun Hint(ime: VoiceImeService, height: androidx.compose.ui.unit.Dp, modi
         is Phase.Transcribing -> "Escrevendo com ${phase.provider.short}…" to kc.onBoardHint
         is Phase.Done -> "“${phase.text}”" to kc.onBoardHint
         is Phase.Message -> phase.text to (if (phase.isError) c.error else kc.onBoardHint)
-        Phase.Idle -> "Toque para falar ou segure enquanto fala" to kc.onBoardHint
+        Phase.Idle -> if (pending.isEmpty()) "Toque para falar ou segure enquanto fala" to kc.onBoardHint else pendingHint(pending.size) to kc.onBoard
     }
     val animColor by animateColorAsState(color, tween(220), label = "hintColor")
     // Troca de estado (ouvindo → escrevendo → texto) desliza de leve; o cronômetro só atualiza o número.
+    Box(modifier.fillMaxWidth().height(height)) {
     AnimatedContent(
-        targetState = phase::class to ((phase as? Phase.Message)?.text ?: (phase as? Phase.Done)?.text),
+        targetState = Triple(phase::class, (phase as? Phase.Message)?.text ?: (phase as? Phase.Done)?.text, pending.size),
         transitionSpec = { (fadeIn(tween(180, delayMillis = 40)) + slideInVertically(tween(220)) { it / 4 }) togetherWith (fadeOut(tween(100)) + slideOutVertically(tween(160)) { -it / 6 }) },
         label = "hint",
-        modifier = modifier.fillMaxWidth().height(height),
+        modifier = Modifier.fillMaxSize(),
     ) { _ ->
         Text(
-            text,
+            if (canResend && ime.discardArmed) "Toque na lixeira de novo para apagar ${if (pending.size == 1) "o áudio" else "os ${pending.size} áudios"}" else text,
             color = animColor,
             fontFamily = BrandFont,
             fontWeight = FontWeight(600),
@@ -553,11 +709,29 @@ private fun Hint(ime: VoiceImeService, height: androidx.compose.ui.unit.Dp, modi
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .then(if (phase is Phase.Message && phase.openSettings) Modifier.combinedClickable(onClick = ime::openSettings) else Modifier),
+                .padding(start = 20.dp, end = if (canResend) 56.dp else 20.dp, top = 8.dp, bottom = 8.dp)
+                .then(
+                    when {
+                        phase is Phase.Message && phase.openSettings -> Modifier.combinedClickable(onClick = ime::openSettings)
+                        canResend -> Modifier.combinedClickable(onClickLabel = "Reenviar áudio", onClick = ime::resendPending)
+                        else -> Modifier
+                    },
+                ),
         )
     }
+    if (canResend) {
+        StripIcon(
+            Icons.Outlined.DeleteOutline,
+            if (ime.discardArmed) "Confirmar: apagar áudio não enviado" else "Descartar áudio não enviado",
+            Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
+            onClick = ime::discardPending,
+        )
+    }
+    }
 }
+
+private fun pendingHint(n: Int) =
+    if (n == 1) "1 áudio não enviado: toque para reenviar" else "$n áudios não enviados: toque para reenviar"
 
 @Composable
 private fun MicRow(ime: VoiceImeService, shared: SharedTransitionScope, anim: AnimatedVisibilityScope, micBox: androidx.compose.ui.unit.Dp) {

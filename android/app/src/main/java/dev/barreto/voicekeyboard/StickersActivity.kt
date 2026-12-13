@@ -15,8 +15,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -94,8 +97,13 @@ class StickersActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         prefetchCutout(this)
+        val initialImagePath = intent?.getStringExtra(EXTRA_EDIT_IMAGE_PATH)
         val look = Prefs(this).load().appearance
-        setContent { VoiceTheme(look.mode, look, forApp = true) { StickersScreen(onBack = ::finish) } }
+        setContent { VoiceTheme(look.mode, look, forApp = true) { StickersScreen(initialImagePath = initialImagePath, onBack = ::finish) } }
+    }
+
+    companion object {
+        const val EXTRA_EDIT_IMAGE_PATH = "dev.barreto.dita.EDIT_IMAGE_PATH"
     }
 }
 
@@ -135,7 +143,12 @@ private suspend fun ensureCutoutModule(ctx: android.content.Context, onDownloadi
     }
 }
 
-/** Recorta a pessoa/objeto principal (ML Kit, no aparelho). */
+/** Recorta a pessoa/objeto principal (ML Kit, no aparelho) — reutilizado pelo editor e pelo modo rápido 1-toque. */
+internal suspend fun cutoutStickerSubject(ctx: android.content.Context, bmp: Bitmap, onDownloading: () -> Unit = {}): Bitmap {
+    ensureCutoutModule(ctx, onDownloading)
+    return withContext(Dispatchers.Default) { cutout(bmp) }
+}
+
 private suspend fun cutout(bmp: Bitmap): Bitmap = suspendCancellableCoroutine { cont ->
     segmenter().process(InputImage.fromBitmap(bmp, 0))
         .addOnSuccessListener { r ->
@@ -167,7 +180,7 @@ object StickerThumbs {
 private data class Draft(val bitmap: Bitmap)
 
 @Composable
-private fun StickersScreen(onBack: () -> Unit) {
+private fun StickersScreen(initialImagePath: String? = null, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { StickerStore(ctx) }
@@ -176,6 +189,7 @@ private fun StickersScreen(onBack: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf(0f) }
     var draft by remember { mutableStateOf<Draft?>(null) }
+    var openedFromKeyboard by remember { mutableStateOf(false) }
     var browse by remember { mutableStateOf<PackSource?>(null) }
     var preview by remember { mutableStateOf<RemotePack?>(null) }
     var showLink by remember { mutableStateOf(false) }
@@ -183,6 +197,22 @@ private fun StickersScreen(onBack: () -> Unit) {
     val scroll = rememberScrollState()
     fun refresh() { packs = store.packs() }
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+
+    LaunchedEffect(initialImagePath) {
+        if (!initialImagePath.isNullOrBlank()) {
+            val f = java.io.File(initialImagePath)
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching { StickerImages.decode(f.readBytes(), 1024) }.getOrNull()
+            }
+            if (bmp != null) {
+                openedFromKeyboard = true
+                draft = Draft(bmp)
+            } else {
+                toast("Não deu para abrir essa imagem")
+            }
+            withContext(Dispatchers.IO) { runCatching { f.delete() } }
+        }
+    }
 
     suspend fun readUri(uri: Uri): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
         val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
@@ -315,14 +345,20 @@ private fun StickersScreen(onBack: () -> Unit) {
     draft?.let { d ->
         PhotoEditor(
             d.bitmap,
-            onDismiss = { draft = null },
-            onSave = { bmp, caption, emoji ->
+            onDismiss = {
+                draft = null
+                if (openedFromKeyboard) onBack()
+            },
+            onSave = { bmp, caption, emoji, style ->
                 scope.launch {
-                    val webp = withContext(Dispatchers.Default) { StickerImporter.fromBitmap(bmp, caption) }
-                    store.add(store.mine(false).id, webp, listOfNotNull(emoji.takeIf { it.isNotBlank() }))
+                    val webp = withContext(Dispatchers.Default) { StickerImporter.fromBitmap(bmp, caption, style) }
+                    val pack = store.mine(false)
+                    val updated = store.add(pack.id, webp, listOfNotNull(emoji.takeIf { it.isNotBlank() }))
+                    updated.stickers.lastOrNull()?.let { store.markRecent("${pack.id}/${it.file}") }
                     refresh()
                     draft = null
-                    toast("Figurinha criada")
+                    toast(if (openedFromKeyboard) "Figurinha salva em Recentes — pronta para enviar" else "Figurinha criada")
+                    if (openedFromKeyboard) onBack()
                 }
             },
         )
@@ -432,11 +468,34 @@ private fun PackCard(
     }
 }
 
+private val OUTLINE_SWATCHES: List<Pair<String, Int?>> = listOf(
+    "Sem" to null,
+    "Branco" to 0xFFFFFFFF.toInt(),
+    "Preto" to 0xFF18181B.toInt(),
+    "Amarelo" to 0xFFFFD43B.toInt(),
+    "Rosa" to 0xFFFF4D8D.toInt(),
+    "Azul" to 0xFF38BDF8.toInt(),
+    "Verde" to 0xFF4ADE80.toInt(),
+    "Laranja" to 0xFFFF7A2F.toInt(),
+)
+
+private val OUTLINE_WIDTHS: List<Pair<String, Float>> = listOf(
+    "Fina" to 9f,
+    "Média" to 15f,
+    "Grossa" to 22f,
+)
+
 @Composable
-private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap, String, String) -> Unit) {
-    val scope = rememberCoroutineScope()
+private fun PhotoEditor(
+    original: Bitmap,
+    onDismiss: () -> Unit,
+    onSave: (Bitmap, String, String, StickerStyle) -> Unit,
+) {
     val ctx = LocalContext.current
     var removeBg by remember { mutableStateOf(true) }
+    var outlineColor by remember { mutableStateOf<Int?>(0xFFFFFFFF.toInt()) }
+    var outlineWidth by remember { mutableStateOf(15f) }
+    var captionStyle by remember { mutableStateOf(CaptionStyle.MEME) }
     var cut by remember { mutableStateOf<Bitmap?>(null) }
     var working by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -446,9 +505,7 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
         if (removeBg && cut == null) {
             working = true
             cut = try {
-                ensureCutoutModule(ctx) { status = "Baixando o recorte de fundo (só na primeira vez)…" }
-                status = "Recortando…"
-                withContext(Dispatchers.Default) { cutout(original) }
+                cutoutStickerSubject(ctx, original) { status = "Baixando o recorte de fundo (só na primeira vez)…" }
             } catch (e: Exception) {
                 Toast.makeText(ctx, "Recorte indisponível: ${e.message}", Toast.LENGTH_LONG).show()
                 removeBg = false
@@ -459,18 +516,26 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
         }
     }
     val src = if (removeBg) cut ?: original else original
-    // A legenda é desenhada fora da thread principal (e espera a digitação parar um instante).
-    val preview by produceState<ImageBitmap?>(null, src, caption) {
-        if (value != null) kotlinx.coroutines.delay(120)
-        value = withContext(Dispatchers.Default) { StickerImages.compose(src, caption).asImageBitmap() }
+    val style = remember(outlineColor, outlineWidth, captionStyle, removeBg) {
+        StickerStyle(
+            outlineColor = outlineColor,
+            outlineWidth = outlineWidth,
+            captionStyle = captionStyle,
+            roundedCorners = !removeBg && outlineColor != null,
+        )
+    }
+    // A prévia com borda/balão/legenda roda fora da thread principal.
+    val preview by produceState<ImageBitmap?>(null, src, caption, style) {
+        if (value != null) kotlinx.coroutines.delay(90)
+        value = withContext(Dispatchers.Default) { StickerImages.compose(src, caption, style).asImageBitmap() }
     }
     val c = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
-            Text("Nova figurinha", style = MaterialTheme.typography.headlineSmall)
+            Text("Editar figurinha", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(12.dp))
             Box(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Radii.card)).background(c.surfaceContainerHigh),
+                Modifier.fillMaxWidth().aspectRatio(1.1f).clip(RoundedCornerShape(Radii.card)).background(c.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
                 androidx.compose.animation.Crossfade(preview, label = "preview") { img -> if (img != null) Image(img, "Prévia", Modifier.fillMaxSize().padding(12.dp)) }
@@ -479,20 +544,66 @@ private fun PhotoEditor(original: Bitmap, onDismiss: () -> Unit, onSave: (Bitmap
                     status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp).background(c.surfaceContainerHigh, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp)) }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Recortar o fundo", style = MaterialTheme.typography.bodyLarge)
-                    Text("Feito no celular, a foto não sai daqui", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                    Text("Feito no celular, a imagem não sai daqui", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
                 }
                 Switch(checked = removeBg, onCheckedChange = { removeBg = it })
             }
-            OutlinedTextField(caption, { caption = it.take(40) }, label = { Text("Legenda (opcional)") }, singleLine = true, shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth())
+
+            // Cor e espessura da borda (outline de destaque)
+            Text("Borda de destaque", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OUTLINE_SWATCHES.forEach { (label, argb) ->
+                    val sel = outlineColor == argb
+                    if (argb == null) {
+                        FilterChip(selected = sel, onClick = { outlineColor = null }, label = { Text(label) })
+                    } else {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(androidx.compose.ui.graphics.Color(argb))
+                                .border(if (sel) 3.dp else 1.dp, if (sel) c.primary else c.outlineVariant, CircleShape)
+                                .clickable { outlineColor = argb },
+                        )
+                    }
+                }
+            }
+            if (outlineColor != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OUTLINE_WIDTHS.forEach { (label, w) ->
+                        FilterChip(selected = outlineWidth == w, onClick = { outlineWidth = w }, label = { Text(label) })
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(caption, { caption = it.take(44) }, label = { Text("Texto ou fala no balão (opcional)") }, singleLine = true, shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth())
+            if (caption.isNotBlank()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CaptionStyle.entries.forEach { st ->
+                        FilterChip(selected = captionStyle == st, onClick = { captionStyle = st }, label = { Text(st.label) })
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(emoji, { emoji = it.take(8) }, label = { Text("Emoji que ela representa") }, placeholder = { Text("😂") }, singleLine = true, shape = RoundedCornerShape(Radii.field), modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text("Cancelar") }
                 Spacer(Modifier.width(8.dp))
-                Button(enabled = !working, onClick = { onSave(src, caption, emoji) }) { Text("Salvar figurinha") }
+                Button(enabled = !working, onClick = { onSave(src, caption, emoji, style) }) { Text("Salvar figurinha") }
             }
             Spacer(Modifier.navigationBarsPadding().imePadding())
         }

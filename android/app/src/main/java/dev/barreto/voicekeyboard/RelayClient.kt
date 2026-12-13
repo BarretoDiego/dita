@@ -2,6 +2,9 @@ package dev.barreto.voicekeyboard
 
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
@@ -15,6 +18,9 @@ data class ProviderState(val id: String, val label: String, val ok: Boolean, val
 class RelayException(message: String, val status: Int = 0) : IOException(message)
 
 object RelayClient {
+    /** Quem está fora do ar ou sem login agora (ver [RouteBoard]). */
+    val routes = RouteBoard()
+
     /** Último endereço que respondeu; tentado primeiro. */
     @Volatile private var lastGood: String? = null
 
@@ -123,12 +129,12 @@ object RelayClient {
         Unit
     }
 
-    private fun open(settings: AppSettings, path: String): HttpURLConnection {
+    private fun open(settings: AppSettings, path: String, connectMs: Int = 10_000): HttpURLConnection {
         val base = settings.relayUrl.trim().trimEnd('/')
         val url = URL(base + path)
         return (url.openConnection() as HttpURLConnection).apply {
             Pairing.secure(this, base, settings.pinFp.ifBlank { null })
-            connectTimeout = 10_000
+            connectTimeout = connectMs
             readTimeout = 120_000
             setRequestProperty("Authorization", "Bearer ${settings.token.trim()}")
             setRequestProperty("Accept", "application/json")
@@ -168,7 +174,12 @@ object RelayClient {
     }
 
     suspend fun rewrite(settings0: AppSettings, text: String, agent: String, tone: WritingTone, model: String = ""): String =
-        withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
+        withContext(Dispatchers.IO) { routes.run(settings0.dictationRoutes, "rewrite:$agent") { pc ->
+            rewriteOn(pc.applyTo(settings0), text, agent, tone, model)
+        } }
+
+    private fun rewriteOn(settings0: AppSettings, text: String, agent: String, tone: WritingTone, model: String): String =
+        anyRelay(settings0) { settings ->
             val conn = open(settings, "/v1/rewrite")
             try {
                 conn.requestMethod = "POST"
@@ -185,14 +196,26 @@ object RelayClient {
             } finally {
                 conn.disconnect()
             }
-        } }
+        }
 
+    /**
+     * Ditado: tenta o computador escolhido e, se ele estiver fora do ar ou sem login para este provider,
+     * os outros pareados (Mac Mini, homelab, o que houver) até um transcrever.
+     */
     suspend fun transcribe(settings0: AppSettings, provider: ProviderId, wav: ByteArray): Transcription =
-        withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
+        withContext(Dispatchers.IO) {
+            val all = settings0.dictationRoutes
+            // Com mais de um computador, não espera 10 s por um que sumiu: tem outro para tentar.
+            val connectMs = if (all.size > 1) 5_000 else 10_000
+            routes.run(all, provider.wire) { pc -> transcribeOn(pc.applyTo(settings0), provider, wav, connectMs) }
+        }
+
+    private fun transcribeOn(settings0: AppSettings, provider: ProviderId, wav: ByteArray, connectMs: Int): Transcription =
+        anyRelay(settings0) { settings ->
             val q = "provider=${provider.wire}" +
                 "&language=${URLEncoder.encode(settings.language, "UTF-8")}" +
                 "&postprocess=${if (settings.postprocess) 1 else 0}"
-            val conn = open(settings, "/v1/transcribe?$q")
+            val conn = open(settings, "/v1/transcribe?$q", connectMs)
             try {
                 conn.requestMethod = "POST"
                 conn.doOutput = true
@@ -211,7 +234,40 @@ object RelayClient {
             } finally {
                 conn.disconnect()
             }
-        } }
+        }
+
+    /**
+     * Pergunta a cada computador pareado, em paralelo e rápido, se está no ar e se consegue [provider].
+     * Roda enquanto o usuário fala: na hora de enviar, a fila já põe na frente quem vai funcionar,
+     * sem esperar o tempo limite de um Mac Mini desligado.
+     */
+    suspend fun probe(settings0: AppSettings, provider: ProviderId) {
+        val all = settings0.dictationRoutes
+        if (all.size < 2) return
+        coroutineScope {
+            all.map { pc -> async(Dispatchers.IO) { probeOne(pc, pc.applyTo(settings0), provider) } }.awaitAll()
+        }
+    }
+
+    private fun probeOne(pc: SavedComputer, settings0: AppSettings, provider: ProviderId) {
+        try {
+            val state = anyRelay(settings0) { settings ->
+                val conn = open(settings, "/v1/providers", 3_000)
+                try {
+                    conn.readTimeout = 4_000
+                    val arr = conn.readJson().getJSONArray("providers")
+                    (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { it.optString("id") == provider.wire }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            if (state == null || state.optBoolean("ok")) routes.markUp(pc, provider.wire) else routes.markDown(pc, provider.wire)
+        } catch (e: RelayException) {
+            if (RouteBoard.failsOver(e.status)) routes.markDown(pc, null)
+        } catch (_: IOException) {
+            routes.markDown(pc, null)
+        }
+    }
 
     /** GIF, vídeo ou imagem -> figurinha WebP 512x512 (conversão com ffmpeg no relay). */
     suspend fun sticker(settings0: AppSettings, bytes: ByteArray, mime: String): ByteArray = withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
@@ -236,20 +292,79 @@ object RelayClient {
     } }
 
     /**
-     * Busca pelo relay (`/v1/search`): YouTube e YouTube Music com yt-dlp, Spotify com a chave do
-     * computador. 404 = o relay não tem essa busca (antigo ou Spotify sem chave).
+     * Autocomplete contextual (`/v1/complete`): sugere correção, próximas palavras e até 3 frases
+     * com failover entre computadores pareados (Mac Mini -> homelab) e fallback de modelos no relay.
      */
-    suspend fun search(settings0: AppSettings, source: String, q: String, limit: Int): List<LinkResult> = withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
-        val conn = open(settings, "/v1/search?source=${URLEncoder.encode(source, "UTF-8")}&limit=$limit&q=${URLEncoder.encode(q, "UTF-8")}")
-        try {
-            conn.readTimeout = 20_000
-            val code = conn.responseCode
-            if (code !in 200..299) throw RelayException(if (code == 404) "Busca indisponível no computador" else "HTTP $code", code)
-            LinkSearch.parseRelay(conn.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            conn.disconnect()
+    suspend fun complete(settings0: AppSettings, req: CompleteRequest): CompleteResult =
+        withContext(Dispatchers.IO) {
+            val all = settings0.dictationRoutes
+            val connectMs = if (all.size > 1) 2_500 else 4_000
+            routes.run(all, "complete") { pc -> completeOn(pc.applyTo(settings0), req, connectMs) }
         }
-    } }
+
+    private fun completeOn(settings0: AppSettings, req: CompleteRequest, connectMs: Int): CompleteResult =
+        anyRelay(settings0) { settings ->
+            val payload = JSONObject()
+                .put("before", req.before)
+                .put("after", req.after)
+                .put("word", req.word)
+                .put("app", req.app)
+                .put("appName", req.appName)
+                .put("fieldAction", req.fieldAction)
+                .put("fieldLabel", req.fieldLabel)
+                .put("hint", req.hint)
+                .put("language", req.language)
+                .put("mode", req.mode)
+                .put("recent", org.json.JSONArray(req.recent))
+                .put("vocab", org.json.JSONArray(req.vocab))
+                .toString()
+                .toByteArray()
+            val conn = open(settings, "/v1/complete", connectMs)
+            try {
+                conn.readTimeout = 5_500
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(payload.size)
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(payload) }
+                val json = conn.readJson()
+                val wordsArr = json.optJSONArray("words")
+                val phrasesArr = json.optJSONArray("phrases")
+                val words = if (wordsArr != null) (0 until wordsArr.length()).mapNotNull { wordsArr.optString(it).takeIf(String::isNotBlank) } else emptyList()
+                val phrases = if (phrasesArr != null) (0 until phrasesArr.length()).mapNotNull { phrasesArr.optString(it).takeIf(String::isNotBlank) } else emptyList()
+                CompleteResult(
+                    fix = json.optString("fix"),
+                    words = words,
+                    phrases = phrases,
+                    source = json.optString("source"),
+                    elapsedMs = json.optLong("elapsedMs"),
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+    /**
+     * Busca pelo relay (`/v1/search`): YouTube, YouTube Music, Spotify e Imagens (`source=images`),
+     * com failover automático entre computadores pareados.
+     */
+    suspend fun search(settings0: AppSettings, source: String, q: String, limit: Int): List<LinkResult> =
+        withContext(Dispatchers.IO) {
+            routes.run(settings0.dictationRoutes, "search") { pc -> searchOn(pc.applyTo(settings0), source, q, limit) }
+        }
+
+    private fun searchOn(settings0: AppSettings, source: String, q: String, limit: Int): List<LinkResult> =
+        anyRelay(settings0) { settings ->
+            val conn = open(settings, "/v1/search?source=${URLEncoder.encode(source, "UTF-8")}&limit=$limit&q=${URLEncoder.encode(q, "UTF-8")}", 4_000)
+            try {
+                conn.readTimeout = 20_000
+                val code = conn.responseCode
+                if (code !in 200..299) throw RelayException(if (code == 404) "Busca indisponível no computador" else "HTTP $code", code)
+                LinkSearch.parseRelay(conn.inputStream.bufferedReader().use { it.readText() })
+            } finally {
+                conn.disconnect()
+            }
+        }
 
     suspend fun providers(settings0: AppSettings): List<ProviderState> = withContext(Dispatchers.IO) { anyRelay(settings0) { settings ->
         val conn = open(settings, "/v1/providers")

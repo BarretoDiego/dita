@@ -6,7 +6,8 @@ Teclado Android completo (teclas com deslizar para digitar, emojis e figurinhas)
 
 ```
 Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatGPT / Claude / Gemini / Qwen3 local
-  grava WAV 16 kHz               credenciais ficam aqui      áudio em memória, nada em disco
+  grava WAV 16 kHz no aparelho   credenciais ficam aqui      áudio em memória, nada em disco
+  (guardado até virar texto)
 ```
 
 - `desktop/`: Dita Desktop (Tauri), roda o relay no seu computador e pareia o celular por QR.
@@ -28,6 +29,9 @@ Android (IME) ──HTTPS tailnet──▶ voice-relay (homelab) ──▶ ChatG
 
 **Dicionário**: no app (e em `VOICE_DICTIONARY` no servidor). Uma linha por termo (`deploy`) ou correção fixa (`login => plugin`). Os termos vão como dica para Claude (keyterms), Gemini (prompt), local (vocabulary) e pós-processamento; as correções são aplicadas sempre, sem custo.
 
+### Vários computadores (Mac Mini, homelab…)
+Pareie o celular com cada computador que roda o relay (Dita Desktop no Mac Mini, o relay do homelab). O escolhido em Ajustes → Computador é o preferido; os outros entram na ordem da lista. Enquanto você fala, o app pergunta a todos (`/v1/providers`, 3 s) quem está no ar e com login para o provider ativo; ao enviar, tenta o primeiro disponível e, se ele falhar (sem rede, 401/403/404/429/5xx, por exemplo sem login do Codex), passa para o próximo. Quem falhou vai para o fim da fila por 30 s (60 s se só o provider falhou), mas ainda é tentado por último. Erros do pedido (400, 413) não trocam de computador. A chave "Trocar de computador se falhar" desliga isso.
+
 ### Renovação dos logins (sem quebrar os CLIs do homelab)
 O relay **só lê** os arquivos de credenciais. Quando precisa renovar, quem renova é o próprio CLI:
 - **Codex**: se faltar menos de 6 h para expirar, ou em HTTP 401, o relay roda `codex app-server` e chama `account/read` com `refreshToken: true`. O Codex renova e grava o `auth.json` do jeito dele. Testado: o Codex continuou logado.
@@ -39,6 +43,7 @@ O relay **só lê** os arquivos de credenciais. Quando precisa renovar, quem ren
 - **Claude** funcionou, ao contrário do esperado: o Claude Code tem ditado próprio pela assinatura.
 
 ## Privacidade
+- **No celular, o ditado fica salvo até virar texto.** A gravação é escrita em disco enquanto você fala (`filesDir/pending-audio`, privado do app, fora de backup e transferência) e só é apagada depois que o texto entra no campo. Se a rede ou a Tailscale falharem, se você trocar de app, de teclado ou de campo, o áudio continua lá: o teclado de voz mostra "N áudios não enviados", tocar reenvia (do mais antigo para o mais novo) e a lixeira descarta (dois toques). Limite de 30 áudios ou 14 dias. Cancelar (X) durante a gravação descarta de propósito.
 - O relay não grava áudio: decodifica em memória (ffmpeg só por pipes, quando o formato não é WAV 16 kHz) e descarta. O log registra provider, duração e tempo, nunca o texto.
 - Figurinhas: a mídia fica só numa pasta temporária própria (no `/tmp` privado do serviço) durante a conversão e é apagada ao responder, com sucesso ou erro.
 - O áudio sai para o provider escolhido: OpenAI (GPT e pós-processamento, que só recebe texto), Anthropic (Claude), Google (Gemini). **Local** não sai do homelab.

@@ -9,22 +9,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.math.sqrt
 
-/** Grava PCM16 mono 16 kHz em memória (nada vai para o disco) e entrega um WAV. */
+/**
+ * Grava PCM16 mono 16 kHz direto em um arquivo WAV (ver [PendingAudio]): o áudio já está salvo
+ * enquanto o usuário fala, então nada se perde se o app, o teclado ou a rede falharem depois.
+ */
 class Recorder {
-    private var record: AudioRecord? = null
-    private var job: Job? = null
-    private val buffer = ByteArrayOutputStream()
+    private class Session(val rec: AudioRecord, val file: File, val out: FileOutputStream) {
+        var job: Job? = null
+        var bytes = 0L
+    }
 
-    val isRecording: Boolean get() = record != null
+    @Volatile private var session: Session? = null
+
+    val isRecording: Boolean get() = session != null
+
+    /** Arquivo da gravação em andamento (ainda com cabeçalho provisório). */
+    val activeFile: File? get() = session?.file
 
     @SuppressLint("MissingPermission") // checada pelo chamador
-    fun start(scope: CoroutineScope, onLevel: (Float) -> Unit) {
-        if (record != null) return
+    fun start(scope: CoroutineScope, file: File, onLevel: (Float) -> Unit) {
+        if (session != null) return
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -37,50 +46,82 @@ class Recorder {
             rec.release()
             throw IllegalStateException("Microfone indisponível")
         }
-        buffer.reset()
-        record = rec
+        val out = try {
+            FileOutputStream(file).also { it.write(PendingAudio.header(0)) }
+        } catch (e: IOException) {
+            rec.release()
+            file.delete()
+            throw IllegalStateException("Sem espaço para guardar o áudio")
+        }
+        val s = Session(rec, file, out)
+        session = s
         rec.startRecording()
-        job = scope.launch(Dispatchers.IO) {
+        s.job = scope.launch(Dispatchers.IO) {
             val chunk = ByteArray(3200) // 100 ms
             while (isActive) {
                 val n = rec.read(chunk, 0, chunk.size)
                 if (n <= 0) continue
-                synchronized(buffer) {
-                    if (buffer.size() < MAX_BYTES) buffer.write(chunk, 0, n)
+                if (s.bytes < MAX_BYTES) {
+                    try {
+                        out.write(chunk, 0, n)
+                        s.bytes += n
+                    } catch (_: IOException) {
+                        break // disco cheio: o que já foi gravado fica
+                    }
                 }
                 onLevel(rms(chunk, n))
             }
         }
     }
 
-    /** Para e devolve o WAV gravado (ou null se nada foi gravado). */
-    suspend fun stop(): ByteArray? {
-        val rec = record ?: return null
-        record = null
-        job?.cancel()
-        job?.join()
-        job = null
-        runCatching { rec.stop() }
-        rec.release()
-        val pcm = synchronized(buffer) { buffer.toByteArray().also { buffer.reset() } }
-        return if (pcm.isEmpty()) null else wav(pcm)
+    /** Para e devolve o arquivo WAV gravado (ou null se nada foi gravado). O arquivo continua no disco. */
+    suspend fun stop(): File? {
+        val s = session ?: return null
+        session = null
+        s.job?.cancel()
+        s.job?.join()
+        return finish(s)
     }
 
+    /** Descarta a gravação e apaga o arquivo (o usuário cancelou de propósito). */
     fun cancel() {
-        val rec = record ?: return
-        record = null
-        job?.cancel()
-        job = null
-        runCatching { rec.stop() }
-        rec.release()
-        synchronized(buffer) { buffer.reset() }
+        val s = session ?: return
+        session = null
+        s.job?.cancel()
+        runCatching { s.rec.stop() }
+        s.rec.release()
+        runCatching { s.out.close() }
+        s.file.delete()
+    }
+
+    /** O serviço está acabando: solta o microfone e mantém o que já foi gravado (o cabeçalho é refeito depois). */
+    fun abandon() {
+        val s = session ?: return
+        session = null
+        s.job?.cancel()
+        runCatching { s.rec.stop() }
+        s.rec.release()
+        runCatching { s.out.close() }
+        runCatching { PendingAudio.patchHeader(s.file) }
+    }
+
+    private fun finish(s: Session): File? {
+        runCatching { s.rec.stop() }
+        s.rec.release()
+        runCatching { s.out.close() }
+        if (s.bytes == 0L) {
+            s.file.delete()
+            return null
+        }
+        PendingAudio.patchHeader(s.file)
+        return s.file
     }
 
     companion object {
-        const val SAMPLE_RATE = 16_000
+        const val SAMPLE_RATE = PendingAudio.SAMPLE_RATE
         private const val MAX_BYTES = SAMPLE_RATE * 2 * 600 // 10 min
 
-        fun durationMs(wav: ByteArray): Long = ((wav.size - 44).coerceAtLeast(0) / 2L) * 1000 / SAMPLE_RATE
+        fun durationMs(file: File): Long = PendingAudio.durationMs(file)
 
         private fun rms(b: ByteArray, n: Int): Float {
             var sum = 0.0
@@ -92,15 +133,6 @@ class Recorder {
             }
             val r = sqrt(sum / (n / 2).coerceAtLeast(1)) / 32768.0
             return (r * 4).coerceIn(0.0, 1.0).toFloat()
-        }
-
-        fun wav(pcm: ByteArray): ByteArray {
-            val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            h.put("RIFF".toByteArray()); h.putInt(36 + pcm.size); h.put("WAVE".toByteArray())
-            h.put("fmt ".toByteArray()); h.putInt(16); h.putShort(1); h.putShort(1)
-            h.putInt(SAMPLE_RATE); h.putInt(SAMPLE_RATE * 2); h.putShort(2); h.putShort(16)
-            h.put("data".toByteArray()); h.putInt(pcm.size)
-            return h.array() + pcm
         }
     }
 }

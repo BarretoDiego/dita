@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -167,6 +169,7 @@ fun ShortcutsButton(ime: VoiceImeService) {
  */
 @Composable
 fun IdleStrip(ime: VoiceImeService, modifier: Modifier) {
+    val kc = LocalKeyColors.current
     val ctx = ime.shortcutContext
     val clip = ime.recentClip?.takeIf { !ctx.secret }
     // Com o chip de colar na faixa, o ícone "Colar" fixado seria repetido: o chip faz o mesmo.
@@ -174,20 +177,45 @@ fun IdleStrip(ime: VoiceImeService, modifier: Modifier) {
         if (clip != null) all.filter { it != ShortcutId.PASTE } else all
     }
     BoxWithConstraints(modifier.fillMaxHeight()) {
-        val chipMin = 112.dp
-        val room = maxWidth - (if (clip != null) chipMin + 4.dp else 0.dp)
-        val fit = pinned.take((room / 44.dp).toInt().coerceAtLeast(0))
-        Row(
-            Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (clip == null) Arrangement.SpaceEvenly else Arrangement.Start,
-        ) {
-            if (clip != null) {
-                PasteChip(clip, Modifier.weight(1f, fill = false).widthIn(min = chipMin)) { ime.pasteClip(clip) }
-                Spacer(Modifier.weight(0.001f))
+        if (clip == null) {
+            val scroll = rememberScrollState()
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .horizontalFadingEdges(scroll, kc.board)
+                    .horizontalScroll(scroll)
+                    .widthIn(min = maxWidth),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                pinned.forEach { id ->
+                    androidx.compose.runtime.key(id) { PinnedIcon(ime, id) }
+                }
             }
-            fit.forEach { id ->
-                androidx.compose.runtime.key(id) { PinnedIcon(ime, id) }
+        } else {
+            val chipMax = if (pinned.isEmpty()) maxWidth else (maxWidth * 0.62f).coerceAtLeast(112.dp).coerceAtMost(maxWidth)
+            val scroll = rememberScrollState()
+            Row(
+                Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PasteChip(clip, Modifier.widthIn(max = chipMax)) { ime.pasteClip(clip) }
+                if (pinned.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(start = 4.dp)
+                            .horizontalFadingEdges(scroll, kc.board)
+                            .horizontalScroll(scroll),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        pinned.forEach { id ->
+                            androidx.compose.runtime.key(id) { PinnedIcon(ime, id) }
+                        }
+                    }
+                }
             }
         }
     }

@@ -29,7 +29,14 @@ data class SavedComputer(val url: String, val token: String, val name: String = 
 val AppSettings.computer get() = SavedComputer(relayUrl.trimEnd('/'), token, pairedName, relayFallbacks, pinFp)
 val AppSettings.availableComputers get() = (listOf(computer) + savedComputers + SavedComputer.bundled())
     .filter { it.configured }.distinctBy { it.url }
-fun AppSettings.useComputer(next: SavedComputer) = next.applyTo(this).copy(savedComputers = availableComputers)
+/** Computadores conhecidos na ordem em que foram guardados (a ordem de preferência do ditado), com os dados mais novos de cada um. */
+val AppSettings.knownComputers: List<SavedComputer> get() {
+    val fresh = availableComputers.associateBy { it.url }
+    return (savedComputers.map { it.url } + fresh.keys).distinct().mapNotNull { fresh[it] }
+}
+fun AppSettings.useComputer(next: SavedComputer) = next.applyTo(this).copy(savedComputers = knownComputers)
+/** Quem pode atender o ditado: o escolhido primeiro; os outros em seguida se o ajuste permitir. */
+val AppSettings.dictationRoutes: List<SavedComputer> get() = if (computerFailover) availableComputers else listOf(computer).filter { it.configured }
 fun AppSettings.clipConnection(): AppSettings? = if (clipServer.isEmpty()) this
     else availableComputers.find { it.url == clipServer }?.applyTo(this)
 

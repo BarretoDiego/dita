@@ -21,11 +21,13 @@ use crate::{
 pub const MAX_CHARS: usize = 200;
 pub const DEFAULT_LIMIT: u32 = 8;
 pub const MAX_LIMIT: u32 = 10;
+pub const MAX_IMAGE_LIMIT: u32 = 24;
 pub const CACHE_TTL_MS: i64 = 10 * 60_000;
 pub const CACHE_MAX: usize = 200;
 const YTDLP_PARALLEL: usize = 3;
 const YTDLP_TIMEOUT: Duration = Duration::from_secs(15);
 const SPOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(8);
 const YTDLP_MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 pub fn parse_params(get: impl Fn(&str) -> Option<String>) -> Result<(String, String, u32)> {
@@ -33,7 +35,7 @@ pub fn parse_params(get: impl Fn(&str) -> Option<String>) -> Result<(String, Str
     let q = get("q")
         .map(|q| js::trim(&q).to_owned())
         .unwrap_or_default();
-    if !matches!(source.as_str(), "youtube" | "ytmusic" | "spotify")
+    if !matches!(source.as_str(), "youtube" | "ytmusic" | "spotify" | "images")
         || q.is_empty()
         || js::utf16_len(&q) > MAX_CHARS
     {
@@ -41,10 +43,12 @@ pub fn parse_params(get: impl Fn(&str) -> Option<String>) -> Result<(String, Str
     }
     let raw = get("limit").unwrap_or_default();
     let n = js::number(&raw);
+    let max_limit = if source == "images" { MAX_IMAGE_LIMIT } else { MAX_LIMIT };
+    let default_limit = if source == "images" { 18 } else { DEFAULT_LIMIT };
     let limit = if !raw.is_empty() && n.is_finite() {
-        js::round(n).clamp(1.0, f64::from(MAX_LIMIT)) as u32
+        js::round(n).clamp(1.0, f64::from(max_limit)) as u32
     } else {
-        DEFAULT_LIMIT
+        default_limit
     };
     Ok((source, q, limit))
 }
@@ -223,6 +227,7 @@ type Shared = watch::Receiver<Option<std::result::Result<Arc<Vec<Value>>, ()>>>;
 pub struct Search {
     http: Http,
     spotify: Option<(String, String)>,
+    google_cse: Option<(String, String)>,
     cache: Mutex<Cache>,
     inflight: Mutex<HashMap<String, Shared>>,
     slots: Semaphore,
@@ -237,9 +242,16 @@ impl Search {
         let secret = std::env::var("VOICE_SPOTIFY_CLIENT_SECRET")
             .ok()
             .filter(|v| !v.is_empty());
+        let cse_key = std::env::var("GOOGLE_CSE_KEY")
+            .ok()
+            .filter(|v| !v.is_empty());
+        let cse_cx = std::env::var("GOOGLE_CSE_CX")
+            .ok()
+            .filter(|v| !v.is_empty());
         Self {
             http,
             spotify: id.zip(secret),
+            google_cse: cse_key.zip(cse_cx),
             cache: Mutex::new((HashMap::new(), VecDeque::new())),
             inflight: Mutex::new(HashMap::new()),
             slots: Semaphore::new(YTDLP_PARALLEL),
@@ -323,6 +335,8 @@ impl Search {
         let started = js::now_ms();
         let result = if source == "spotify" {
             self.spotify(q, limit).await
+        } else if source == "images" {
+            self.images(q, limit).await
         } else {
             let args: Vec<String> = if source == "youtube" {
                 vec![
@@ -437,6 +451,227 @@ impl Search {
             .take(limit as usize)
             .collect())
     }
+
+    async fn images(&self, q: &str, limit: u32) -> std::result::Result<Vec<Value>, ()> {
+        let lim = limit as usize;
+        // 1. Google Custom Search (se configurado)
+        if let Some((key, cx)) = &self.google_cse
+            && let Ok(items) = self.images_google_cse(q, lim, key, cx).await
+            && !items.is_empty()
+        {
+            return Ok(items);
+        }
+        // 2. Bing Imagens (zero-config, rápido, thumbnails + URL direta)
+        if let Ok(items) = self.images_bing(q, lim).await
+            && !items.is_empty()
+        {
+            return Ok(items);
+        }
+        // 3. Fallback: Wikimedia Commons
+        if let Ok(items) = self.images_wikimedia(q, lim).await
+            && !items.is_empty()
+        {
+            return Ok(items);
+        }
+        Err(())
+    }
+
+    async fn images_google_cse(
+        &self,
+        q: &str,
+        limit: usize,
+        key: &str,
+        cx: &str,
+    ) -> std::result::Result<Vec<Value>, ()> {
+        let qs: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("key", key)
+            .append_pair("cx", cx)
+            .append_pair("searchType", "image")
+            .append_pair("hl", "pt-BR")
+            .append_pair("safe", "active")
+            .append_pair("num", &limit.min(10).to_string())
+            .append_pair("q", q)
+            .finish();
+        let res = self
+            .http
+            .follow
+            .get(upstream::url(&format!(
+                "https://www.googleapis.com/customsearch/v1?{qs}"
+            )))
+            .timeout(IMAGE_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !res.status().is_success() {
+            return Err(());
+        }
+        let body: Value =
+            serde_json::from_slice(&res.bytes().await.map_err(|_| ())?).map_err(|_| ())?;
+        let mut out = Vec::new();
+        if let Some(items) = body.get("items").and_then(Value::as_array) {
+            for item in items {
+                let link = s(item.get("link"));
+                if !link.starts_with("http") {
+                    continue;
+                }
+                let thumb = s(item.pointer("/image/thumbnailLink"));
+                out.push(result(
+                    s(item.get("title")),
+                    s(item.get("displayLink")),
+                    link,
+                    (!thumb.is_empty()).then_some(thumb),
+                    None,
+                ));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn images_bing(&self, q: &str, limit: usize) -> std::result::Result<Vec<Value>, ()> {
+        let qs: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", q)
+            .append_pair("first", "1")
+            .append_pair("count", &limit.clamp(8, 30).to_string())
+            .append_pair("mkt", "pt-BR")
+            .finish();
+        let res = self
+            .http
+            .follow
+            .get(upstream::url(&format!(
+                "https://www.bing.com/images/async?{qs}"
+            )))
+            .timeout(IMAGE_TIMEOUT)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
+            .header("Accept-Language", "pt-BR,pt;q=0.9")
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !res.status().is_success() {
+            return Err(());
+        }
+        let html = res.text().await.map_err(|_| ())?;
+        Ok(parse_bing_images(&html, limit))
+    }
+
+    async fn images_wikimedia(
+        &self,
+        q: &str,
+        limit: usize,
+    ) -> std::result::Result<Vec<Value>, ()> {
+        let qs: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("action", "query")
+            .append_pair("generator", "search")
+            .append_pair("gsrsearch", q)
+            .append_pair("gsrnamespace", "6")
+            .append_pair("gsrlimit", &limit.min(20).to_string())
+            .append_pair("prop", "imageinfo")
+            .append_pair("iiprop", "url|mime")
+            .append_pair("iiurlwidth", "360")
+            .append_pair("format", "json")
+            .finish();
+        let res = self
+            .http
+            .follow
+            .get(upstream::url(&format!(
+                "https://commons.wikimedia.org/w/api.php?{qs}"
+            )))
+            .timeout(IMAGE_TIMEOUT)
+            .header("User-Agent", "DitaKeyboard/0.3 (selfstream)")
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !res.status().is_success() {
+            return Err(());
+        }
+        let body: Value =
+            serde_json::from_slice(&res.bytes().await.map_err(|_| ())?).map_err(|_| ())?;
+        let mut out = Vec::new();
+        if let Some(pages) = body.pointer("/query/pages").and_then(Value::as_object) {
+            for page in pages.values() {
+                let info = match page
+                    .get("imageinfo")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                {
+                    Some(v) => v,
+                    None => continue,
+                };
+                let mime = s(info.get("mime"));
+                if !mime.starts_with("image/") || mime.contains("svg") {
+                    continue;
+                }
+                let url = s(info.get("url"));
+                if !url.starts_with("http") {
+                    continue;
+                }
+                let thumb = s(info.get("thumburl"));
+                out.push(result(
+                    s(page.get("title"))
+                        .trim_start_matches("File:")
+                        .to_owned(),
+                    "Wikimedia".into(),
+                    url,
+                    (!thumb.is_empty()).then_some(thumb),
+                    None,
+                ));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub fn parse_bing_images(html: &str, limit: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("class=\"iusc\"") {
+        rest = &rest[pos + 12..];
+        let Some(tag_end) = rest.find('>') else { break };
+        let tag = &rest[..tag_end];
+        rest = &rest[tag_end + 1..];
+        let Some(m_pos) = tag.find(" m=\"") else { continue };
+        let after_m = &tag[m_pos + 4..];
+        let Some(quote_end) = after_m.find('"') else { continue };
+        let escaped = &after_m[..quote_end];
+        let unescaped = escaped
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+            .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">");
+        let Ok(obj) = serde_json::from_str::<Value>(&unescaped) else {
+            continue;
+        };
+        let murl = s(obj.get("murl"));
+        if !murl.starts_with("http://") && !murl.starts_with("https://") {
+            continue;
+        }
+        let turl = s(obj.get("turl"));
+        let title = s(obj.get("t"));
+        let host = url::Url::parse(&murl)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        out.push(result(
+            title,
+            host,
+            murl,
+            (!turl.is_empty()).then_some(turl),
+            None,
+        ));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 /// No shell; on timeout the whole process group dies (PyInstaller's child would hold the pipe).
